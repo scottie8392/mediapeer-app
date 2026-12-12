@@ -155,7 +155,7 @@ export async function serve(): Promise<void> {
   writeFileSync(join(dataDir, 'admin-url'), `http://${tailscale ? '127.0.0.2' : '127.0.0.1'}:${adminPort}\n`);
   const loop = startSyncLoop(store, { playBase, intervalMs: syncMs(env), quickMs: quick, pointers, saves });
   const findUrls = [...(env.MEDIAPEER_SERVER_URL ? [env.MEDIAPEER_SERVER_URL] : []), ...SERVER_URLS];
-  const config = { name, publicUrl, playBase, tailscale, cliToken, pointers, saves, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env) };
+  const config = { name, publicUrl, peerPort: port, playBase, tailscale, cliToken, pointers, saves, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env) };
   // Write mode is on from an earlier run: hook again, so a save folder set since then joins the same libraries.
   const writeMode = store.get('writeMode');
   if (writeMode.state === 'writing' && pointers && saves) {

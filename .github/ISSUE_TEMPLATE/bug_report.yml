@@ -26,7 +26,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The image tag you run, such as 0.5.0-beta.3. Skip it if you pasted the details.
+      description: The image tag you run, such as 0.5.0-beta.4. Skip it if you pasted the details.
   - type: textarea
     id: log
     attributes:

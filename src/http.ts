@@ -21,11 +21,13 @@ import type { Tailscale } from './tailscale.ts';
 // where "find" looks for Radarr and Sonarr (default arrCandidates). quickSeconds: between quick checks, 0 for off.
 // feedbackRepo: where Send feedback files issues (default FEEDBACK_REPO). publicUrl: where the friend's MediaPeer
 // reaches this one, which the pairing code carries; with the own Tailscale node it is known once that is signed in.
-// playBase: the start of each pointer's link, which can be learned from the address the admin page was opened at.
+// peerPort: the peer listener's port, the one the friend calls over the tailnet. playBase: the start of each
+// pointer's link, which can be learned from the address the admin page was opened at.
 // tailscale: MediaPeer's own Tailscale node, when it runs one.
 export type Config = {
   name: string;
   publicUrl: () => Promise<string>;
+  peerPort: number;
   playBase: () => string;
   tailscale?: Tailscale;
   cliToken: string;

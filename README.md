@@ -26,7 +26,12 @@ The image `ghcr.io/scottie8392/mediapeer` runs MediaPeer with its own Tailscale 
 4. Open the WebUI (port 8789) from your home network, by your Unraid box's address, such as `http://192.168.1.10:8789`. Choose the page's login, link your media server, and pick what your friend sees.
 5. **Sign in with Tailscale.** The page shows a link; sign in there with your Tailscale account (or make a free one). The page moves on by itself.
 6. One of you makes a code and texts it to the other, who types it in. In Tailscale, each of you shares their MediaPeer machine with the other: on Tailscale's Machines page, pick ⋯ → **Share** → **Copy invite link** on your `mediapeer-…` machine, and text the link. Each of you opens the other's link and accepts it. The page walks you through it, and Sharing keeps the steps.
-7. On the same Machines page, pick ⋯ → **Disable key expiry** on your `mediapeer-…` machine. Otherwise Tailscale signs it out after 180 days, and your friend can't reach you until you sign in again on the page.
+7. **Changed Tailscale's access rules?** Most people never have, and with Tailscale's default rules the share is enough. If you did, a share lets your friend in only once your rules allow it. On Tailscale's **Access controls** page, put this rule at the start of the `"grants"` list, with your `mediapeer-…` machine's address and a comma after it, and press **Save**:
+	```
+	{"src": ["autogroup:shared"], "dst": ["100.x.y.z"], "ip": ["tcp:8788"]}
+	```
+	It lets the people you share this machine with reach port 8788 on it, and nothing else. The page shows the rule with your address filled in, ready to copy, under **Changed Tailscale's access rules?** on Sharing. Each of you checks your own rules: if pairing or a sync can't reach your friend, the page says so.
+8. On the same Machines page, pick ⋯ → **Disable key expiry** on your `mediapeer-…` machine. Otherwise Tailscale signs it out after 180 days, and your friend can't reach you until you sign in again on the page.
 
 What runs in the container:
 

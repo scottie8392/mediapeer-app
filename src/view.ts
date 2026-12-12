@@ -25,11 +25,14 @@ export type View = {
   arr: { radarr: ArrState; sonarr: ArrState };
   access: Access;
   // MediaPeer's own Tailscale node; off when it runs without one.
-  tailscale: TailscaleState;
+  tailscale: TailscaleView;
   kept: KeptRow[];
   keptSeasons: Record<string, Season[]>;
   asks: Ask[];
 };
+
+// Signed in, the node also says the port the friend calls it on, for the access rule the page offers.
+export type TailscaleView = Exclude<TailscaleState, { state: 'running' }> | (Extract<TailscaleState, { state: 'running' }> & { port: number });
 
 // Never the API key.
 export type ArrState = { state: 'set-up' | 'not-set-up'; url?: string; version?: string };
@@ -79,7 +82,7 @@ export type LibShow = {
 };
 
 type Stored = Pick<State, 'setup' | 'pairing' | 'lastSync' | 'writeMode' | 'dryRun' | 'friendCatalog' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
-export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleState };
+export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView };
 
 export function buildView(src: ViewSource): View {
   const { setup, pairing, lastSync, writeMode, dryRun } = src;

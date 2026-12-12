@@ -144,7 +144,7 @@ test('with its own Tailscale node, the admin page refuses every connection that 
   }
 });
 
-test('GET /api/tailscale and the view say how the node stands; sign-in and sign-out go to it; without a node they say off', async () => {
+test('GET /api/tailscale and the view say how the node stands, the view with the port the friend calls; sign-in and sign-out go to it; without a node they say off', async () => {
   const node = fakeTailscale({ state: 'needs-login' });
   const alex = await startMediaPeer('Alex', { tailscale: node, adminBind: '127.0.0.2' });
   try {
@@ -152,7 +152,9 @@ test('GET /api/tailscale and the view say how the node stands; sign-in and sign-
     const login = await fetchAdmin(alex, 'POST', '/api/tailscale/login');
     assert.deepEqual([login.status, login.body], [200, { state: 'needs-login', loginUrl: 'https://login.tailscale.com/a/abc123' }]);
     node.set({ state: 'running', address: '100.64.0.7', name: 'mediapeer-alex' });
-    assert.deepEqual((await fetchAdmin(alex, 'GET', '/api/view')).body.tailscale, { state: 'running', address: '100.64.0.7', name: 'mediapeer-alex' });
+    const port = Number(new URL(alex.url).port);
+    assert.deepEqual((await fetchAdmin(alex, 'GET', '/api/view')).body.tailscale, { state: 'running', address: '100.64.0.7', name: 'mediapeer-alex', port }, 'signed in, the view adds the port the friend calls');
+    assert.deepEqual((await fetchAdmin(alex, 'GET', '/api/tailscale')).body, { state: 'running', address: '100.64.0.7', name: 'mediapeer-alex' });
     assert.deepEqual((await fetchAdmin(alex, 'POST', '/api/tailscale/logout')).body, { state: 'needs-login' });
     assert.deepEqual(node.calls, ['login', 'logout']);
   } finally {
@@ -175,7 +177,7 @@ async function fetchAdmin(peer: Awaited<ReturnType<typeof startMediaPeer>>, meth
   return { status: res.status, body: text.startsWith('{') ? JSON.parse(text) : text, headers: res.headers };
 }
 
-test('the pairing code waits for the sign-in, then carries the node address; a code that reaches nobody says to share in Tailscale', async () => {
+test('the pairing code waits for the sign-in, then carries the node address; a code that reaches nobody says to share in Tailscale, and to check the friend\'s access rules', async () => {
   const node = fakeTailscale({ state: 'needs-login' });
   const alex = await startMediaPeer('Alex', { tailscale: node, adminBind: '127.0.0.2' });
   try {
@@ -192,6 +194,7 @@ test('the pairing code waits for the sign-in, then carries the node address; a c
     const refused = await fetchAdmin(alex, 'POST', '/api/pair/redeem', { code: nobody });
     assert.deepEqual([refused.status, refused.body.reason], [502, 'unreachable']);
     assert.match(refused.body.error, /shared their MediaPeer with you in Tailscale/);
+    assert.match(refused.body.error, /If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under "Changed Tailscale's access rules\?"\. Each of you checks your own\./);
     assert.equal(alex.store.get('pairing').state, 'code-issued');
   } finally {
     await alex.close();

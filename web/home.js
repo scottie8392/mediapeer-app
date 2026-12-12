@@ -1,6 +1,6 @@
 // Home.
 import { isSaved, keptGroups, keptRow, showLine } from './kept.js';
-import { shareSteps, tailscaleRow } from './tailscale.js';
+import { shareSteps, tailscaleRow, unreachableHelp } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, until } from './ui.js';
 
 const ASK_DAYS = 7;
@@ -56,7 +56,7 @@ function healthCard(s, problems) {
     ['Drive space', diskPill(v)],
     tailscaleRow(v),
   ].filter(Boolean);
-  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
+  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
   return `<div class="card"><h2>Health</h2>${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${trouble}</div>`;
 }
 

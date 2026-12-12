@@ -9,6 +9,7 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '../../src/domain.ts';
 import type { Ask, CopyKind, Reason, SaveSettings } from '../../src/domain.ts';
+import { NOT_SHARED } from '../../src/adminApp.ts';
 import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
 import type { ArrState, FriendLibrary, KeptRow, LibMovie, LibShow, View } from '../../src/view.ts';
 
@@ -201,8 +202,10 @@ const ASKS: Ask[] = [
 
 export const EXISTING_USER = { id: 'e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5', name: 'mediapeer', hidden: false, disabled: false, lastUsed: at(60 * 46) };
 
-export const TS_RUNNING = { state: 'running' as const, address: '100.64.0.7', name: 'mediapeer-home', keyExpiry: '2027-06-10T18:00:00Z' };
+export const TS_RUNNING = { state: 'running' as const, address: '100.64.0.7', name: 'mediapeer-home', keyExpiry: '2027-06-10T18:00:00Z', port: 8788 };
 export const TS_LINK = 'https://login.tailscale.com/a/1f2e3d4c5b6a';
+// What a sync says when Tailscale's proxy finds no way to the friend's machine.
+const UNREACHED = `${FRIEND}'s MediaPeer: answered HTTP 502`;
 
 const VIEWS: Record<string, () => View> = {
   'needs-server': base,
@@ -250,6 +253,9 @@ const VIEWS: Record<string, () => View> = {
   'ts-unpaired': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING }),
   'ts-waiting': () => ({ ...VIEWS.waiting!(), tailscale: TS_RUNNING }),
   'ts-full': () => ({ ...VIEWS.full!(), tailscale: TS_RUNNING }),
+  // The friend's MediaPeer did not answer through Tailscale: on Home after setup, and at the connection check.
+  'ts-offline': () => ({ ...VIEWS['ts-full']!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(3), ok: false, problems: [UNREACHED] } }),
+  'ts-unreached': () => ({ ...VIEWS.paired!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(1), ok: false, problems: [UNREACHED] }, tailscale: TS_RUNNING }),
   'first-visit': () => VIEWS.full!(),
   'logged-out': () => VIEWS.full!(),
 };
@@ -338,6 +344,7 @@ function post(session: Session, state: string, path: string, body: unknown): Rep
       return ok({ code: 'MPA4-7KQ2-9XDB-3RTN-8QWA-LM2C', expiresAt: v.friend.expiresAt });
     case 'pair/redeem':
       if (String(b.code).toLowerCase().includes('bad')) return fail(400, 'That code has a typo. Check it and try again.');
+      if (String(b.code).toLowerCase().includes('nobody')) return fail(502, NOT_SHARED);
       v.friend = { state: 'paired', name: FRIEND, online: true };
       v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
       v.titles = { writing: false, ...counts };

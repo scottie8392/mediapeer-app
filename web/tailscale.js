@@ -4,6 +4,8 @@ import { why } from './kept.js';
 import { busyBtn, cap, check, esc, friendName, pill } from './ui.js';
 
 export const MACHINES = 'https://console.tailscale.com/admin/machines';
+export const ACCESS_CONTROLS = 'https://console.tailscale.com/admin/acls';
+const RULES_ITEM = "Changed Tailscale's access rules?";
 
 export const ownTailscale = (view) => view.tailscale.state !== 'off';
 export const signedIn = (view) => view.tailscale.state === 'off' || view.tailscale.state === 'running';
@@ -35,7 +37,34 @@ export function shareSteps(s, theirsFirst = false) {
   const t = s.view.tailscale;
   const f = esc(friendName(s.view));
   const steps = theirsFirst ? [accept(f), `Share yours back. ${share(t, f)}`] : [share(t, f), accept(f)];
-  return `<ol class="tsteps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>`;
+  return `<ol class="tsteps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>${rulesFold(s)}`;
+}
+
+// A shared machine follows the access rules of the tailnet it is shared from (tailscale.com/kb/1084/sharing). This
+// grant lets the people it is shared with reach MediaPeer's port on it, and nothing else.
+export const accessRule = (t) => `{"src": ["autogroup:shared"], "dst": [${JSON.stringify(t.address)}], "ip": ["tcp:${t.port}"]}`;
+
+// Folded, since most people never change Tailscale's access rules. Like the share steps, it shows only once the
+// machine is signed in and has its address.
+function rulesFold(s) {
+  const t = s.view.tailscale;
+  const open = s.open.has('ts-rules');
+  const toggle = `<button type="button" class="foldbtn" data-a="fold" data-key="ts-rules" aria-expanded="${open}"><span class="fold">${esc(RULES_ITEM)} <i aria-hidden="true">›</i></span></button>`;
+  if (!open) return toggle;
+  const rule = accessRule(t);
+  return `${toggle}<div class="rules">
+  <p class="mut">A share lets ${esc(friendName(s.view))} in only if your access rules allow it. This rule lets the people you share this MediaPeer with reach it, and nothing else:</p>
+  <pre class="rule">${esc(rule)}</pre>
+  <div class="btns"><button type="button" class="btn slim" data-a="copy" data-text="${esc(rule)}">Copy rule</button><a class="btn slim" href="${ACCESS_CONTROLS}" target="_blank" rel="noopener">Access controls in Tailscale ↗</a></div>
+  <p class="mut">There, paste it at the start of the "grants" list, put a comma after it, and press Save.</p></div>`;
+}
+
+// Under a friend that did not answer, while this machine is signed in: the share, or the friend's access rules.
+export function unreachableHelp(s) {
+  const v = s.view;
+  if (v.tailscale.state !== 'running' || v.friend.online !== false) return '';
+  const f = esc(friendName(v));
+  return `<span>Has ${f} shared their MediaPeer with you in Tailscale, and did you accept? If ${f} changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${esc(RULES_ITEM)}". Each of you checks your own.</span>`;
 }
 
 // Health on Home: whether the friend can reach this MediaPeer at all.
@@ -64,5 +93,6 @@ export function tailscaleCard(s) {
   <div class="row"><span class="grow">This MediaPeer</span><b>${esc(t.name)}</b><span class="mut">${esc(t.address)}</span></div>
   <span><b>So you and ${f} reach each other</b>${both.button}</span>${both.text}
   <ol class="tsteps"><li>${share(t, f)}</li><li>${accept(f)}</li>${keep}</ol>
+  ${rulesFold(s)}
   ${signOut}</div>`;
 }

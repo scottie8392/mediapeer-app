@@ -59,7 +59,7 @@ export async function startMediaPeer(name: string, opts: Options = {}) {
   const playBase = () => opts.playBase ?? url;
   const loop = startSyncLoop(store, { playBase, intervalMs: 3_600_000, pointers: opts.pointers, saves: opts.saves, statfs: opts.statfs, handoverMs: opts.handoverMs, quickMs: opts.quickMs });
   const publicUrl = opts.tailscale ? publicUrlOf(undefined, port, opts.tailscale) : async () => url;
-  const config = { name, publicUrl, playBase, tailscale: opts.tailscale, cliToken, pointers: opts.pointers, saves: opts.saves, statfs: opts.statfs, webDir: opts.webDir, findUrls: opts.findUrls ?? [], arrFindUrls: opts.arrFindUrls, quickSeconds: (opts.quickMs ?? 0) / 1000 };
+  const config = { name, publicUrl, peerPort: port, playBase, tailscale: opts.tailscale, cliToken, pointers: opts.pointers, saves: opts.saves, statfs: opts.statfs, webDir: opts.webDir, findUrls: opts.findUrls ?? [], arrFindUrls: opts.arrFindUrls, quickSeconds: (opts.quickMs ?? 0) / 1000 };
   let peerServer = createPeerApp(store, config, loop);
   const adminServer = createAdminApp(store, config, loop);
   await listen(peerServer, port);

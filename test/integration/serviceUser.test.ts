@@ -176,7 +176,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         pairing: { state: 'paired', peer: { name: 'Friend', url: 'http://127.0.0.1:9', outboundToken: 'unused', inboundTokenHash: sha256(token) } },
       });
       const idle = async () => ({ at: new Date().toISOString(), own: { ok: true as const }, friend: { ok: true as const } });
-      const app = createPeerApp(store, { name: 'it', publicUrl: async () => 'http://127.0.0.1:9', playBase: () => 'http://127.0.0.1:9' }, { syncNow: idle, quickCheck: async () => undefined, serial: (work) => work() });
+      const app = createPeerApp(store, { name: 'it', publicUrl: async () => 'http://127.0.0.1:9', peerPort: 9, playBase: () => 'http://127.0.0.1:9' }, { syncNow: idle, quickCheck: async () => undefined, serial: (work) => work() });
       await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
       try {
         const res = await fetch(`http://127.0.0.1:${(app.address() as AddressInfo).port}/api/peer/catalog`, { headers: { Authorization: `Bearer ${token}` } });

@@ -27,6 +27,7 @@ import { linkServiceUser, SERVICE_USER_NAME, shareLibraries } from './serviceUse
 import type { Store } from './store.ts';
 import type { Tailscale, TailscaleState } from './tailscale.ts';
 import { buildLibrary, buildView, shownPointers } from './view.ts';
+import type { TailscaleView } from './view.ts';
 
 // The admin listener: the web page, the JSON API it calls, and the login gate in front of both.
 
@@ -34,7 +35,9 @@ const DEFAULT_WEB_DIR = new URL('../web/', import.meta.url).pathname;
 
 const LOOPBACK_ONE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-const NOT_SHARED = "Could not reach your friend's MediaPeer. Has your friend shared their MediaPeer with you in Tailscale, and did you accept?";
+// A share opens the friend's machine only as far as their tailnet's access rules allow (tailscale.com/kb/1084/sharing).
+export const NOT_SHARED =
+  "Could not reach your friend's MediaPeer. Has your friend shared their MediaPeer with you in Tailscale, and did you accept? If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under \"Changed Tailscale's access rules?\". Each of you checks your own.";
 
 // The libraries a friend can be shown: movies, TV, and mixed ones (no type).
 const SHAREABLE = new Set([undefined, 'movies', 'tvshows', 'mixed']);
@@ -255,7 +258,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         disk: disk(),
         arr: store.get('arr'),
         access: store.get('access'),
-        tailscale: await tailscaleState(),
+        tailscale: await tailscaleView(),
       });
       return { status: 200, json: view };
     },
@@ -298,6 +301,12 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
   function tailscaleState(): Promise<TailscaleState> {
     return config.tailscale ? config.tailscale.state() : Promise.resolve({ state: 'off' });
+  }
+
+  // The view adds the port the friend calls, so the page can offer an access rule that opens only that.
+  async function tailscaleView(): Promise<TailscaleView> {
+    const now = await tailscaleState();
+    return now.state === 'running' ? { ...now, port: config.peerPort } : now;
   }
 
   function ownTailscale(): Tailscale {

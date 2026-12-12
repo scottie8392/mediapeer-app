@@ -2,9 +2,19 @@
 
 This file lists the changes in each version of MediaPeer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Each version has a Git tag, such as `v0.5.0-beta.3`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.3`. The `latest` image is the newest version. This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
+Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.4`. The `latest` image is the newest version. This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
 
 ## [Unreleased]
+
+## [0.5.0-beta.4] - 2026-12-12
+
+### Added
+
+- **Changed Tailscale's access rules?** sits under the steps that share your MediaPeer machine: when you join in setup, on Home while your code is out, and on Sharing. With Tailscale's default rules the share is all you need. A tailnet with its own rules may let shared-in people reach nothing, and then pairing fails. Opened, the item gives the grant for your tailnet policy file, filled in with your MediaPeer machine's address: people you share it with reach port 8788 on it, and nothing else. It has a **Copy rule** button and a link to Tailscale's Access controls page. The README's install steps give the same grant.
+
+### Changed
+
+- When pairing can't reach your friend through Tailscale, the message now also says that a friend who changed Tailscale's access rules adds the rule their page shows, and that each of you checks your own. Home's Health and setup's connection check say the same when a sync finds your friend offline.
 
 ## [0.5.0-beta.3] - 2026-12-12
 
@@ -67,5 +77,6 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...HEAD
+[0.5.0-beta.4]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...v0.5.0-beta.4
 [0.5.0-beta.3]: https://github.com/scottie8392/mediapeer-app/tree/v0.5.0-beta.3

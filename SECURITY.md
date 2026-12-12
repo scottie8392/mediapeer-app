@@ -6,8 +6,8 @@ Only the newest version gets security fixes. Update to it before you report.
 
 | Version | Security fixes |
 |---|---|
-| 0.5.0-beta.3 (image tag `latest`) | Yes |
-| 0.5.0-beta.2 and earlier | No |
+| 0.5.0-beta.4 (image tag `latest`) | Yes |
+| 0.5.0-beta.3 and earlier | No |
 
 ## Report a vulnerability
 

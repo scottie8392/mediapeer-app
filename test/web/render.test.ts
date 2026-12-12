@@ -9,7 +9,8 @@ import { initialState, navFor, needsPoll, PAGE, pollEvery, renderError, renderMa
 import { placePicks } from '../../web/settings.js';
 import { phaseOf } from '../../web/setup.js';
 import { detailsFor, episodes, FRIEND, keptMovie, LIBRARIES, makeLibrary, NOT_SET_UP, RADARR, STATES, TS_LINK, TS_RUNNING, withRoom } from './fixture.ts';
-import { MACHINES } from '../../web/tailscale.js';
+import { ACCESS_CONTROLS, MACHINES } from '../../web/tailscale.js';
+import { NOT_SHARED } from '../../src/adminApp.ts';
 
 const NOW = Date.parse('2026-12-11T18:00:00Z');
 
@@ -1220,7 +1221,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
 
   test('joining: accept the friend\'s share and share back, then paste the code', () => {
     const html = page(STATES['ts-unpaired']!(), 'home', join).html;
-    assert.match(words(STATES['ts-unpaired']!(), 'home', join), /Open the invite link your friend texts you, and accept it\. Share yours back\. In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Your friend's code/);
+    assert.match(words(STATES['ts-unpaired']!(), 'home', join), /Open the invite link your friend texts you, and accept it\. Share yours back\. In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Changed Tailscale's access rules\? › Your friend's code/);
     assert.ok(html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">`));
     assert.doesNotMatch(page(STATES.unpaired!(), 'home', join).html, /tsteps|Tailscale/, 'no Tailscale words without its own machine');
   });
@@ -1236,7 +1237,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
     const card = (view: View, change?: (s: PageState) => void) => /Tailscale (Signed in|Signed out|Starting|Not running).*?(?=On your)/.exec(words(view, 'sharing', change))?.[0].trim();
     assert.equal(
       card(STATES['ts-full']!()),
-      'Tailscale Signed in This MediaPeer mediapeer-home 100.64.0.7 So you and Alex reach each other ? In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link. Text it to Alex. Open the invite link Alex texts you, and accept it. On mediapeer-home pick ⋯ → Disable key expiry. ? Sign out of Tailscale',
+      "Tailscale Signed in This MediaPeer mediapeer-home 100.64.0.7 So you and Alex reach each other ? In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link. Text it to Alex. Open the invite link Alex texts you, and accept it. On mediapeer-home pick ⋯ → Disable key expiry. ? Changed Tailscale's access rules? › Sign out of Tailscale",
     );
     assert.match(words(STATES['ts-full']!(), 'sharing', (s) => s.open.add('why:tsexpiry')), /Otherwise Tailscale signs MediaPeer out on Jun 10, 2027, and Alex can't reach you until you sign in again here\./);
     assert.match(words(STATES['ts-full']!(), 'sharing', (s) => s.open.add('why:tsboth')), /A machine shared in Tailscale answers but never calls out, so each of you shares with the other\. Alex reaches this MediaPeer only, nothing else of yours\./);
@@ -1244,6 +1245,72 @@ describe('MediaPeer with its own Tailscale machine', () => {
     assert.match(card(STATES['ts-full']!(), (s) => s.open.add('ts-signout'))!, /Sign MediaPeer out of Tailscale\? Alex can't reach you until you sign in again\. Cancel Sign out$/);
     assert.equal(card(ts({ state: 'needs-login' }, STATES['ts-full']!())), "Tailscale Signed out Alex can't reach you until MediaPeer is signed in. Sign in with Tailscale");
     assert.equal(card(STATES.full!()), undefined, 'no card without its own machine');
+  });
+
+  // The grant as the page shows it and as Copy rule copies it: the page's escaping undone.
+  const unesc = (html: string) => html.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)));
+  const shown = (html: string) => unesc(/<pre class="rule">([^<]*)<\/pre>/.exec(html)?.[1] ?? '');
+  const copied = (html: string) => unesc(/<button [^>]*data-a="copy" data-text="([^"]*)"[^>]*>Copy rule<\/button>/.exec(html)?.[1] ?? '');
+  const rules = (s: PageState) => s.open.add('ts-rules');
+
+  test("Changed Tailscale's access rules? is folded wherever the share steps are; open, it gives the grant for this machine to copy, and where to paste it", () => {
+    const where: [string, View, string, (s: PageState) => void][] = [
+      ['joining', STATES['ts-unpaired']!(), 'home', join],
+      ['a code is out', STATES['ts-waiting']!(), 'home', () => {}],
+      ['Sharing', STATES['ts-full']!(), 'sharing', () => {}],
+    ];
+    for (const [name, view, route, change] of where) {
+      const folded = page(view, route, change).html;
+      assert.match(folded, /<button type="button" class="foldbtn" data-a="fold" data-key="ts-rules" aria-expanded="false">/, name);
+      assert.match(text(folded), /Changed Tailscale's access rules\?/, name);
+      assert.doesNotMatch(folded, /autogroup|grants/, `${name}: folded at first`);
+
+      const html = page(view, route, (s) => (change(s), rules(s))).html;
+      assert.match(html, /data-key="ts-rules" aria-expanded="true"/, name);
+      assert.deepEqual(JSON.parse(shown(html)), { src: ['autogroup:shared'], dst: ['100.64.0.7'], ip: ['tcp:8788'] }, `${name}: valid JSON, only this machine and port`);
+      assert.equal(copied(html), shown(html), `${name}: Copy rule copies what shows`);
+      assert.ok(html.includes(`<a class="btn slim" href="${ACCESS_CONTROLS}" target="_blank" rel="noopener">Access controls in Tailscale ↗</a>`), name);
+      const friend = view.friend.state === 'paired' ? 'Alex' : 'your friend';
+      assert.match(
+        unesc(words(view, route, (s) => (change(s), rules(s)))),
+        new RegExp(`Changed Tailscale's access rules\\? › A share lets ${friend} in only if your access rules allow it\\. This rule lets the people you share this MediaPeer with reach it, and nothing else: \\{"src": \\["autogroup:shared"\\], "dst": \\["100\\.64\\.0\\.7"\\], "ip": \\["tcp:8788"\\]\\} Copy rule Access controls in Tailscale ↗ There, paste it at the start of the "grants" list, put a comma after it, and press Save\\.`),
+        name,
+      );
+    }
+  });
+
+  test("the grant is built from this machine's own address and MediaPeer's port", () => {
+    const html = page(ts({ ...TS_RUNNING, address: '100.101.102.103', port: 9000 }, STATES['ts-full']!()), 'sharing', rules).html;
+    assert.deepEqual(JSON.parse(shown(html)), { src: ['autogroup:shared'], dst: ['100.101.102.103'], ip: ['tcp:9000'] });
+    assert.equal(copied(html), shown(html));
+  });
+
+  test('no access rules item until the machine has its address, nor without its own machine', () => {
+    for (const state of [{ state: 'starting' }, { state: 'needs-login' }, { state: 'needs-login', loginUrl: TS_LINK }, { state: 'error', error: 'x' }] as View['tailscale'][]) {
+      for (const [view, route] of [[ts(state, STATES['ts-full']!()), 'sharing'], [ts(state, STATES['ts-waiting']!()), 'home'], [ts(state, STATES['ts-unpaired']!()), 'home']] as const) {
+        const html = page(view, route, (s) => (join(s), rules(s))).html;
+        assert.doesNotMatch(html, /access rules|autogroup/, `${state.state} on ${route}`);
+      }
+    }
+    for (const [view, route] of [[STATES.full!(), 'sharing'], [STATES.waiting!(), 'home'], [STATES.unpaired!(), 'home']] as const) {
+      assert.doesNotMatch(page(view, route, (s) => (join(s), rules(s))).html, /access rules|autogroup/);
+    }
+  });
+
+  test("a friend who did not answer through Tailscale: Home and the connection check say what to check, the friend's access rules too", () => {
+    const help = "Has Alex shared their MediaPeer with you in Tailscale, and did you accept? If Alex changed Tailscale's access rules, they add the rule their MediaPeer page shows under \"Changed Tailscale's access rules?\". Each of you checks your own.";
+    assert.ok(words(STATES['ts-offline']!()).includes(`Alex's MediaPeer: answered HTTP 502 ${help} Sync now`), 'Home: under the problem, in Health');
+    assert.ok(words(STATES['ts-unreached']!()).includes(`Alex's MediaPeer did not answer Alex's MediaPeer: answered HTTP 502 ${help}`), 'setup: at the connection check');
+    const ownTrouble = { ...STATES['ts-full']!(), lastSync: { at: '2026-12-11T17:58:00Z', ok: false, problems: ['Emby did not answer.'] } };
+    assert.doesNotMatch(words(ownTrouble), /access rules/, 'not while the friend answers, whatever else went wrong');
+    assert.doesNotMatch(words(STATES.asks!()), /access rules/, 'not without its own machine');
+    assert.doesNotMatch(words(ts({ state: 'needs-login' }, STATES['ts-offline']!())), /access rules/, 'not while this machine is signed out: Health says so');
+  });
+
+  test('a code nobody answers through Tailscale: the message names the item the friend opens on their page', () => {
+    const item = /<span class="fold">([^<]*) <i/.exec(page(STATES['ts-full']!(), 'sharing').html)![1]!.replace(/&#39;/g, "'");
+    assert.equal(item, "Changed Tailscale's access rules?");
+    assert.ok(NOT_SHARED.includes(`If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${item}". Each of you checks your own.`));
   });
 
   test('Home after setup: a Tailscale row in Health, pointing to Sharing once signed out', () => {
@@ -1267,7 +1334,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
       [ts({ state: 'error', error: bad }), 'home'],
       [ts({ state: 'needs-login', loginUrl: `https://x/"${bad}` }), 'home'],
     ] as const) {
-      assert.doesNotMatch(page(view, route, join).html, /<img src=x/);
+      assert.doesNotMatch(page(view, route, (s) => (join(s), rules(s))).html, /<img src=x/);
     }
   });
 });

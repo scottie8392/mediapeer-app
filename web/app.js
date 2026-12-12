@@ -330,6 +330,7 @@ const actions = {
       await refresh();
     }),
   'copy-code': () => s.code && copyText(s.code.code),
+  copy: (el) => copyText(el.dataset.text),
   'ts-login': () =>
     run('ts-login', async () => {
       await api('api/tailscale/login', {});
@@ -523,7 +524,7 @@ const actions = {
     }),
 };
 
-const RERENDERS_ITSELF = new Set(['more', 'seasons', 'release', 'copy-code', 'feedback', 'fb-open', 'fb-copy']);
+const RERENDERS_ITSELF = new Set(['more', 'seasons', 'release', 'copy-code', 'copy', 'feedback', 'fb-open', 'fb-copy']);
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-a]');

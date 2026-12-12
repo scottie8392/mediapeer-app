@@ -1,6 +1,6 @@
 // The login screen and the setup wizard, and which phase of setup the page is in.
 import { FEEDBACK_LINK } from './feedback.js';
-import { ownTailscale, shareSteps, signedIn, signInStep } from './tailscale.js';
+import { ownTailscale, shareSteps, signedIn, signInStep, unreachableHelp } from './tailscale.js';
 import { arrOn, busyBtn, bytes, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
 
 const STEPS = 7;
@@ -154,7 +154,7 @@ function checksStep(s) {
   const link =
     online === true ? check('ok', `${esc(f)}'s MediaPeer answered`) : online === false ? check('bad', `<b>${esc(f)}'s MediaPeer did not answer</b>`) : check('wait', `Asking ${esc(f)}'s MediaPeer…`);
   const shares = online === true && v.lastSync ? check('ok', `${esc(f)} shares ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : '';
-  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}</div>` : '';
+  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}</div>` : '';
   return `<h1>Checking the connection</h1><p class="sub">Paired with <b>${esc(f)}</b>.</p>
   <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}<b>Between you and ${esc(f)}</b>${link}${shares}${trouble}</div>
   <div class="btns"><button class="btn pri" data-a="next"${online === true ? '' : ' disabled'}>Continue</button>${busyBtn(s, 'recheck', 'Check again', 'Checking…', 'data-a="recheck"', 'btn')}</div>`;

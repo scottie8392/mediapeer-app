@@ -88,6 +88,9 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .qm::after{content:'';position:absolute;inset:-12px}.qm:hover,.qm[aria-expanded=true]{border-color:var(--acc);color:var(--acc)}.qm[aria-expanded=true]{background:var(--accs)}
 .why{flex-basis:100%;border-left:2px solid var(--acc);padding:2px 0 2px 12px;margin:-2px 0 6px;max-width:62ch}.why[hidden]{display:none}
 .tsteps{margin:0;padding-left:22px;display:flex;flex-direction:column;gap:8px}.tsteps li{padding-left:4px}.tsteps .why{margin:6px 0 0}
+.foldbtn{align-self:flex-start;display:inline-flex;align-items:center;min-height:36px;padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}.foldbtn:hover .fold{color:var(--acc)}
+.rules{display:flex;flex-direction:column;gap:10px;border-left:2px solid var(--acc);padding:2px 0 2px 12px;margin-top:-6px}
+.rule{margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--pane2);font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all}
 .row.set>input+.grow~.why{margin-left:32px}.legend .tail{display:inline-flex;align-items:center}.disk>.why{margin:0}
 .let{font-size:13.5px;text-align:right;flex:0 1 auto}
 .show-top{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}.show-top>.row{flex:1 1 320px}.show-top>.btn,.show-top>.let{margin-left:auto}

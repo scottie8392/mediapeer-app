@@ -1,7 +1,7 @@
 import { ARR_NAME } from './arr.ts';
 import type { ArrServer, Which } from './arr.ts';
 
-// Setting up Radarr and Sonarr from the page (README.md, "Radarr and Sonarr"): find one, then check an address and key before
+// Setting up Radarr and Sonarr from the page (docs/reference.md, "Radarr and Sonarr"): find one, then check an address and key before
 // they are kept. These only read: /ping, system status and the file system.
 
 const PORT: Record<Which, number> = { radarr: 7878, sonarr: 8989 };

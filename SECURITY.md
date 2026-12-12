@@ -30,7 +30,7 @@ Remove your own addresses, names, and keys from the report. If the **Report a vu
 
 ## Known limits
 
-The README describes these limits. A report that only restates one of them is not a vulnerability. Open an issue if you think one should change.
+[docs/reference.md](docs/reference.md), "Limits in this step", describes these limits. A report that only restates one of them is not a vulnerability. Open an issue if you think one should change.
 
 - `/play/*` has no login, because your media server and your TVs open it. Anyone who can reach port 8788 can play the titles your friend shares with you.
 - The admin page uses plain HTTP on your home network, like Radarr and Sonarr.

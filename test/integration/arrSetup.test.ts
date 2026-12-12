@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
 
-// README.md, "Radarr and Sonarr", against a real Radarr 7.0.3 and Sonarr 4.0.20 (test/servers/up.sh emby arr).
+// docs/reference.md, "Radarr and Sonarr", against a real Radarr 7.0.3 and Sonarr 4.0.20 (test/servers/up.sh emby arr).
 
 const run = promisify(execFile);
 const SERVERS = new URL('../servers/', import.meta.url).pathname;

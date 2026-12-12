@@ -6,6 +6,12 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.5] - 2026-12-12
+
+### Changed
+
+- The README is now a full install guide that needs nothing else: what you need first, each Unraid form field with an example, how to find the path your media server sees, each setup screen with what you should see next, connecting with your friend, then checking that it works, updating, troubleshooting, and a clean uninstall. Commands, settings, and how MediaPeer works in detail moved to [docs/reference.md](docs/reference.md).
+
 ## [0.5.0-beta.4] - 2026-12-12
 
 ### Added
@@ -77,6 +83,7 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...HEAD
+[0.5.0-beta.5]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...v0.5.0-beta.5
 [0.5.0-beta.4]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...v0.5.0-beta.4
 [0.5.0-beta.3]: https://github.com/scottie8392/mediapeer-app/tree/v0.5.0-beta.3

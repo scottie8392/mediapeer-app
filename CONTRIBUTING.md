@@ -22,7 +22,7 @@ The maintainer builds the Docker image from each release tag, starts it once as 
 1. Make a branch from `main`.
 2. Change the code and its tests together. A test checks what a user or a caller can see, not how the code does it.
 3. Use made-up names, such as Alex and Sam, in code, tests, fixtures, and docs. Never use a real person's name, a real address, or a real key.
-4. If a command, a setting, or what the page does changes, update `README.md`. Add a line under **Unreleased** in `CHANGELOG.md`.
+4. If what the page does changes, update `README.md`. If a command or a setting changes, update `docs/reference.md`. Add a line under **Unreleased** in `CHANGELOG.md`.
 5. Run `npm test` and `npm run typecheck`. If you changed how MediaPeer talks to a media server, Radarr, Sonarr, or Tailscale, run `npm run test:integration` too.
 6. Open a pull request against `main`. Each release replaces this repository's files with the maintainer's, so an accepted change is carried into the next release rather than merged here.
 

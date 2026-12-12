@@ -7,7 +7,7 @@ import type { Config, Handler } from './http.ts';
 import type { Store } from './store.ts';
 import { arrState } from './view.ts';
 
-// Radarr and Sonarr set up from the page (README.md, "Radarr and Sonarr"). Kept in the store; each sync reads them.
+// Radarr and Sonarr set up from the page (docs/reference.md, "Radarr and Sonarr"). Kept in the store; each sync reads them.
 export function arrRoutes(store: Store, config: Config): Record<string, Handler> {
   const which = (body: unknown): Which => {
     if (isRecord(body) && (body.which === 'radarr' || body.which === 'sonarr')) return body.which;

@@ -13,7 +13,7 @@ import type { FakeArr } from '../fakes/arr.ts';
 import { eventually, freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
 import type { Reply } from '../fakes/mediaPeer.ts';
 
-// README.md, "Radarr and Sonarr": Radarr and Sonarr set up from the page.
+// docs/reference.md, "Radarr and Sonarr": Radarr and Sonarr set up from the page.
 
 const run = promisify(execFile);
 const CLI = new URL('../../src/cli.ts', import.meta.url).pathname;

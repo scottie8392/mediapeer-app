@@ -1,0 +1,235 @@
+export type ServerKind = 'emby' | 'jellyfin';
+export const KIND_NAME: Record<ServerKind, string> = { emby: 'Emby', jellyfin: 'Jellyfin' };
+
+export type MovieIds = { tmdb?: string; imdb?: string };
+export type SeriesIds = { tvdb?: string; tmdb?: string; imdb?: string };
+
+const ID_SHAPE = { tmdb: /^\d{1,12}$/, tvdb: /^\d{1,12}$/, imdb: /^tt\d{1,12}$/ };
+
+export const isId = (type: keyof typeof ID_SHAPE, value: string): boolean => ID_SHAPE[type].test(value);
+
+export function pickIds<K extends keyof typeof ID_SHAPE>(raw: Partial<Record<string, unknown>>, types: K[]): { [P in K]?: string } {
+  const ids: { [P in K]?: string } = {};
+  for (const type of types) {
+    const value = raw[type];
+    if (typeof value === 'string' && ID_SHAPE[type].test(value)) ids[type] = value;
+  }
+  return ids;
+}
+
+const CONTAINER = /^[a-z0-9]{2,5}$/;
+
+// A media file's extension, lowercase: what a saved copy of it is named with. A .strm is a link, not media.
+export function containerOf(path: string | undefined): string | undefined {
+  const ext = /\.([^./\\]+)$/.exec(path ?? '')?.[1]?.toLowerCase();
+  return ext !== undefined && CONTAINER.test(ext) && ext !== 'strm' ? ext : undefined;
+}
+
+export const isContainer = (v: unknown): v is string => typeof v === 'string' && v === containerOf(`.${v}`);
+
+// A JSON object: not null, not an array.
+export function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+// What the friend's library screen filters and sorts by: rating is the community rating (0 to 10), officialRating
+// the age rating, such as "PG-13" or "TV-MA".
+export type Details = { genres?: string[]; rating?: number; officialRating?: string };
+
+export type Movie = Details & {
+  kind: 'movie';
+  itemId: string;
+  title: string;
+  year?: number;
+  ids: MovieIds;
+  dateAdded: string;
+  isDisc: boolean;
+  sizeBytes?: number;
+  container?: string;
+};
+
+export type Series = { title: string; year?: number; ids: SeriesIds };
+
+// A show's details, once per catalog rather than on each of its episodes. itemId is the series item, for its poster.
+export type Show = Series & Details & { itemId: string };
+
+export type Episode = {
+  kind: 'episode';
+  itemId: string;
+  series: Series;
+  season: number;
+  episode: number;
+  episodeEnd?: number;
+  title?: string;
+  dateAdded: string;
+  isDisc: boolean;
+  container?: string;
+};
+
+export type Item = Movie | Episode;
+
+export type ServerInfo = { kind: ServerKind; name: string; version: string };
+
+// shows: the series of the episodes. Absent from a catalog read before step 4.
+export type Catalog = {
+  server: ServerInfo;
+  takenAt: string;
+  movies: Movie[];
+  episodes: Episode[];
+  shows?: Show[];
+};
+
+export type PointerPlan = { relPath: string; itemKey: string; playUrl: string; mtime: string; item: Item };
+
+export type PointerRecord = { relPath: string; itemKey: string; playUrl: string; mtime: string; writtenAt: string };
+
+// Libraries waiting for a scan, by id. 'folder-added' outranks 'files-changed': Jellyfin needs a whole-server scan for it.
+export type ScanDue = Record<string, 'folder-added' | 'files-changed'>;
+
+export type WriteMode = { state: 'dry-run' } | { state: 'writing'; movieLibraryId: string; tvLibraryId: string; onlyKeys?: string[] };
+
+export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season'] as const;
+export type SkipReason = (typeof SKIP_REASONS)[number];
+export type Skip = { item: Item; reason: SkipReason };
+
+export type DryRun = {
+  pointers: PointerPlan[];
+  skipped: Skip[];
+  counts: { movies: number; episodes: number; skipped: Record<SkipReason, number> };
+};
+
+export type Library = { id: string; name: string; collectionType?: string; accessId: string };
+
+export type UserPolicy = {
+  hidden: boolean;
+  admin: boolean;
+  disabled: boolean;
+  deletion: boolean;
+  allFolders: boolean;
+  folderAccessIds: string[];
+  playback: boolean;
+  liveTv: boolean;
+  downloading: boolean;
+  preferenceEditing: boolean;
+  remoteAccess: boolean;
+};
+
+// lastUsed: when the user last signed in or did anything; none if never.
+export type ServerUser = { id: string; name: string; policy: UserPolicy; lastUsed?: string };
+
+export type ServiceUser = { id: string; name: string; password?: string; token: string };
+
+export type Setup =
+  | { state: 'needs-server' }
+  | { state: 'linked'; kind: ServerKind; url: string; serviceUser: ServiceUser; sharedLibraryIds: string[]; apiKey?: string };
+
+export type Peer = { name: string; url: string; outboundToken: string; inboundTokenHash: string };
+
+export type Pairing =
+  | { state: 'unpaired' }
+  | { state: 'code-issued'; secretHash: string; expiresAt: string }
+  | { state: 'paired'; peer: Peer };
+
+export type Outcome = { ok: true } | { ok: false; error: string };
+
+export type PointerOutcome =
+  | { ok: true; written: number; rewritten: number; removed: number; refused: { relPath: string; reason: string }[]; scanned: boolean }
+  | { ok: false; error: string };
+
+export type Reason = 'hearted' | 'watching';
+
+// Whose hearts and watching count: userIds undefined means the server's administrators, minus MediaPeer's service user.
+export type ProtectSettings = { hearted: boolean; watching: boolean; userIds?: string[] };
+
+// When something you care about is leaving: 'save' copies it ahead, while enabled ("Copy right away") is on; 'ask'
+// copies nothing ahead. Either way a protected title that leaves with no copy of yours gets an Ask.
+// limitBytes null is Unlimited; the free-space floor (a share of the disk) holds either way.
+// handoff: a saved copy goes to Radarr or Sonarr, when that one is set up.
+export type SaveSettings = { enabled: boolean; mode: 'save' | 'ask'; limitBytes: number | null; freeFloor: number; handoff: boolean };
+
+// mtimeMs: the file's modified time when MediaPeer wrote it, to tell later that it is still that file. Absent on a
+// copy saved before 2026-12-12 until a sync finds its file at the recorded size.
+export type SaveStatus =
+  | { state: 'queued' }
+  | { state: 'copying'; bytes: number; total?: number }
+  | { state: 'waiting-space'; need: number; why: string }
+  | { state: 'failed'; error: string; attempts: number; retryAt: string }
+  | { state: 'saved'; bytes: number; savedAt: string; mtimeMs?: number; handoff?: HandoffNote }
+  // Going back to streaming from the friend: the pointer is put back, the users' data kept, then the file deleted.
+  // It lasts until the next sync, or longer only when a step could not run yet.
+  | { state: 'removing'; bytes: number; savedAt: string; mtimeMs: number }
+  // Radarr or Sonarr took the file into the user's own folder; path is where it is now, as they see it.
+  | { state: 'handed-over'; bytes: number; savedAt: string; handedAt: string; arr: 'Radarr' | 'Sonarr'; path: string };
+
+// Why a saved copy is still in MediaPeer's folder: Radarr or Sonarr already had a file for it (for good), or the
+// hand-over failed and is tried again at retryAt.
+export type HandoffNote = { state: 'kept'; why: string } | { state: 'failed'; error: string; attempts: number; retryAt: string };
+
+// What a saved copy is for (docs/step4-screens.md, round 3): kept for good, kept while hearted, or kept until watched.
+export type CopyKind = 'forever' | 'hearted' | 'watching';
+
+// Why a copy MediaPeer would have removed is kept for good instead: the friend no longer had the title, or the file
+// was not the one MediaPeer wrote (changed, replaced, or a link).
+export type KeptBecause = 'friend-lost' | 'file-changed';
+
+// relPath is under the save root, with the friend file's real extension. by 'manual': you saved it, so it is kept
+// for good, as is one with keptBecause. reasons: what keeps a protected copy now. copyKind(record) is its kind.
+export type SaveRecord = { itemKey: string; relPath: string; reasons: Reason[]; by: 'protected' | 'manual'; keptBecause?: KeptBecause; createdAt: string; status: SaveStatus };
+
+// A pointer someone in the house cares about. relPath is the pointer's.
+export type ProtectedTitle = { itemKey: string; relPath: string; reasons: Reason[] };
+
+// A copy let go with Stream instead (docs/step4-screens.md, round 6): its title is not copied again for watching until someone
+// hearts it or plays it past position, the furthest any counted user had got (ticks), as it was then.
+export type Release = { itemKey: string; releasedAt: string; position: number };
+
+// "Get it back?" for a title someone here cared about that the friend no longer has, with no copy of yours.
+// Unanswered for ASK_DAYS, it expires and nothing happens. A yes asks Radarr or Sonarr to download it.
+export type AskState =
+  | { state: 'open' }
+  | { state: 'no'; answeredAt: string }
+  | { state: 'yes'; answeredAt: string }
+  | { state: 'done'; answeredAt: string; doneAt: string; note: string }
+  | { state: 'failed'; answeredAt: string; error: string }
+  | { state: 'expired'; expiredAt: string };
+
+// title is the pointer's name, such as "Up (2009)" or "Lost (2004) - S01E01"; sizeBytes is the friend's file, when known.
+export type Ask = { itemKey: string; title: string; reasons: Reason[]; askedAt: string; sizeBytes?: number } & AskState;
+
+export type ProtectOutcome = { ok: true; protected: number; queued: number; dropped: number } | { ok: false; error: string };
+
+// One user's heart, played state and position on one item, as Emby and Jellyfin keep them.
+export type UserData = { favorite: boolean; played: boolean; playCount: number; positionTicks: number; lastPlayed?: string };
+
+// What the users had on an item MediaPeer is about to make go (a pointer, a saved copy handed to Radarr or Sonarr,
+// or one going back to streaming), kept until it is written onto the item that holds the same title now. exact: taken
+// from a copy going back to streaming, for every user. Its pointer may come back as the very item it was before,
+// with that item's old heart and position (Jellyfin 12.4 makes an item's id from its path), so the heart is written
+// as it is on the copy, on or off, and a resume position the copy does not have is cleared.
+export type Carry = { itemKey: string; fromItemId: string; users: { userId: string; data: UserData }[]; takenAt: string; exact?: true };
+
+export type CarryOutcome = { ok: true; taken: number; carried: number; waiting: number } | { ok: false; error: string };
+
+export type HandoffOutcome = { handed: number; kept: number; failed: number };
+
+// Copies going back to streaming: removed this sync, and still waiting for a sync that can (the friend answering,
+// the pointer written, the users' data read).
+export type OffloadOutcome = { removed: number; waiting: number };
+
+// What a sync decided about copies already made: due to go (marked removing), and kept for good from now on.
+export type KeepOutcome = { removing: number; forever: number };
+
+// tookMs: how long the sync took.
+export type SyncResult = {
+  at: string;
+  tookMs?: number;
+  own: Outcome;
+  friend: Outcome;
+  asked?: number;
+  carry?: CarryOutcome;
+  handoff?: HandoffOutcome;
+  pointers?: PointerOutcome;
+  offload?: OffloadOutcome;
+  protect?: ProtectOutcome;
+  keep?: KeepOutcome;
+};

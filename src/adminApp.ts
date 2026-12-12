@@ -1,0 +1,378 @@
+import { readFile } from 'node:fs/promises';
+import type { IncomingMessage, Server } from 'node:http';
+import type { Socket } from 'node:net';
+import { hostname } from 'node:os';
+import { extname, resolve, sep } from 'node:path';
+import { episodePrefix, parseReleaseTarget, parseSaveTarget, parseServer, parseServerLogin, parseSettings } from './adminParse.ts';
+import type { ServerLogin } from './adminParse.ts';
+import { arrConfig, getBackFrom } from './arr.ts';
+import { arrRoutes } from './arrRoutes.ts';
+import { answerAsk } from './asks.ts';
+import { gate, startThrottle, viaTailscale } from './auth.ts';
+import type { Who } from './auth.ts';
+import { authRoutes } from './authRoutes.ts';
+import { isRecord, KIND_NAME } from './domain.ts';
+import type { Ask, Pairing } from './domain.ts';
+import { FEEDBACK_REPO, feedbackDetails } from './feedback.ts';
+import { hook, move, NotReady, unhook } from './hookup.ts';
+import { BadRequest, listen, send } from './http.ts';
+import type { Config, Handler, Loop, Reply, Streamer } from './http.ts';
+import { authenticate, careClient, findServers, mediapeerApiKey, readOnlyClient, SERVER_URLS, setupClient } from './mediaserver.ts';
+import { issueCode, PairingError, redeemCode } from './pairing.ts';
+import { releaseCopies } from './release.ts';
+import { posterFromFriend } from './resolver.ts';
+import { diskOf, manualSave } from './saver.ts';
+import type { Disk } from './saver.ts';
+import { linkServiceUser, SERVICE_USER_NAME, shareLibraries } from './serviceUser.ts';
+import type { Store } from './store.ts';
+import type { Tailscale, TailscaleState } from './tailscale.ts';
+import { buildLibrary, buildView, shownPointers } from './view.ts';
+
+// The admin listener: the web page, the JSON API it calls, and the login gate in front of both.
+
+const DEFAULT_WEB_DIR = new URL('../web/', import.meta.url).pathname;
+
+const LOOPBACK_ONE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+const NOT_SHARED = "Could not reach your friend's MediaPeer. Has your friend shared their MediaPeer with you in Tailscale, and did you accept?";
+
+// The libraries a friend can be shown: movies, TV, and mixed ones (no type).
+const SHAREABLE = new Set([undefined, 'movies', 'tvshows', 'mixed']);
+
+export function createAdminApp(store: Store, config: Config, loop: Loop): Server {
+  const throttle = startThrottle();
+  const syncLater = () => void loop.syncNow().catch(() => undefined);
+  const adminClient = (login: ServerLogin) => setupClientFor(login, config.serviceUserName ?? SERVICE_USER_NAME);
+  const pointers = () => {
+    if (!config.pointers) throw new NotReady('Set MEDIAPEER_POINTER_ROOT and MEDIAPEER_POINTER_ROOT_ON_SERVER first.');
+    return config.pointers;
+  };
+  const webDir = config.webDir ?? DEFAULT_WEB_DIR;
+  const disk = (): Disk | undefined => {
+    if (!config.saves) return undefined;
+    try {
+      return (config.statfs ?? diskOf)(config.saves.root);
+    } catch {
+      return undefined;
+    }
+  };
+
+  // The linked server, through MediaPeer's own API key: what needs no admin login once setup is done.
+  const linked = () => {
+    const setup = store.get('setup');
+    if (setup.state !== 'linked' || !setup.apiKey) throw new NotReady('Link your media server with an admin login first.');
+    return { setup, conn: { kind: setup.kind, url: setup.url, token: setup.apiKey } };
+  };
+  const shareable = async () => {
+    const { setup, conn } = linked();
+    return (await setupClient(conn, setup.serviceUser.name).libraries()).filter((lib) => SHAREABLE.has(lib.collectionType));
+  };
+
+  const routes: Record<string, Handler> = {
+    'POST /api/setup/find': async () => ({ status: 200, json: { found: await findServers(config.findUrls ?? SERVER_URLS) } }),
+
+    'POST /api/setup/libraries': async ({ body }) => {
+      const admin = await adminClient(parseServerLogin(body));
+      const libraries = await admin.libraries();
+      return { status: 200, json: libraries.map(({ id, name, collectionType }) => ({ id, name, collectionType })) };
+    },
+
+    // A user already named like the service user is taken over only with its id sent back as adoptUserId, after the
+    // answer {state: "confirm-adopt", user} showed it; until then nothing on the server changes.
+    'POST /api/setup/server': async ({ body }) => {
+      const login = parseServerLogin(body);
+      const sharedLibraryIds = isRecord(body) && Array.isArray(body.sharedLibraryIds) ? body.sharedLibraryIds : undefined;
+      if (!sharedLibraryIds?.every((id): id is string => typeof id === 'string')) throw new BadRequest('sharedLibraryIds must be a list of library ids.');
+      const adoptUserId = isRecord(body) ? body.adoptUserId : undefined;
+      if (adoptUserId !== undefined && typeof adoptUserId !== 'string') throw new BadRequest('adoptUserId must be the id of the user in the confirm-adopt answer.');
+      const admin = await adminClient(login);
+      const before = store.get('setup');
+      // Its own user from an earlier setup needs no new yes; a user only linked by its token (link-existing) does.
+      const own = before.state === 'linked' && before.apiKey ? before.serviceUser.id : undefined;
+      const outcome = await linkServiceUser(admin, sharedLibraryIds, [adoptUserId, own].filter((id) => id !== undefined));
+      if (outcome.state === 'confirm-adopt') return { status: 200, json: outcome };
+      if (outcome.state === 'admin') {
+        const sv = KIND_NAME[login.kind];
+        return { status: 409, json: { error: `Your ${sv} already has an administrator called ${outcome.user.name}. MediaPeer never changes an administrator: rename that user in ${sv}, then try again.` } };
+      }
+      const { serviceUser } = outcome;
+      const apiKey = await mediapeerApiKey({ kind: login.kind, url: login.url, token: admin.token });
+      store.put({ setup: { state: 'linked', kind: login.kind, url: login.url, serviceUser, sharedLibraryIds, apiKey } });
+      syncLater();
+      return { status: 200, json: { state: 'linked', kind: login.kind, url: login.url, serviceUser: serviceUser.name, sharedLibraryIds } };
+    },
+
+    'POST /api/setup/link-existing': async ({ body }) => {
+      const server = parseServer(body);
+      if (!isRecord(body) || typeof body.token !== 'string') throw new BadRequest('Send kind ("emby" or "jellyfin"), url and token, and userId if you have it.');
+      const conn = { ...server, token: body.token, userId: typeof body.userId === 'string' ? body.userId : undefined };
+      const user = await readOnlyClient(conn).user();
+      const sharedLibraryIds = await readOnlyClient({ ...conn, userId: user.id }).viewIds();
+      store.put({ setup: { state: 'linked', kind: conn.kind, url: conn.url, serviceUser: { id: user.id, name: user.name, token: conn.token }, sharedLibraryIds } });
+      syncLater();
+      return { status: 200, json: { state: 'linked', kind: conn.kind, url: conn.url, user: user.name, sharedLibraryIds } };
+    },
+
+    'GET /api/libraries': async () => ({ status: 200, json: (await shareable()).map(({ id, name, collectionType }) => ({ id, name, collectionType })) }),
+
+    'POST /api/sharing': async ({ body }) => {
+      const ids = isRecord(body) && Object.keys(body).length === 1 && Array.isArray(body.sharedLibraryIds) ? body.sharedLibraryIds : undefined;
+      if (!ids?.every((id): id is string => typeof id === 'string')) throw new BadRequest('Send {"sharedLibraryIds": [...]}, the libraries your friend sees, from GET /api/libraries.');
+      const libraries = await shareable();
+      const unknown = ids.find((id) => !libraries.some((lib) => lib.id === id));
+      if (unknown !== undefined) throw new BadRequest(`${unknown} is not one of your movie or TV libraries in GET /api/libraries.`);
+      const { setup, conn } = linked();
+      const sharedLibraryIds = [...new Set(ids)];
+      await shareLibraries(setupClient(conn, setup.serviceUser.name), setup.serviceUser.id, sharedLibraryIds);
+      const now = store.get('setup');
+      if (now.state === 'linked') store.put({ setup: { ...now, sharedLibraryIds } });
+      return { status: 200, json: { sharedLibraryIds } };
+    },
+
+    'GET /api/users': async () => {
+      const { setup, conn } = linked();
+      const users = (await careClient(conn).users()).filter((u) => u.id !== setup.serviceUser.id);
+      return { status: 200, json: users.map(({ id, name, policy }) => ({ id, name, admin: policy.admin })) };
+    },
+
+    'POST /api/pair/code': async () => {
+      const { code, pairing } = issueCode(store.get('pairing'), await config.publicUrl(), new Date());
+      store.put({ pairing });
+      return { status: 200, json: { code, expiresAt: pairing.state === 'code-issued' ? pairing.expiresAt : undefined } };
+    },
+
+    'POST /api/pair/redeem': async ({ body }) => {
+      if (store.get('pairing').state === 'paired') throw new PairingError('already-paired');
+      if (!isRecord(body) || typeof body.code !== 'string') throw new BadRequest('Send the code as {"code": "..."}.');
+      const pairing = await redeemCode(body.code, { name: config.name, url: await config.publicUrl() }).catch((err) => {
+        if (!(err instanceof PairingError && err.reason === 'unreachable' && config.tailscale)) throw err;
+        // The page says what to do; the log keeps what went wrong on the way.
+        console.error(err.message);
+        throw new PairingError('unreachable', NOT_SHARED);
+      });
+      store.put({ pairing });
+      syncLater();
+      return { status: 200, json: { state: 'paired', friend: pairing.state === 'paired' ? pairing.peer.name : undefined } };
+    },
+
+    'POST /api/sync': async () => ({ status: 200, json: await loop.syncNow() }),
+
+    'POST /api/write-mode': async ({ body }) => {
+      if (!isRecord(body) || typeof body.movieLibraryId !== 'string' || typeof body.tvLibraryId !== 'string') {
+        throw new BadRequest('Send movieLibraryId and tvLibraryId: the libraries that get MediaPeer\'s Movies and TV folders.');
+      }
+      const { onlyKeys } = body;
+      if (onlyKeys !== undefined && !(Array.isArray(onlyKeys) && onlyKeys.length > 0 && onlyKeys.every((k) => typeof k === 'string'))) {
+        throw new BadRequest('onlyKeys must be a non-empty list of item keys, such as "movie:tmdb:603". Leave it out to write every pointer.');
+      }
+      const ids = { movieLibraryId: body.movieLibraryId, tvLibraryId: body.tvLibraryId, ...(onlyKeys && { onlyKeys }) };
+      await loop.serial(() => hook(store, pointers(), ids, config.saves));
+      return { status: 200, json: { writeMode: store.get('writeMode'), sync: await loop.syncNow() } };
+    },
+
+    'POST /api/unhook': async () => ({ status: 200, json: await loop.serial(() => unhook(store, pointers())) }),
+
+    'POST /api/titles/move': async ({ body }) => {
+      const shape = 'Send {"movieLibraryId", "tvLibraryId"}: a movies library and a TV library from GET /api/libraries.';
+      if (!isRecord(body) || Object.keys(body).length !== 2 || typeof body.movieLibraryId !== 'string' || typeof body.tvLibraryId !== 'string') throw new BadRequest(shape);
+      const ids = { movieLibraryId: body.movieLibraryId, tvLibraryId: body.tvLibraryId };
+      const libraries = await shareable();
+      const is = (id: string, type: string) => libraries.some((lib) => lib.id === id && lib.collectionType === type);
+      if (!is(ids.movieLibraryId, 'movies') || !is(ids.tvLibraryId, 'tvshows')) throw new BadRequest(shape);
+      await loop.serial(() => move(store, pointers(), ids, config.saves));
+      return { status: 200, json: ids };
+    },
+
+    'GET /api/saves': async () => ({ status: 200, json: { protected: store.get('protectedTitles'), saves: store.saves.all() } }),
+
+    // Stream instead (docs/step4-screens.md, round 6): a movie or an episode, or every copy of a show or one of its seasons.
+    'POST /api/saves/release': async ({ body }) => {
+      const target = parseReleaseTarget(body);
+      const keys = 'itemKey' in target ? [target.itemKey] : store.saves.all().flatMap((r) => (r.itemKey.startsWith(episodePrefix(target)) ? [r.itemKey] : []));
+      const outcome = await loop.serial(() => releaseCopies(store, config, keys));
+      if (!outcome.ok) return { status: outcome.status, json: { error: outcome.error } };
+      void loop.quickCheck(true).catch(() => undefined);
+      return { status: 200, json: { releasing: outcome.releasing } };
+    },
+
+    // One title answers its record; a whole show or one season answers how many episodes it put in the queue.
+    'POST /api/saves': async ({ body }) => {
+      if (!config.saves) throw new NotReady('Set MEDIAPEER_SAVE_ROOT and MEDIAPEER_SAVE_ROOT_ON_SERVER first.');
+      const target = parseSaveTarget(body);
+      if ('itemKey' in target) {
+        const [record] = manualSave(store, [target.itemKey]).records;
+        if (!record) return { status: 404, json: { error: 'No pointer has that item key.' } };
+        loop.saver?.kick();
+        return { status: 200, json: record };
+      }
+      const prefix = episodePrefix(target);
+      const episodes = store.pointers().flatMap((p) => (p.itemKey.startsWith(prefix) ? [p.itemKey] : []));
+      if (episodes.length === 0) return { status: 404, json: { error: target.season === undefined ? 'No pointer is an episode of that show.' : 'No pointer is an episode of that season.' } };
+      const { queued } = manualSave(store, episodes);
+      loop.saver?.kick();
+      return { status: 200, json: { queued } };
+    },
+
+    'GET /api/asks': async () => ({ status: 200, json: { asks: sortAsks(store.asks.all()) } }),
+
+    'POST /api/asks': async ({ body }) => {
+      if (!isRecord(body) || typeof body.itemKey !== 'string' || (body.answer !== 'yes' && body.answer !== 'no') || Object.keys(body).length !== 2) {
+        throw new BadRequest('Send {"itemKey": "...", "answer": "yes" or "no"}.');
+      }
+      const { itemKey, answer } = body;
+      const ask = await loop.serial(() => answerAsk(store, itemKey, answer, getBackFrom(arrConfig(store.get('arr'), config.saves?.root))));
+      return ask ? { status: 200, json: ask } : { status: 404, json: { error: 'No question about that title.' } };
+    },
+
+    'GET /api/settings': async () => ({ status: 200, json: { protect: store.get('protectSettings'), save: store.get('saveSettings'), access: store.get('access') } }),
+
+    'POST /api/settings': async ({ body, remote }) => {
+      const settings = parseSettings(body, store.get('protectSettings'), store.get('saveSettings'), store.get('access'));
+      // MediaPeer's own Tailscale node never opens this page, and the friend's connections come from this box.
+      if (settings.access.tailscaleOnly && config.tailscale) return { status: 409, json: { error: 'MediaPeer runs its own Tailscale, which never opens this page. Leave this off.' } };
+      // Turned on from an address it would then refuse, the page would lock its own user out.
+      if (settings.access.tailscaleOnly && !viaTailscale(remote)) return { status: 409, json: { error: 'Open this page over Tailscale first, then turn this on.' } };
+      store.put({ protectSettings: settings.protect, saveSettings: settings.save, access: settings.access });
+      loop.saver?.kick();
+      syncLater();
+      return { status: 200, json: settings };
+    },
+
+    'GET /api/dry-run': async () => {
+      const dryRun = store.get('dryRun');
+      return dryRun ? { status: 200, json: dryRun } : { status: 404, json: { error: 'No dry-run yet: link a server, pair, and sync.' } };
+    },
+
+    'GET /api/view': async () => {
+      const [setup, pairing, lastSync, writeMode, dryRun, friendCatalog] = [store.get('setup'), store.get('pairing'), store.get('lastSync'), store.get('writeMode'), store.get('dryRun'), store.get('friendCatalog')];
+      const [saveSettings, protectSettings, protectedTitles] = [store.get('saveSettings'), store.get('protectSettings'), store.get('protectedTitles')];
+      const view = buildView({
+        name: config.name,
+        ...{ setup, pairing, lastSync, writeMode, dryRun, friendCatalog, saveSettings, protectSettings, protectedTitles },
+        saves: store.saves.all(),
+        asks: store.asks.all(),
+        folderSet: config.saves !== undefined,
+        disk: disk(),
+        arr: store.get('arr'),
+        access: store.get('access'),
+        tailscale: await tailscaleState(),
+      });
+      return { status: 200, json: view };
+    },
+
+    'GET /api/library': async () => ({
+      status: 200,
+      json: buildLibrary(pairingName(store.get('pairing')) ?? 'Your friend', shownPointers(store.get('dryRun'), store.get('writeMode')), store.get('friendCatalog'), store.saves.all()),
+    }),
+
+    // Send feedback (docs/feedback.md): the block the page shows, and puts in the issue only if the user leaves it checked.
+    'GET /api/feedback/details': async () => {
+      const { name, pointers: p, saves, serviceUserName, findUrls = [], arrFindUrls } = config;
+      const ts = await tailscaleState();
+      const own = [await config.publicUrl().catch(() => undefined), config.playBase(), ...(ts.state === 'running' ? [ts.address, ts.name] : [])];
+      const extra = [name, hostname(), ...own, p?.root, p?.rootOnServer, saves?.root, saves?.rootOnServer, serviceUserName, ...findUrls, ...Object.values(arrFindUrls ?? {}).flat()];
+      return { status: 200, json: { repo: config.feedbackRepo ?? FEEDBACK_REPO, details: feedbackDetails(store, { quickSeconds: config.quickSeconds ?? 0, extra }) } };
+    },
+
+    'GET /api/tailscale': async () => ({ status: 200, json: await tailscaleState() }),
+
+    'POST /api/tailscale/login': async () => ({ status: 200, json: await ownTailscale().login() }),
+
+    'POST /api/tailscale/logout': async () => ({ status: 200, json: await ownTailscale().logout() }),
+
+    'GET /': () => webFile(webDir, 'index.html'),
+
+    ...authRoutes(store, throttle),
+    ...arrRoutes(store, config),
+  };
+
+  const streamers: Record<string, Streamer> = {
+    '/web/': async (_req, res, path) => send(res, await webFile(webDir, path.slice('/web/'.length))),
+    '/api/poster/': (req, res, path) => posterFromFriend(req, res, path, store),
+  };
+  const server = listen(routes, streamers, (req, path) => adminGuard(req) ?? gated(req, path));
+  // The own Tailscale node hands each connection from the tailnet to 127.0.0.1 (docs/container.md, premise 2): none
+  // of them may reach this page. The mediapeer command comes in on 127.0.0.2, the home network on the box's address.
+  if (config.tailscale) server.prependListener('connection', (socket: Socket) => LOOPBACK_ONE.has(socket.localAddress ?? '') && socket.destroy());
+  return server;
+
+  function tailscaleState(): Promise<TailscaleState> {
+    return config.tailscale ? config.tailscale.state() : Promise.resolve({ state: 'off' });
+  }
+
+  function ownTailscale(): Tailscale {
+    if (!config.tailscale) throw new NotReady('MediaPeer does not run its own Tailscale here (MEDIAPEER_TAILSCALE is off).');
+    return config.tailscale;
+  }
+
+  // The first address someone logged in opened this page at: in a container MediaPeer cannot know the box's own
+  // address, and the media server reaches the peer listener there too (serve.ts, the play base).
+  function learnPlayHost(host: string | undefined) {
+    if (store.get('playHost') || !host || !URL.canParse(`http://${host}`)) return;
+    const name = new URL(`http://${host}`).hostname;
+    if (!/^(127\.|\[::1\]$|localhost$)/i.test(name)) store.put({ playHost: name });
+  }
+
+  function gated(req: IncomingMessage, path: string): Reply | Who {
+    const access = config.tailscale ? { tailscaleOnly: false } : store.get('access');
+    const state = { access, sessions: store.get('sessions'), cliToken: config.cliToken, now: Date.now(), waitSeconds: (a: string) => throttle.waitSeconds(a, Date.now()) };
+    const verdict = gate({ method: req.method ?? '', path, remote: req.socket.remoteAddress, cookie: req.headers.cookie, authorization: req.headers.authorization }, state);
+    if ('via' in verdict) {
+      if (verdict.via === 'session') learnPlayHost(req.headers.host);
+      return verdict;
+    }
+    const { status, retryAfter, ...json } = verdict;
+    return { status, json, ...(retryAfter !== undefined && { headers: { 'retry-after': String(retryAfter) } }) };
+  }
+}
+
+// Another web site open in the same browser must not drive the admin API: a cross-site POST cannot send
+// application/json without the browser asking first, and a page from elsewhere names itself in Origin.
+function adminGuard(req: IncomingMessage): Reply | undefined {
+  const { origin, host } = req.headers;
+  if (origin !== undefined && (!URL.canParse(origin) || new URL(origin).host !== host?.toLowerCase())) {
+    return { status: 403, json: { error: 'Only the MediaPeer page itself can use this.' } };
+  }
+  const type = req.headers['content-type']?.split(';')[0]!.trim().toLowerCase();
+  if (req.method === 'POST' && type !== 'application/json') return { status: 415, json: { error: 'Send the request as JSON, with content-type: application/json.' } };
+  return undefined;
+}
+
+const WEB_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+
+// A file of the page, by its path under the web folder. Hidden names, "..", and other file types answer 404.
+async function webFile(dir: string, name: string): Promise<Reply> {
+  const notFound: Reply = { status: 404, json: { error: 'Not found.' } };
+  let rel: string;
+  try {
+    rel = decodeURIComponent(name);
+  } catch {
+    return notFound;
+  }
+  const type = WEB_TYPES[extname(rel).toLowerCase()];
+  if (!type || rel.includes('\\') || rel.includes('\0') || rel.split('/').some((part) => part === '' || part.startsWith('.'))) return notFound;
+  const base = resolve(dir);
+  const file = resolve(base, rel);
+  if (!file.startsWith(base + sep)) return notFound;
+  try {
+    return { status: 200, file: { data: await readFile(file), type } };
+  } catch {
+    return notFound;
+  }
+}
+
+async function setupClientFor(login: ServerLogin, serviceUserName: string) {
+  const token = 'adminKey' in login ? login.adminKey : (await authenticate(login, login.adminUser, login.adminPassword)).token;
+  return { ...setupClient({ kind: login.kind, url: login.url, token }, serviceUserName), token };
+}
+
+const sortAsks = (asks: Ask[]) => [...asks].sort((a, b) => Number(b.state === 'open') - Number(a.state === 'open') || b.askedAt.localeCompare(a.askedAt));
+
+const pairingName = (pairing: Pairing) => (pairing.state === 'paired' ? pairing.peer.name : undefined);

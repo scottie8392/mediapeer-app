@@ -1,0 +1,388 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { authenticate, checkRequest, libraryClient, mediapeerApiKey, readOnlyClient, streamItem, UnknownLibrary, WriteRefused } from '../../src/mediaserver.ts';
+import type { LibraryScope, Mode } from '../../src/mediaserver.ts';
+import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
+import type { FakeItem } from '../fakes/mediaServer.ts';
+
+const ID = '5f3c0e1a9b7d4c2e8f6a1b3c5d7e9f01';
+
+const DANGEROUS: [string, string][] = [
+  ['POST', '/Library/VirtualFolders/Paths'],
+  ['DELETE', '/Library/VirtualFolders/Paths'],
+  ['DELETE', '/Library/VirtualFolders'],
+  ['POST', '/Library/VirtualFolders'],
+  ['POST', '/Library/Refresh'],
+  ['POST', `/Items/${ID}`],
+  ['DELETE', `/Items/${ID}`],
+  ['POST', `/Items/${ID}/Refresh`],
+  ['POST', '/Users'],
+  ['POST', `/Users/${ID}`],
+  ['DELETE', `/Users/${ID}`],
+  ['POST', `/Users/${ID}/Configuration`],
+  ['POST', `/Users/${ID}/FavoriteItems/${ID}`],
+  ['POST', `/Users/${ID}/PlayedItems/${ID}`],
+  ['DELETE', `/Users/${ID}/PlayedItems/${ID}`],
+  ['PUT', `/Users/${ID}/Policy`],
+  ['DELETE', `/Users/${ID}/Policy`],
+  ['POST', `/Users/${ID}/Policy/../../../Library/Refresh`],
+  ['POST', `/Users/../Library/Refresh/Password`],
+  ['POST', '/Sessions/Logout'],
+  ['POST', '/System/Restart'],
+  ['POST', '/System/Configuration'],
+  ['POST', '/Auth/Keys'],
+  ['POST', '/ScheduledTasks/Running/abc'],
+  ['POST', '/Videos/MergeVersions'],
+];
+
+const SETUP_CALLS: [string, string][] = [
+  ['POST', '/Users/AuthenticateByName'],
+  ['POST', '/Users/New'],
+  ['POST', `/Users/${ID}/Policy`],
+  ['POST', `/Users/${ID}/Password`],
+  ['POST', '/Users/Password'],
+];
+
+for (const mode of ['readOnly', 'setup'] as Mode[]) {
+  test(`${mode} client refuses every write that is not a service-user setup call`, () => {
+    for (const [method, path] of DANGEROUS) {
+      assert.throws(() => checkRequest(mode, method, path), WriteRefused, `${mode} ${method} ${path}`);
+    }
+  });
+  test(`${mode} client allows reads`, () => {
+    for (const path of ['/Items', '/Users', `/Users/${ID}`, '/Library/VirtualFolders', '/System/Info/Public']) {
+      assert.doesNotThrow(() => checkRequest(mode, 'GET', path));
+    }
+  });
+}
+
+test('read-only client refuses even sign-in and the service-user calls', () => {
+  for (const [method, path] of SETUP_CALLS) assert.throws(() => checkRequest('readOnly', method, path), WriteRefused);
+});
+
+test('setup client allows exactly the service-user calls', () => {
+  for (const [method, path] of SETUP_CALLS) assert.doesNotThrow(() => checkRequest('setup', method, path));
+});
+
+async function serverWith(kind: 'emby' | 'jellyfin', items: FakeItem[]) {
+  return startFakeMediaServer({ kind, libraries: [LIBS.movies, LIBS.shows], items });
+}
+
+test('a catalog read pages through every movie and sends no writes', async () => {
+  const movies = Array.from({ length: 20_003 }, (_, i) => rawMovie(LIBS.movies, `Film ${i}`, 2000, { Tmdb: String(1000 + i) }));
+  const fake = await serverWith('jellyfin', movies);
+  try {
+    const catalog = await readOnlyClient({ kind: 'jellyfin', url: fake.url, token: fake.apiKey }).catalog();
+    assert.equal(catalog.movies.length, 20_003);
+    assert.equal(new Set(catalog.movies.map((m) => m.ids.tmdb)).size, 20_003);
+    assert.deepEqual(catalog.server, { kind: 'jellyfin', name: 'fake-jellyfin', version: '12.4.0' });
+    assert.deepEqual(fake.writes(), []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('movies come out as domain movies: ids, year, date, disc images, and no virtual items', async () => {
+  const items = [
+    rawMovie(LIBS.movies, 'The Matrix', 1999, { Tmdb: '603', Imdb: 'tt0133093', TmdbCollection: '2344' }),
+    rawMovie(LIBS.movies, 'Disc Rip', 2004, { tmdb: '11' }, { VideoType: 'Iso' }),
+    rawMovie(LIBS.movies, 'Disc File', 2005, { Tmdb: '12' }, { VideoType: 'VideoFile', Path: '/media/movies/Disc File.ISO' }),
+    rawMovie(LIBS.movies, 'Blu', 2006, { Tmdb: '13' }, { VideoType: 'BluRay' }),
+    rawMovie(LIBS.movies, 'Ghost', 2007, { Tmdb: '14' }, { LocationType: 'Virtual' }),
+    rawMovie(LIBS.movies, 'Hostile', 2008, { Tmdb: '../../etc', Imdb: 'tt1/../x' }),
+    rawMovie(LIBS.movies, 'Sized', 2009, { Tmdb: '15' }, { MediaSources: [{ Size: 1799519655 }] }),
+    rawMovie(LIBS.movies, 'Shouty', 2010, { Tmdb: '16' }, { Path: '/media/movies/Shouty (2010)/Shouty.M2TS' }),
+    rawMovie(LIBS.movies, 'Linked', 2011, { Tmdb: '17' }, { Path: '/media/movies/Linked (2011)/Linked.strm' }),
+    rawMovie(LIBS.movies, 'Bare', 2012, { Tmdb: '18' }, { Path: '/media/movies/Bare (2012)/Bare' }),
+  ];
+  const fake = await serverWith('emby', items);
+  try {
+    const { movies } = await readOnlyClient({ kind: 'emby', url: fake.url, token: fake.apiKey }).catalog();
+    const byTitle = Object.fromEntries(movies.map((m) => [m.title, m]));
+    assert.deepEqual(byTitle['The Matrix'], {
+      kind: 'movie',
+      itemId: items[0]!.Id,
+      title: 'The Matrix',
+      year: 1999,
+      ids: { tmdb: '603', imdb: 'tt0133093' },
+      dateAdded: '2023-05-01T12:00:00.000Z',
+      isDisc: false,
+      sizeBytes: undefined,
+      container: 'mkv',
+    });
+    assert.deepEqual(
+      ['Shouty', 'Linked', 'Bare'].map((t) => byTitle[t]!.container),
+      ['m2ts', undefined, undefined],
+      'the extension a saved copy gets: lowercase, and never .strm',
+    );
+    assert.deepEqual(
+      movies.filter((m) => m.isDisc).map((m) => m.title).sort(),
+      ['Blu', 'Disc File', 'Disc Rip'],
+    );
+    assert.equal(byTitle['Ghost'], undefined);
+    assert.deepEqual(byTitle['Hostile']!.ids, {});
+    assert.equal(byTitle['Sized']!.sizeBytes, 1799519655);
+    assert.deepEqual(fake.writes(), []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('episodes carry their series ids, numbers and ranges; unnumbered episodes are dropped', async () => {
+  const show = rawSeries(LIBS.shows, 'Show', 2005, { Tvdb: '75897', Tmdb: '1622', Imdb: 'tt0397306' });
+  const orphanSeries = rawSeries(LIBS.shows, 'Orphan', 2010, {});
+  const items = [
+    show,
+    orphanSeries,
+    rawEpisode(show, 1, 1),
+    rawEpisode(show, 1, 2, { IndexNumberEnd: 3 }),
+    rawEpisode(show, 0, 1),
+    rawEpisode(show, 2, 1, { IndexNumber: undefined }),
+    rawEpisode(orphanSeries, 1, 1),
+  ];
+  const fake = await serverWith('jellyfin', items);
+  try {
+    const { episodes } = await readOnlyClient({ kind: 'jellyfin', url: fake.url, token: fake.apiKey }).catalog();
+    const keyOf = (e: (typeof episodes)[number]) => `${e.series.title} ${e.season}x${e.episode}${e.episodeEnd ? '-' + e.episodeEnd : ''}`;
+    assert.deepEqual(episodes.map(keyOf).sort(), ['Orphan 1x1', 'Show 0x1', 'Show 1x1', 'Show 1x2-3']);
+    const first = episodes.find((e) => keyOf(e) === 'Show 1x1')!;
+    assert.deepEqual(first.series, { title: 'Show', year: 2005, ids: { tvdb: '75897', tmdb: '1622', imdb: 'tt0397306' } });
+    assert.equal(first.dateAdded, '2024-02-03T04:05:06.123Z');
+    assert.equal(first.title, 'Episode 1');
+  } finally {
+    await fake.close();
+  }
+});
+
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: movies and shows carry genres and ratings; the catalog lists each show once, only for episodes it lists`, async () => {
+    const details = { Genres: ['Comedy', 'Crime'], CommunityRating: 7.9, OfficialRating: 'TV-PG' };
+    const monk = { ...rawSeries(LIBS.shows, 'Monk', 2002, { Tvdb: '78490' }), ...details };
+    const pointersOnly = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
+    const items = [
+      rawMovie(LIBS.movies, 'The Matrix', 1999, { Tmdb: '603' }, { Genres: ['Action', 'Science Fiction'], CommunityRating: 8.2, OfficialRating: 'R' }),
+      rawMovie(LIBS.movies, 'Bare', 2000, { Tmdb: '1' }, { Genres: [], OfficialRating: '' }),
+      monk,
+      rawEpisode(monk, 1, 1),
+      rawEpisode(monk, 1, 2),
+      pointersOnly,
+      rawEpisode(pointersOnly, 1, 1, { Path: '/data/mediapeer/TV/Lost (2004)/Season 01/Lost (2004) - S01E01.strm' }),
+    ];
+    const fake = await serverWith(kind, items);
+    try {
+      const catalog = await readOnlyClient({ kind, url: fake.url, token: fake.apiKey }).catalog(undefined, '/data/mediapeer');
+      const movie = (title: string) => catalog.movies.find((m) => m.title === title)!;
+      assert.deepEqual([movie('The Matrix').genres, movie('The Matrix').rating, movie('The Matrix').officialRating], [['Action', 'Science Fiction'], 8.2, 'R']);
+      assert.ok(!('genres' in movie('Bare') || 'rating' in movie('Bare') || 'officialRating' in movie('Bare')), 'no empty fields');
+      assert.deepEqual(catalog.shows, [{ itemId: monk.Id, title: 'Monk', year: 2002, ids: { tvdb: '78490' }, genres: ['Comedy', 'Crime'], rating: 7.9, officialRating: 'TV-PG' }]);
+      assert.deepEqual(catalog.episodes.map((e) => e.series), [1, 2].map(() => ({ title: 'Monk', year: 2002, ids: { tvdb: '78490' } })), 'episodes carry no show details');
+      const listed = fake.requests.filter((r) => r.path === '/Items').map((r) => new URLSearchParams(r.query));
+      assert.ok(listed.filter((q) => q.get('IncludeItemTypes') !== 'Episode').every((q) => q.get('Fields')!.includes('Genres,CommunityRating,OfficialRating')));
+      assert.ok(listed.filter((q) => q.get('IncludeItemTypes') === 'Episode').every((q) => !q.get('Fields')!.includes('Genres')), 'episodes are read without them');
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: with the server key, a real copy beside a pointer of the same title is listed, with its show's ids, in the user's libraries only`, async () => {
+    const pointerShow = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
+    const savedShow = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
+    const items = [
+      rawMovie(LIBS.movies, 'Up', 2009, { Tmdb: '14160' }, { Path: '/data/mediapeer/Movies/Up (2009)/Up (2009).strm' }),
+      rawMovie(LIBS.movies, 'Up', 2009, { Tmdb: '14160' }, { Path: '/data/saved/Movies/Up (2009)/Up (2009).mkv' }),
+      rawMovie(LIBS.family, 'Family Film', 2019, { Tmdb: '2' }),
+      pointerShow,
+      rawEpisode(pointerShow, 1, 1, { Path: '/data/mediapeer/TV/Lost (2004)/Season 01/Lost (2004) - S01E01.strm' }),
+      savedShow,
+      rawEpisode(savedShow, 1, 1, { Path: '/data/saved/TV/Lost (2004)/Season 01/Lost (2004) - S01E01.mkv' }),
+    ];
+    const fake = await startFakeMediaServer({ kind, libraries: [LIBS.movies, LIBS.shows, LIBS.family], items });
+    try {
+      fake.users.push({ Id: 'c'.repeat(32), Name: 'mediapeer', password: 'pw', Policy: { IsHidden: true, EnableAllFolders: false, EnabledFolders: [LIBS.movies, LIBS.shows].map((l) => (kind === 'emby' ? l.guid : l.itemId)) } });
+      const service = await authenticate(fake, 'mediapeer', 'pw');
+      const asUser = readOnlyClient({ kind, url: fake.url, token: service.token, userId: service.userId });
+      const asServer = readOnlyClient({ kind, url: fake.url, token: service.token, userId: service.userId, serverKey: fake.apiKey });
+      const owned = async (c: typeof asUser) => {
+        const { movies, episodes } = await c.catalog(undefined, '/data/mediapeer');
+        return [...movies.map((m) => m.title), ...episodes.map((e) => `${e.series.title} ${JSON.stringify(e.series.ids)} ${e.season}x${e.episode}`)];
+      };
+      const expected = ['Up', 'Lost {"tvdb":"73739"} 1x1'];
+      assert.deepEqual(await owned(asServer), expected, 'Family is not shared with the service user, so it stays out');
+      if (kind === 'emby') assert.deepEqual(await owned(asUser), [], "in the user's view Emby shows only the pointers, which are skipped");
+      else assert.deepEqual(await owned(asUser), ['Up', 'Lost {"tvdb":"73739"} 1x1'], 'Jellyfin folds only the series, found again by id');
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+test('a catalog read limited to some libraries returns only their titles; an empty list or an id that is no library returns none', async () => {
+  const show = rawSeries(LIBS.shows, 'Show', 2005, { Tvdb: '75897' });
+  const items = [rawMovie(LIBS.movies, 'Shared Film', 2001, { Tmdb: '1' }), rawMovie(LIBS.family, 'Family Film', 2019, { Tmdb: '2' }), show, rawEpisode(show, 1, 1)];
+  const fake = await startFakeMediaServer({ kind: 'emby', libraries: [LIBS.movies, LIBS.shows, LIBS.family], items });
+  try {
+    const client = readOnlyClient({ kind: 'emby', url: fake.url, token: fake.apiKey, userId: fake.users[0]!.Id });
+    const titles = (c: Awaited<ReturnType<typeof client.catalog>>) => [...c.movies.map((m) => m.title), ...c.episodes.map((e) => `${e.series.title} ${e.season}x${e.episode}`)].sort();
+    assert.deepEqual(titles(await client.catalog()), ['Family Film', 'Shared Film', 'Show 1x1']);
+    assert.deepEqual(titles(await client.catalog([LIBS.movies.itemId, LIBS.shows.itemId])), ['Shared Film', 'Show 1x1']);
+    assert.deepEqual((await client.catalog([LIBS.shows.itemId])).episodes[0]!.series.ids, { tvdb: '75897' });
+    assert.deepEqual(titles(await client.catalog([])), []);
+    const gone = '0123456789abcdef0123456789abcdef';
+    assert.deepEqual(titles(await client.catalog([gone])), []);
+    assert.deepEqual(titles(await client.catalog([LIBS.movies.itemId, gone, ''])), ['Shared Film']);
+  } finally {
+    await fake.close();
+  }
+});
+
+const POINTERS = ['/data/mediapeer/Movies', '/data/mediapeer/TV'];
+const SCOPE: LibraryScope = { pointerPaths: POINTERS, taskIds: ['ab12cd34ef56ab12cd34ef56ab12cd34'], libraryIds: ['3'] };
+const OWN_FOLDER = '/media/Movies';
+const SCAN = { Recursive: true, MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', ReplaceAllMetadata: false, ReplaceAllImages: false };
+
+test('library client allows only its own key, its own folder paths, a plain scan of a library it names, and the one task it looked up', () => {
+  const allowed: [string, string, Parameters<typeof checkRequest>[3]][] = [
+    ['POST', '/Auth/Keys', { query: { App: 'MediaPeer' } }],
+    ['POST', '/Items/3/Refresh', { query: SCAN }],
+    ['POST', '/Library/VirtualFolders/Paths', { query: { refreshLibrary: false }, body: { Id: '3', PathInfo: { Path: POINTERS[0] } } }],
+    ['POST', '/Library/VirtualFolders/Paths', { body: { Name: 'Shows', PathInfo: { Path: POINTERS[1] } } }],
+    ['DELETE', '/Library/VirtualFolders/Paths', { query: { Id: '3', Path: POINTERS[0] } }],
+    ['POST', `/ScheduledTasks/Running/${SCOPE.taskIds![0]}`, {}],
+  ];
+  for (const [method, path, args] of allowed) assert.doesNotThrow(() => checkRequest('library', method, path, { ...args, scope: SCOPE }), `${method} ${path}`);
+
+  const refused: [string, string, Parameters<typeof checkRequest>[3]][] = [
+    ...DANGEROUS.map(([m, p]): [string, string, Parameters<typeof checkRequest>[3]] => [m, p, {}]),
+    ...SETUP_CALLS.map(([m, p]): [string, string, Parameters<typeof checkRequest>[3]] => [m, p, {}]),
+    ['POST', '/Auth/Keys', { query: { App: 'Other' } }],
+    ['DELETE', '/Auth/Keys/abc', {}],
+    ['POST', '/Library/Refresh', {}],
+    ['POST', '/Items/4/Refresh', { query: SCAN }],
+    ['POST', '/Items/3/Refresh', { query: { ...SCAN, ReplaceAllMetadata: true } }],
+    ['POST', '/Items/3/Refresh', { query: { ...SCAN, ReplaceAllImages: true } }],
+    ['POST', '/Items/3/Refresh', { query: { ...SCAN, MetadataRefreshMode: 'FullRefresh' } }],
+    ['POST', '/Items/3/Refresh', { query: { ...SCAN, ImageRefreshMode: 'FullRefresh' } }],
+    ['POST', '/Items/3/Refresh', { query: { ...SCAN, RegenerateTrickplay: true } }],
+    ['POST', '/Items/3/Refresh', { query: { Recursive: true } }],
+    ['POST', '/Items/3/Refresh', { query: SCAN, body: {} }],
+    ['DELETE', '/Items/3/Refresh', { query: SCAN }],
+    ['POST', '/Items/3', { query: SCAN }],
+    ['POST', '/Library/VirtualFolders/Paths', { body: { Id: '3', PathInfo: { Path: OWN_FOLDER } } }],
+    ['POST', '/Library/VirtualFolders/Paths', { body: { Id: '3', Path: OWN_FOLDER, PathInfo: { Path: POINTERS[0] } } }],
+    ['POST', '/Library/VirtualFolders/Paths', { body: { Id: '3', PathInfo: { Path: `${POINTERS[0]}/..` } } }],
+    ['POST', '/Library/VirtualFolders/Paths', { body: { Id: '3', PathInfo: { Path: '/data/mediapeer' } } }],
+    ['DELETE', '/Library/VirtualFolders/Paths', { query: { Id: '3', Path: OWN_FOLDER } }],
+    ['DELETE', '/Library/VirtualFolders/Paths', { query: { Id: '3' } }],
+    ['DELETE', '/Library/VirtualFolders', { query: { Id: '3' } }],
+    ['POST', '/Library/VirtualFolders/LibraryOptions', { body: { Id: '3' } }],
+    ['POST', '/ScheduledTasks/Running/ffffffffffffffffffffffffffffffff', {}],
+    ['DELETE', `/ScheduledTasks/Running/${SCOPE.taskIds![0]}`, {}],
+  ];
+  for (const [method, path, args] of refused) {
+    assert.throws(() => checkRequest('library', method, path, { ...args, scope: SCOPE }), WriteRefused, `${method} ${path} ${JSON.stringify(args)}`);
+  }
+  assert.doesNotThrow(() => checkRequest('library', 'POST', '/Library/Refresh', { scope: { pointerPaths: POINTERS, wholeServer: true } }), 'a whole-server scan only when the scope says so');
+  assert.throws(() => checkRequest('library', 'POST', '/Items/3/Refresh', { query: SCAN }), WriteRefused, 'no scope, no writes');
+  for (const mode of ['readOnly', 'setup'] as Mode[]) {
+    for (const [method, path, args] of allowed) assert.throws(() => checkRequest(mode, method, path, { ...args, scope: SCOPE }), WriteRefused, `${mode} ${method} ${path}`);
+    assert.throws(() => checkRequest(mode, 'POST', '/Library/Refresh', { scope: { pointerPaths: POINTERS, wholeServer: true } }), WriteRefused);
+  }
+});
+
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: MediaPeer makes one API key, adds and removes only its own folders, scans only the libraries it names, and cleans up people on Jellyfin`, async () => {
+    const fake = await startFakeMediaServer({ kind, libraries: [LIBS.movies, LIBS.shows, LIBS.family], items: [] });
+    try {
+      const { token } = await authenticate(fake, fake.admin.name, fake.admin.password);
+      const key = await mediapeerApiKey({ kind, url: fake.url, token });
+      assert.equal(await mediapeerApiKey({ kind, url: fake.url, token }), key, 'a second setup reuses the key');
+      assert.deepEqual(fake.apiKeys.map((k) => k.AppName), ['MediaPeer']);
+
+      const lib = libraryClient({ kind, url: fake.url, token: key }, POINTERS);
+      assert.equal(await lib.addPath(LIBS.movies.itemId, POINTERS[0]!), true);
+      assert.equal(await lib.addPath(LIBS.movies.itemId, POINTERS[0]!), false, 'already there');
+      assert.equal(await lib.addPath(LIBS.shows.itemId, POINTERS[1]!), true);
+      assert.deepEqual(fake.locations.get(LIBS.movies.itemId), ['/media/Movies', POINTERS[0]]);
+      assert.deepEqual(fake.locations.get(LIBS.shows.itemId), ['/media/Shows', POINTERS[1]]);
+      await assert.rejects(lib.addPath('0123456789abcdef0123456789abcdef', POINTERS[0]!), UnknownLibrary);
+      await assert.rejects(lib.addPath(LIBS.family.itemId, '/media/Movies'), WriteRefused);
+      const scansFrom = fake.requests.length;
+      await lib.scan({ [LIBS.movies.itemId]: 'files-changed', '0123456789abcdef0123456789abcdef': 'files-changed' });
+      await lib.scan({ [LIBS.movies.itemId]: 'files-changed', [LIBS.shows.itemId]: 'folder-added' });
+      const scans = fake.requests.slice(scansFrom).filter((r) => r.method === 'POST');
+      const perLibrary = (id: string) => ({ path: `/Items/${id}/Refresh`, query: { Recursive: 'true', MetadataRefreshMode: 'Default', ImageRefreshMode: 'Default', ReplaceAllMetadata: 'false', ReplaceAllImages: 'false' } });
+      assert.deepEqual(
+        scans.map((r) => ({ path: r.path, query: Object.fromEntries(new URLSearchParams(r.query)) })),
+        kind === 'emby'
+          ? [perLibrary(LIBS.movies.itemId), perLibrary(LIBS.movies.itemId), perLibrary(LIBS.shows.itemId)]
+          : [perLibrary(LIBS.movies.itemId), { path: '/Library/Refresh', query: {} }],
+        'Family is never scanned; Jellyfin scans everything only for a newly added folder',
+      );
+
+      assert.deepEqual(await lib.removePath(POINTERS[0]!), [LIBS.movies.itemId]);
+      assert.deepEqual(await lib.removePath(POINTERS[1]!), [LIBS.shows.itemId]);
+      assert.deepEqual(await lib.removePath(POINTERS[1]!), []);
+      await assert.rejects(lib.removePath('/media/Movies'), WriteRefused);
+      await lib.refreshPeople();
+      assert.deepEqual([...fake.locations.values()], [['/media/Movies'], ['/media/Shows'], ['/media/Family']], 'the person\'s own folders are untouched');
+
+      const writes = fake.writes().filter((w) => w.path !== '/Users/AuthenticateByName').map((w) => `${w.method} ${w.path}`);
+      assert.deepEqual(writes, [
+        'POST /Auth/Keys',
+        'POST /Library/VirtualFolders/Paths',
+        'POST /Library/VirtualFolders/Paths',
+        ...scans.map((r) => `POST ${r.path}`),
+        'DELETE /Library/VirtualFolders/Paths',
+        'DELETE /Library/VirtualFolders/Paths',
+        ...(kind === 'jellyfin' ? ['POST /ScheduledTasks/Running/ab12cd34ef56ab12cd34ef56ab12cd34'] : []),
+      ]);
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+test("MediaPeer's own pointer movies and episodes are left out of catalog reads; series stay, so own episodes keep their ids", async () => {
+  const show = rawSeries(LIBS.shows, 'Monk', 2002, { Tvdb: '78490' });
+  show.Path = '/data/mediapeer/TV/Monk (2002) [tvdbid-78490]';
+  const items = [
+    rawMovie(LIBS.movies, 'Own Film', 2001, { Tmdb: '1' }),
+    rawMovie(LIBS.movies, 'Pointer Film', 2002, { Tmdb: '2' }, { Path: '/data/mediapeer/Movies/Pointer Film (2002) [tmdbid-2]/Pointer Film (2002).strm' }),
+    rawMovie(LIBS.movies, 'Lookalike', 2003, { Tmdb: '3' }, { Path: '/data/mediapeer-other/Movies/Lookalike.mkv' }),
+    show,
+    rawEpisode(show, 1, 1),
+    rawEpisode(show, 1, 2, { Path: '/data/mediapeer/TV/Monk (2002) [tvdbid-78490]/Season 01/Monk (2002) - S01E02.strm' }),
+  ];
+  const fake = await serverWith('emby', items);
+  try {
+    const client = readOnlyClient({ kind: 'emby', url: fake.url, token: fake.apiKey });
+    const catalog = await client.catalog(undefined, '/data/mediapeer');
+    assert.deepEqual(catalog.movies.map((m) => m.title).sort(), ['Lookalike', 'Own Film']);
+    assert.deepEqual(catalog.episodes.map((e) => [e.series.ids.tvdb, e.season, e.episode]), [['78490', 1, 1]]);
+    assert.equal((await client.catalog()).movies.length, 3, 'without a pointer folder nothing is left out');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a stream request passes the byte range to the media server and returns its answer as is', async () => {
+  const bytes = Uint8Array.from({ length: 5000 }, (_, i) => i % 251);
+  const film = rawMovie(LIBS.movies, 'Film', 2001, { Tmdb: '1' });
+  film.bytes = bytes;
+  const fake = await serverWith('jellyfin', [film]);
+  try {
+    const conn = { kind: 'jellyfin' as const, url: fake.url, token: fake.apiKey };
+    const part = await streamItem(conn, film.Id, 'bytes=100-199', AbortSignal.timeout(5000));
+    assert.equal(part.status, 206);
+    assert.equal(part.headers.get('content-range'), 'bytes 100-199/5000');
+    assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.subarray(100, 200));
+    const whole = await streamItem(conn, film.Id, undefined, AbortSignal.timeout(5000));
+    assert.equal(whole.status, 200);
+    assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), bytes);
+    assert.deepEqual(fake.writes(), []);
+  } finally {
+    await fake.close();
+  }
+});

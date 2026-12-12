@@ -1,0 +1,68 @@
+// MediaPeer's own Tailscale machine: the sign-in, and the steps in Tailscale that let two friends reach each other.
+// view.tailscale is 'off' when MediaPeer runs without one; then none of this shows.
+import { why } from './kept.js';
+import { busyBtn, cap, check, esc, friendName, pill } from './ui.js';
+
+export const MACHINES = 'https://console.tailscale.com/admin/machines';
+
+export const ownTailscale = (view) => view.tailscale.state !== 'off';
+export const signedIn = (view) => view.tailscale.state === 'off' || view.tailscale.state === 'running';
+// The page reads the view every few seconds while the person signs in, so it moves on by itself.
+export const signingIn = (view) => view.tailscale.state === 'starting' || (view.tailscale.state === 'needs-login' && Boolean(view.tailscale.loginUrl));
+
+const machines = `<a href="${MACHINES}" target="_blank" rel="noopener">Machines in Tailscale ↗</a>`;
+
+export function signIn(s) {
+  const t = s.view.tailscale;
+  if (t.state === 'starting') return check('wait', 'Starting Tailscale…');
+  if (t.state === 'error') return `<div class="badbox" role="alert"><span>${esc(t.error)}</span><div class="btns">${busyBtn(s, 'ts-login', 'Try again', 'Trying…', 'data-a="ts-login"', 'btn')}</div></div>`;
+  if (t.loginUrl) return `<div class="btns"><a class="btn pri" href="${esc(t.loginUrl)}" target="_blank" rel="noopener">Open Tailscale sign-in ↗</a></div>${check('wait', 'Sign in there. This page moves on by itself.')}`;
+  return `<div class="btns">${busyBtn(s, 'ts-login', 'Sign in with Tailscale', 'Getting a sign-in link…', 'data-a="ts-login"')}</div>`;
+}
+
+// The setup step before the pairing code.
+export function signInStep(s) {
+  const w = why(s, 'tsabout', 'Tailscale', "Tailscale is a private link between your server and your friend's, with nothing opened to the internet. Use your Tailscale account, or make a free one. MediaPeer joins it as its own machine.");
+  return `<h1>Sign in with Tailscale</h1><p class="sub">Your friend's MediaPeer reaches yours through Tailscale. Sign in once.${w.button}</p>${w.text}
+  <div class="card">${signIn(s)}</div>`;
+}
+
+const share = (t, f) => `In ${machines}, on <b>${esc(t.name)}</b> pick ⋯ → <b>Share</b> → <b>Copy invite link</b>. Text it to ${f}.`;
+const accept = (f) => `Open the invite link ${f} texts you, and accept it.`;
+
+// Both ways, because a machine shared in Tailscale answers but never calls out.
+export function shareSteps(s, theirsFirst = false) {
+  const t = s.view.tailscale;
+  const f = esc(friendName(s.view));
+  const steps = theirsFirst ? [accept(f), `Share yours back. ${share(t, f)}`] : [share(t, f), accept(f)];
+  return `<ol class="tsteps">${steps.map((x) => `<li>${x}</li>`).join('')}</ol>`;
+}
+
+// Health on Home: whether the friend can reach this MediaPeer at all.
+export function tailscaleRow(view) {
+  if (!ownTailscale(view)) return null;
+  return ['Tailscale', view.tailscale.state === 'running' ? pill('ok', 'Signed in') : `<a href="#sharing">Sign in on Sharing</a>${pill('bad', 'Signed out')}`];
+}
+
+const STATE_PILL = { starting: ['warn', 'Starting'], 'needs-login': ['bad', 'Signed out'], error: ['bad', 'Not running'], running: ['ok', 'Signed in'] };
+
+export function tailscaleCard(s) {
+  const v = s.view;
+  const t = v.tailscale;
+  if (!ownTailscale(v)) return '';
+  const f = esc(friendName(v));
+  const head = `<div class="head"><h2>Tailscale</h2>${pill(...STATE_PILL[t.state])}</div>`;
+  if (t.state !== 'running') return `<div class="card">${head}<p class="mut">${esc(cap(friendName(v)))} can't reach you until MediaPeer is signed in.</p>${signIn(s)}</div>`;
+  const both = why(s, 'tsboth', 'sharing in Tailscale', `A machine shared in Tailscale answers but never calls out, so each of you shares with the other. ${esc(cap(friendName(v)))} reaches this MediaPeer only, nothing else of yours.`);
+  const expiry = why(s, 'tsexpiry', 'key expiry', `Otherwise Tailscale signs MediaPeer out${t.keyExpiry ? ` on ${new Date(t.keyExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}, and ${f} can't reach you until you sign in again here.`);
+  const keep = t.keyExpiry ? `<li>On <b>${esc(t.name)}</b> pick ⋯ → <b>Disable key expiry</b>.${expiry.button}${expiry.text}</li>` : '';
+  const signOut = s.open.has('ts-signout')
+    ? `<div class="badbox"><b>Sign MediaPeer out of Tailscale?</b><span>${f} can't reach you until you sign in again.</span>
+    <div class="btns"><button type="button" class="btn" data-a="fold" data-key="ts-signout">Cancel</button>${busyBtn(s, 'ts-logout', 'Sign out', 'Signing out…', 'data-a="ts-logout"', 'btn danger')}</div></div>`
+    : '<div class="btns"><button type="button" class="btn slim" data-a="fold" data-key="ts-signout">Sign out of Tailscale</button></div>';
+  return `<div class="card">${head}
+  <div class="row"><span class="grow">This MediaPeer</span><b>${esc(t.name)}</b><span class="mut">${esc(t.address)}</span></div>
+  <span><b>So you and ${f} reach each other</b>${both.button}</span>${both.text}
+  <ol class="tsteps"><li>${share(t, f)}</li><li>${accept(f)}</li>${keep}</ol>
+  ${signOut}</div>`;
+}

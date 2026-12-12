@@ -1,0 +1,7 @@
+# Send feedback on MediaPeer's page opens bug_report.yml or feature_request.yml, its fields filled in by their ids
+# (web/feedback.js). Keep those ids when you change a form.
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/scottie8392/mediapeer-app/blob/main/SECURITY.md
+    about: Report it privately, not in an issue. This page says how.

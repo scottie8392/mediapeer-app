@@ -1,0 +1,520 @@
+// A stand-in admin listener for the web page: serves web/ and canned GET /api/view answers, one per state, under
+// /<state>/ (so the page's relative URLs pick the state), and fakes every POST the page makes. The login is Sam with
+// password "correct horse"; /first-visit/ starts with no login and /logged-out/ with no session.
+// Run: node test/web/fixture.ts [port]   then open http://127.0.0.1:<port>/<state>/#home
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { extname, join, normalize } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isRecord } from '../../src/domain.ts';
+import type { Ask, CopyKind, Reason, SaveSettings } from '../../src/domain.ts';
+import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
+import type { ArrState, FriendLibrary, KeptRow, LibMovie, LibShow, View } from '../../src/view.ts';
+
+const WEB = fileURLToPath(new URL('../../web/', import.meta.url));
+const NOW = Date.parse('2026-12-11T18:00:00Z');
+const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+const GB = 1e9;
+
+export const FRIEND = 'Alex';
+export const LIBRARIES = [
+  { id: 'lib-movies', name: 'Movies', collectionType: 'movies' },
+  { id: 'lib-kids', name: 'Kids Movies', collectionType: 'movies' },
+  { id: 'lib-shows', name: 'Shows', collectionType: 'tvshows' },
+  { id: 'lib-docs', name: 'Documentaries', collectionType: 'tvshows' },
+];
+const SETUP_LIBRARIES = [...LIBRARIES, { id: 'lib-music', name: 'Music', collectionType: 'music' }];
+const USERS = [
+  { id: 'a1', name: 'Sam', admin: true },
+  { id: 'b2', name: 'Riley', admin: false },
+  { id: 'c3', name: 'Jordan', admin: false },
+  { id: 'd4', name: 'Kids', admin: false },
+];
+
+// ---------- a big made-up library, the same every run
+
+function random(seed: number) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const ADJ = ['Silent', 'Last', 'Hidden', 'Golden', 'Broken', 'Midnight', 'Northern', 'Lost', 'Electric', 'Quiet', 'Burning', 'Paper', 'Velvet', 'Iron', 'Crimson', 'Distant', 'Wild', 'Little', 'Second', 'Hollow'];
+const NOUN = ['Harbor', 'Garden', 'Signal', 'Road', 'Summer', 'Kingdom', 'Letters', 'Orchard', 'River', 'Machine', 'Island', 'Winter', 'Station', 'Promise', 'Echo', 'Lantern', 'Frontier', 'Engine', 'Tide', 'Canyon'];
+const GENRES = ['Action', 'Adventure', 'Animation', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy', 'Horror', 'Mystery', 'Romance', 'Science Fiction', 'Thriller', 'War'];
+const AGES = ['G', 'PG', 'PG-13', 'R', 'NR', 'TV-Y', 'TV-PG', 'TV-14', 'TV-MA'];
+
+function titles(rnd: () => number, n: number, extra: string[]) {
+  const seen = new Set<string>();
+  const out: string[] = [...extra];
+  while (out.length < n) {
+    const t = rnd() < 0.5 ? `The ${ADJ[Math.floor(rnd() * ADJ.length)]} ${NOUN[Math.floor(rnd() * NOUN.length)]}` : `${ADJ[Math.floor(rnd() * ADJ.length)]} ${NOUN[Math.floor(rnd() * NOUN.length)]}`;
+    const name = seen.has(t) ? `${t} ${Math.floor(rnd() * 9) + 2}` : t;
+    if (!seen.has(name)) out.push(name);
+    seen.add(name);
+  }
+  return out;
+}
+
+const details = (rnd: () => number) => ({
+  genres: [...new Set([GENRES[Math.floor(rnd() * GENRES.length)]!, GENRES[Math.floor(rnd() * GENRES.length)]!])],
+  rating: Math.round((3 + rnd() * 6) * 10) / 10,
+  officialRating: AGES[Math.floor(rnd() * AGES.length)]!,
+});
+
+export function makeLibrary(movies = 1008, shows = 273, friend = FRIEND): FriendLibrary {
+  const rnd = random(42);
+  const movieList: LibMovie[] = titles(rnd, movies, ['Amélie Returns', 'Zoë and the Kraken']).map((title, i) => ({
+    key: `movie:tmdb:${100000 + i}`,
+    title,
+    year: 1950 + Math.floor(rnd() * 77),
+    added: at(i * 97 + Math.floor(rnd() * 60)),
+    sizeBytes: Math.round((0.6 + rnd() * 12) * GB),
+    ...details(rnd),
+    copy: i === 3 ? 'saved' : i === 5 ? 'copying' : 'none',
+  }));
+  const showList: LibShow[] = titles(random(7), shows, []).map((title, i) => {
+    const seasons = Array.from({ length: 1 + Math.floor(rnd() * 6) }, (_, n) => ({ season: n + 1, episodes: 6 + Math.floor(rnd() * 16) }));
+    return { key: `show:tvdb:${300000 + i}`, title, year: 1990 + Math.floor(rnd() * 37), added: at(i * 211), seasons, ...details(rnd), savedEpisodes: i === 2 ? 4 : 0 };
+  });
+  return { friend, movies: movieList, shows: showList };
+}
+
+// ---------- the states
+
+type Saving = View['saving'];
+export const RADARR: ArrState = { state: 'set-up', url: 'http://radarr:7878', version: '5.14.0' };
+export const NOT_SET_UP: ArrState = { state: 'not-set-up' };
+
+export const GOES: Record<CopyKind, string> = { forever: 'Yours to keep', hearted: 'Removed when you un-heart it', watching: 'Removed after you finish it, or after 30 days without playing' };
+const kindOf = (reasons: Reason[]): CopyKind => (reasons.includes('hearted') ? 'hearted' : reasons.includes('watching') ? 'watching' : 'forever');
+const releaseOf = (kind: CopyKind, copy: KeptRow['copy']): KeptRow['release'] => (copy.state === 'handed-over' ? 'managed' : kind === 'hearted' ? 'hearted' : 'yes');
+export const keptMovie = (itemKey: string, title: string, reasons: Reason[], copy: KeptRow['copy'], kind = kindOf(reasons)): KeptRow => ({
+  itemKey,
+  title,
+  reasons,
+  copy,
+  kind,
+  goesWhen: GOES[kind],
+  release: releaseOf(kind, copy),
+});
+
+const SAVE: SaveSettings = { enabled: false, mode: 'save', limitBytes: 250 * GB, freeFloor: 0.15, handoff: true };
+const DISK = { size: 158e12, free: 31.4e12 };
+
+// As the backend works it out: what copies can still take is the smaller of what the limit for copies and the space kept
+// empty leave, and stoppedBy names the one that is smaller.
+export function withRoom(saving: Saving): Saving {
+  if (!saving.disk) return saving;
+  const byDisk = saving.disk.free - saving.settings.freeFloor * saving.disk.size;
+  const byLimit = saving.settings.limitBytes === null ? Infinity : saving.settings.limitBytes - saving.usedBytes;
+  const stoppedBy = saving.settings.limitBytes === null ? 'unlimited-floor' : byLimit <= byDisk ? 'limit' : 'floor';
+  return { ...saving, roomBytes: Math.max(0, Math.min(byDisk, byLimit)), stoppedBy };
+}
+
+const usedBy = (kept: KeptRow[]) => kept.reduce((n, r) => n + (r.copy.state === 'saved' ? r.copy.bytes : 0), 0);
+function saving(settings: SaveSettings, kept: KeptRow[]): Saving {
+  return withRoom({ folderSet: true, settings, usedBytes: usedBy(kept), disk: { ...DISK }, typical: { movieBytes: 6.2 * GB, episodeBytes: 1.1 * GB } });
+}
+
+function base(): View {
+  return {
+    me: { name: 'home' },
+    server: { state: 'needs-server' },
+    friend: { state: 'unpaired' },
+    lastSync: null,
+    titles: { writing: false, movies: 0, shows: 0, episodes: 0 },
+    saving: saving({ ...SAVE }, []),
+    protect: { hearted: true, watching: true },
+    arr: { radarr: RADARR, sonarr: NOT_SET_UP },
+    access: { tailscaleOnly: false },
+    tailscale: { state: 'off' },
+    kept: [],
+    keptSeasons: {},
+    asks: [],
+  };
+}
+
+const linked = (kind: 'emby' | 'jellyfin' = 'emby') => ({ state: 'linked' as const, kind, url: 'http://172.17.0.1:8096', sharedLibraryIds: ['lib-movies', 'lib-shows'] });
+const counts = { movies: 1008, shows: 273, episodes: 20995 };
+
+// Shows whose episodes are kept: the whole show while you watch it, or the one season you hearted.
+const pad = (n: number) => String(n).padStart(2, '0');
+export function episodes(showKey: string, show: string, season: number, count: number, reasons: Reason[], copy: (episode: number) => KeptRow['copy'], kind = kindOf(reasons)): KeptRow[] {
+  return Array.from({ length: count }, (_, i): KeptRow => {
+    const c = copy(i + 1);
+    return {
+      itemKey: `episode:${showKey.slice('show:'.length)}:${season}:${i + 1}`,
+      showKey,
+      show,
+      season,
+      episode: i + 1,
+      title: `${show} - S${pad(season)}E${pad(i + 1)}`,
+      reasons,
+      copy: c,
+      kind,
+      goesWhen: GOES[kind],
+      release: releaseOf(kind, c),
+    };
+  });
+}
+const savedEp = (): KeptRow['copy'] => ({ state: 'saved', bytes: 1.1 * GB, savedAt: at(400) });
+const RIVER = 'show:tvdb:300001';
+const ROAD = 'show:tvdb:300004';
+const RIVER_SEASONS = [
+  { season: 1, episodes: 6 },
+  { season: 2, episodes: 8 },
+  { season: 3, episodes: 10 },
+];
+const ROAD_SEASONS = [
+  { season: 1, episodes: 10 },
+  { season: 2, episodes: 12 },
+  { season: 3, episodes: 9 },
+];
+const KEPT_SEASONS = { [RIVER]: RIVER_SEASONS, [ROAD]: ROAD_SEASONS };
+const watched = (third: (episode: number) => KeptRow['copy']) => [
+  ...episodes(RIVER, 'Burning River (2006)', 1, 6, ['watching'], savedEp),
+  ...episodes(RIVER, 'Burning River (2006)', 2, 8, ['watching'], savedEp),
+  ...episodes(RIVER, 'Burning River (2006)', 3, 10, ['watching'], third),
+];
+const hearted = episodes(ROAD, 'Burning Road (2013)', 2, 12, ['hearted'], savedEp);
+
+const IRON = keptMovie('movie:tmdb:100005', 'The Iron Harbor (1987)', ['watching'], { state: 'copying', bytes: 2.1 * GB, total: 4.8 * GB });
+const GOLDEN = keptMovie('movie:tmdb:100003', 'Golden Orchard (2004)', [], { state: 'saved', bytes: 3.3 * GB, savedAt: at(600) });
+// Handed to Radarr before round 3: kept for good, whatever the reason it was first saved.
+const PAPER = keptMovie('movie:tmdb:100011', 'Paper Lantern (1999)', ['hearted'], { state: 'handed-over', bytes: 1.9 * GB, savedAt: at(3000), handedAt: at(2900), arr: 'Radarr', path: '/movies/Paper Lantern (1999)/Paper Lantern (1999).mkv' }, 'forever');
+const VELVET = keptMovie('movie:tmdb:100012', 'Velvet Engine (2011)', ['hearted'], { state: 'none' });
+const copyingThird = (e: number): KeptRow['copy'] => (e <= 2 ? savedEp() : e === 3 ? { state: 'copying', bytes: 0.4 * GB, total: 1.1 * GB } : { state: 'queued' });
+const KEPT: KeptRow[] = [IRON, ...watched(copyingThird), GOLDEN, PAPER, ...hearted, VELVET];
+const KEPT_DONE: KeptRow[] = [...watched(savedEp), GOLDEN, PAPER, ...hearted, VELVET];
+// Stream instead on this one is refused: the friend no longer has it.
+const LOST = GOLDEN.itemKey;
+
+const ASKS: Ask[] = [
+  { itemKey: 'movie:tmdb:200001', title: 'Distant Tide (2008)', reasons: ['hearted'], askedAt: at(60 * 30), sizeBytes: 4.2 * GB, state: 'open' },
+  { itemKey: 'episode:tvdb:400001:2:5', title: 'Wild Frontier (2015) - S02E05', reasons: ['watching'], askedAt: at(60 * 50), state: 'open' },
+];
+
+export const EXISTING_USER = { id: 'e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5', name: 'mediapeer', hidden: false, disabled: false, lastUsed: at(60 * 46) };
+
+export const TS_RUNNING = { state: 'running' as const, address: '100.64.0.7', name: 'mediapeer-home', keyExpiry: '2027-06-10T18:00:00Z' };
+export const TS_LINK = 'https://login.tailscale.com/a/1f2e3d4c5b6a';
+
+const VIEWS: Record<string, () => View> = {
+  'needs-server': base,
+  'none-found': base,
+  // The server already has a user named mediapeer: setup asks before taking it over; an administrator is refused.
+  'existing-user': base,
+  'existing-admin': base,
+  unpaired: () => ({ ...base(), server: linked() }),
+  waiting: () => ({ ...base(), server: linked(), friend: { state: 'waiting', expiresAt: new Date(NOW + 23 * 3_600_000).toISOString() } }),
+  checking: () => ({ ...base(), server: linked('jellyfin'), friend: { state: 'paired', name: FRIEND, online: null } }),
+  paired: () => ({
+    ...base(),
+    server: linked('jellyfin'),
+    friend: { state: 'paired', name: FRIEND, online: true },
+    lastSync: { at: at(2), ok: true, problems: [] },
+    titles: { writing: false, ...counts },
+  }),
+  full: () => ({
+    ...base(),
+    server: linked(),
+    friend: { state: 'paired', name: FRIEND, online: true },
+    lastSync: { at: at(4), ok: true, problems: [] },
+    titles: { writing: true, movieLibraryId: 'lib-movies', tvLibraryId: 'lib-shows', ...counts },
+    saving: saving({ ...SAVE, enabled: true }, KEPT_DONE),
+    kept: KEPT_DONE,
+    keptSeasons: KEPT_SEASONS,
+  }),
+  asks: () => ({
+    ...VIEWS.full!(),
+    friend: { state: 'paired', name: FRIEND, online: false },
+    lastSync: { at: at(12), ok: false, problems: [`${FRIEND}'s MediaPeer did not answer: connect ETIMEDOUT 100.64.0.7:8788.`] },
+    saving: saving({ ...SAVE }, []),
+    kept: [VELVET],
+    keptSeasons: {},
+    asks: ASKS,
+  }),
+  copying: () => ({ ...VIEWS.full!(), kept: KEPT, saving: saving({ ...SAVE, enabled: true }, KEPT) }),
+  // A drive like the owner's on 2026-12-12: 158 TB with 31.3 TB empty, copies limited to 500 GB, 10% kept empty, nothing saved yet.
+  'big-drive': () => ({
+    ...VIEWS.full!(),
+    saving: withRoom({ folderSet: true, settings: { ...SAVE, enabled: true, limitBytes: 500 * GB, freeFloor: 0.1 }, usedBytes: 0, disk: { size: 158e12, free: 31.3e12 }, typical: { movieBytes: 6.2 * GB, episodeBytes: 1.1 * GB } }),
+  }),
+  // MediaPeer with its own Tailscale machine: before the sign-in, and signed in at each stage of setup.
+  'ts-sign-in': () => ({ ...base(), server: linked(), tailscale: { state: 'needs-login' } }),
+  'ts-unpaired': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING }),
+  'ts-waiting': () => ({ ...VIEWS.waiting!(), tailscale: TS_RUNNING }),
+  'ts-full': () => ({ ...VIEWS.full!(), tailscale: TS_RUNNING }),
+  'first-visit': () => VIEWS.full!(),
+  'logged-out': () => VIEWS.full!(),
+};
+
+// Every call makes a fresh view, so a test that changes one leaks nothing into the next.
+export const STATES: Record<string, () => View> = Object.fromEntries(Object.entries(VIEWS).map(([name, make]) => [name, () => structuredClone(make())]));
+
+// ---------- the server
+
+type Session = { view: View; library: FriendLibrary; posts: { path: string; contentType: string | undefined; body: unknown }[]; auth: 'setup' | 'login' | 'in'; login: { user: string; password: string } };
+type Reply = { status: number; json: unknown };
+
+const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.txt': 'text/plain' };
+const fail = (status: number, error: string): Reply => ({ status, json: { error } });
+const ok = (json: unknown): Reply => ({ status: 200, json });
+
+// Login and Radarr/Sonarr routes, as docs/step4-screens.md has them. Radarr's key is "radarr-key" and Sonarr's
+// "sonarr-key"; a saves folder is visible once it is "/data/mediapeer".
+const ARR_FOUND: Record<string, string> = { radarr: 'http://radarr:7878', sonarr: '' };
+const SAVES = '/mnt/user/mediapeer/saves';
+function authPost(session: Session, path: string, b: Record<string, unknown>): Reply | undefined {
+  const v = session.view;
+  const which = b.which === 'sonarr' ? 'sonarr' : 'radarr';
+  const name = which === 'radarr' ? 'Radarr' : 'Sonarr';
+  switch (path) {
+    case 'auth/setup':
+      if (session.auth !== 'setup') return fail(409, 'This page already has a login.');
+      session.login = { user: String(b.user), password: String(b.password) };
+      session.auth = 'in';
+      return ok({ state: 'in', user: session.login.user });
+    case 'auth/login':
+      if (b.password === 'slow down') return { status: 429, json: { error: 'Too many tries. Wait 8 seconds.' } };
+      if (b.user !== session.login.user || b.password !== session.login.password) return { status: 401, json: { error: 'Wrong username or password.', login: true } };
+      session.auth = 'in';
+      return ok({ state: 'in', user: session.login.user });
+    case 'auth/logout':
+      session.auth = 'login';
+      return ok({});
+    case 'auth/password':
+      if (b.current !== session.login.password) return fail(403, 'Your current password is wrong.');
+      session.login.password = String(b.password);
+      return ok({});
+    case 'arr/find':
+      return ok({ found: ARR_FOUND[which] ? [ARR_FOUND[which]] : [] });
+    case 'arr/connect':
+      if (!/^https?:\/\/\S+$/.test(String(b.url)) || String(b.url).includes('nowhere')) return ok({ ok: false, error: 'Nothing answered at that address.' });
+      if (String(b.url).includes(which === 'radarr' ? 'sonarr' : 'radarr')) return ok({ ok: false, error: `That address is ${which === 'radarr' ? 'Sonarr' : 'Radarr'}, not ${name}.` });
+      if (b.key !== `${which}-key`) return ok({ ok: false, error: `${name} said the API key is wrong.` });
+      if (b.saveRootOnArr !== '/data/mediapeer') {
+        const path = typeof b.saveRootOnArr === 'string' ? b.saveRootOnArr : SAVES;
+        return ok({ ok: false, error: `${name} can't see MediaPeer's saves folder at ${path}.`, needs: 'saveRootOnArr', path });
+      }
+      v.arr[which] = { state: 'set-up', url: String(b.url), version: which === 'radarr' ? '5.14.0' : '4.0.10' };
+      return ok({ ok: true });
+    case 'arr/remove':
+      v.arr[which] = NOT_SET_UP;
+      return ok({});
+  }
+  return undefined;
+}
+
+function post(session: Session, state: string, path: string, body: unknown): Reply {
+  const v = session.view;
+  const b = isRecord(body) ? body : {};
+  if (session.auth !== 'in' && !['auth/setup', 'auth/login', 'auth/logout'].includes(path)) return { status: 401, json: { error: 'Log in first.', login: true } };
+  const auth = authPost(session, path, b);
+  if (auth) return auth;
+  switch (path) {
+    case 'setup/find':
+      return ok({ found: state === 'none-found' ? [] : [{ kind: 'emby', url: 'http://172.17.0.1:8096', name: 'home', version: '4.10.2.0' }] });
+    case 'setup/libraries':
+      return b.adminPassword === 'wrong' ? fail(403, 'Emby refused the sign-in. Check the name and password.') : ok(SETUP_LIBRARIES);
+    case 'setup/server':
+      if (state === 'existing-admin') return fail(409, 'Your Emby already has an administrator called mediapeer. MediaPeer never changes an administrator: rename that user in Emby, then try again.');
+      if (state === 'existing-user' && b.adoptUserId !== EXISTING_USER.id) return ok({ state: 'confirm-adopt', user: EXISTING_USER });
+      v.server = { state: 'linked', kind: b.kind === 'jellyfin' ? 'jellyfin' : 'emby', url: String(b.url), sharedLibraryIds: b.sharedLibraryIds as string[] };
+      return ok({ state: 'linked' });
+    case 'tailscale/login':
+      v.tailscale = { state: 'needs-login', loginUrl: TS_LINK };
+      return ok(v.tailscale);
+    case 'tailscale/logout':
+      v.tailscale = { state: 'needs-login' };
+      return ok(v.tailscale);
+    case 'pair/code':
+      v.friend = { state: 'waiting', expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString() };
+      return ok({ code: 'MPA4-7KQ2-9XDB-3RTN-8QWA-LM2C', expiresAt: v.friend.expiresAt });
+    case 'pair/redeem':
+      if (String(b.code).toLowerCase().includes('bad')) return fail(400, 'That code has a typo. Check it and try again.');
+      v.friend = { state: 'paired', name: FRIEND, online: true };
+      v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
+      v.titles = { writing: false, ...counts };
+      return ok({ state: 'paired', friend: FRIEND });
+    case 'sync':
+      if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
+      v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
+      return ok({});
+    case 'write-mode':
+      v.titles = { ...v.titles, writing: true, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) };
+      return ok({ writeMode: { state: 'writing' } });
+    case 'unhook':
+      v.titles = { writing: false, movies: v.titles.movies, shows: v.titles.shows, episodes: v.titles.episodes };
+      return ok({ foldersRemoved: 2, filesRemoved: 1281, refused: [] });
+    case 'saves': {
+      if (typeof b.itemKey === 'string') {
+        const movie = session.library.movies.find((m) => m.key === b.itemKey);
+        if (!movie) return fail(404, 'No pointer has that item key.');
+        movie.copy = 'queued';
+        v.kept = [keptMovie(movie.key, `${movie.title} (${movie.year})`, [], { state: 'queued' }), ...v.kept];
+        return ok({ itemKey: movie.key, status: { state: 'queued' } });
+      }
+      const show = session.library.shows.find((s) => s.key === b.showKey);
+      if (!show) return fail(404, 'No show has that key.');
+      const seasons = show.seasons.filter((s) => b.season === undefined || s.season === b.season);
+      const queued = seasons.reduce((n, s) => n + s.episodes, 0);
+      show.savedEpisodes += queued;
+      return ok({ queued });
+    }
+    // A movie or an episode by its key, or a show's episodes by the show's key; only finished copies go.
+    case 'saves/release': {
+      const rows = v.kept.filter((r) => (r.itemKey === b.key || r.showKey === b.key) && r.copy.state === 'saved');
+      if (rows.length === 0) return fail(404, "No copy of that title is in MediaPeer's folder.");
+      if (rows.some((r) => r.itemKey === LOST)) return fail(409, `${FRIEND} no longer has it, so the copy stays.`);
+      const going = rows.filter((r) => r.release === 'yes');
+      if (going.length === 0) return fail(409, rows[0]!.release === 'hearted' ? 'Un-heart it to let it go.' : 'Radarr manages this one.');
+      v.kept = v.kept.filter((r) => !going.includes(r));
+      v.saving = withRoom({ ...v.saving, usedBytes: usedBy(v.kept) });
+      return ok({ releasing: going.map((r) => r.itemKey) });
+    }
+    case 'asks':
+      v.asks = v.asks.filter((a) => a.itemKey !== b.itemKey);
+      return ok({ state: b.answer });
+    case 'settings':
+      if (isRecord(b.protect)) v.protect = { ...v.protect, ...(b.protect as object) };
+      if (isRecord(b.save)) v.saving = withRoom({ ...v.saving, settings: { ...v.saving.settings, ...(b.save as object) } });
+      if (isRecord(b.access)) {
+        if (b.access.tailscaleOnly === true) return fail(409, 'Open this page over Tailscale first, then turn this on.');
+        v.access = { tailscaleOnly: false };
+      }
+      return ok({ protect: v.protect, save: v.saving.settings, access: v.access });
+    case 'titles/move': {
+      if (!v.titles.writing) return fail(409, "Add your friend's titles first.");
+      const kinds = { movieLibraryId: 'movies', tvLibraryId: 'tvshows' } as const;
+      for (const [field, type] of Object.entries(kinds)) {
+        if (!LIBRARIES.some((l) => l.id === b[field] && l.collectionType === type)) return fail(400, `${String(b[field])} is not a ${type} library on your server.`);
+      }
+      v.titles = { ...v.titles, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) };
+      return ok({ movieLibraryId: v.titles.movieLibraryId, tvLibraryId: v.titles.tvLibraryId });
+    }
+    case 'sharing':
+      if (v.server.state === 'linked') v.server.sharedLibraryIds = b.sharedLibraryIds as string[];
+      return ok({ sharedLibraryIds: b.sharedLibraryIds });
+  }
+  return fail(404, 'Not found.');
+}
+
+// The details block of Send feedback for a state, as GET /api/feedback/details builds it from a store like it.
+export function detailsFor(v: View): string {
+  const paired = v.friend.state === 'paired';
+  const copies: Record<CopyKind, number> = { forever: 0, hearted: 0, watching: 0 };
+  for (const r of v.kept) if (r.copy.state !== 'none') copies[r.kind]++;
+  return detailsText({
+    mediapeer: '0.1.0',
+    node: '22.18.0',
+    os: 'linux',
+    server: v.server.state === 'linked' ? { kind: v.server.kind, version: v.server.kind === 'emby' ? '4.10.2.0' : '10.11.5' } : null,
+    friendServer: paired ? { kind: 'jellyfin', version: '10.11.5' } : null,
+    linked: v.server.state === 'linked',
+    paired,
+    friendOnline: v.friend.state === 'paired' ? v.friend.online : null,
+    writing: v.titles.writing,
+    radarr: v.arr.radarr.state === 'set-up',
+    sonarr: v.arr.sonarr.state === 'set-up',
+    quickSeconds: 60,
+    login: true,
+    tailscaleOnly: v.access.tailscaleOnly,
+    lastSync: v.lastSync && { at: v.lastSync.at, tookMs: 3240, problems: v.lastSync.problems.map((p) => scrub(p, [FRIEND.toLowerCase()])) },
+    titles: { movies: v.titles.movies, shows: v.titles.shows, episodes: v.titles.episodes },
+    copies,
+    asksOpen: v.asks.filter((a) => a.state === 'open').length,
+  });
+}
+
+function get(session: Session, path: string): Reply {
+  if (path === 'auth') return ok(session.auth === 'in' ? { state: 'in', user: session.login.user } : { state: session.auth });
+  if (session.auth !== 'in') return { status: 401, json: { error: 'Log in first.', login: true } };
+  if (path === 'view') return ok(session.view);
+  if (path === 'library') return ok(session.library);
+  if (path === 'libraries') return ok(LIBRARIES);
+  if (path === 'users') return ok(USERS);
+  if (path === 'feedback/details') return ok({ repo: FEEDBACK_REPO, details: detailsFor(session.view) });
+  return fail(404, 'Not found.');
+}
+
+function posterSvg(title: string, key: string): string {
+  const hue = [...key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
+  const words = title.replace(/[&<>"']/g, '').split(' ');
+  const lines = words.reduce<string[]>((acc, w) => ((acc.at(-1) ?? '').length + w.length < 12 && acc.length ? [...acc.slice(0, -1), `${acc.at(-1)} ${w}`] : [...acc, w]), []);
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 300"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="hsl(${hue} 55% 38%)"/><stop offset="1" stop-color="hsl(${(hue + 40) % 360} 60% 14%)"/></linearGradient></defs><rect width="200" height="300" fill="url(#g)"/>${lines
+    .map((l, i) => `<text x="100" y="${200 + i * 26}" font-family="Georgia,serif" font-size="22" font-weight="700" fill="#fff" text-anchor="middle">${l}</text>`)
+    .join('')}</svg>`;
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : undefined;
+}
+
+function sendJson(res: ServerResponse, { status, json }: Reply) {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(json));
+}
+
+export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STATE ?? 'full'): Promise<Server> {
+  const sessions = new Map<string, Session>();
+  const sessionFor = (state: string): Session => {
+    let s = sessions.get(state);
+    if (!s) {
+      const auth = state === 'first-visit' ? 'setup' : state === 'logged-out' ? 'login' : 'in';
+      sessions.set(state, (s = { view: STATES[state]!(), library: makeLibrary(), posts: [], auth, login: { user: 'Sam', password: 'correct horse' } }));
+    }
+    return s;
+  };
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://fixture');
+    const [first, ...rest] = url.pathname.slice(1).split('/');
+    const [state, parts] = first && first in STATES ? [first, rest] : [defaultState, [first ?? '', ...rest]];
+    const path = parts.join('/');
+    const session = sessionFor(state);
+    try {
+      if (path === '' || path === 'index.html') {
+        res.writeHead(200, { 'content-type': CONTENT_TYPES['.html']! }).end(await readFile(join(WEB, 'index.html')));
+      } else if (path.startsWith('web/')) {
+        const file = normalize(join(WEB, path.slice(4)));
+        if (!file.startsWith(WEB)) return sendJson(res, fail(403, 'No.'));
+        res.writeHead(200, { 'content-type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-store' }).end(await readFile(file));
+      } else if (path.startsWith('api/poster/')) {
+        const key = decodeURIComponent(path.slice('api/poster/'.length));
+        const t = [...session.library.movies, ...session.library.shows].find((x) => x.key === key);
+        if (!t || Number(key.split(':')[2]) % 7 === 3) return sendJson(res, fail(404, 'No poster.'));
+        res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' }).end(posterSvg(t.title, key));
+      } else if (path === '__posts') {
+        sendJson(res, ok(session.posts));
+      } else if (path.startsWith('api/') && req.method === 'POST') {
+        const contentType = req.headers['content-type'];
+        const body = await readBody(req);
+        session.posts.push({ path: path.slice(4), contentType, body });
+        if (!contentType?.startsWith('application/json')) return sendJson(res, fail(415, 'Send JSON.'));
+        if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return sendJson(res, fail(403, 'Wrong origin.'));
+        await new Promise((r) => setTimeout(r, 150));
+        sendJson(res, post(session, state, path.slice(4), body));
+      } else if (path.startsWith('api/')) {
+        sendJson(res, get(session, path.slice(4)));
+      } else {
+        sendJson(res, fail(404, 'Not found.'));
+      }
+    } catch (err) {
+      sendJson(res, fail(500, (err as Error).message));
+    }
+  });
+  return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve(server)));
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const server = await startFixture(Number(process.argv[2] ?? 8790));
+  const address = server.address();
+  console.log(`fixture on http://127.0.0.1:${typeof address === 'object' && address ? address.port : '?'}/ states: ${Object.keys(STATES).join(', ')}`);
+}

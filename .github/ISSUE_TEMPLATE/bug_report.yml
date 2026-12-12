@@ -1,0 +1,35 @@
+name: Something's wrong
+description: Report a bug in MediaPeer.
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Send feedback**, at the bottom of MediaPeer's page, fills in this form for you, with the details included.
+
+        For a security problem, don't open an issue. Follow [SECURITY.md](https://github.com/scottie8392/mediapeer-app/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details from MediaPeer
+      description: On MediaPeer's page, choose **Send feedback**, then **Something's wrong**, and copy the text in the details box. It leaves out names, addresses, and keys.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The image tag you run, such as 0.5.0-beta.3. Skip it if you pasted the details.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The last lines of MediaPeer's log. In Unraid's **Docker** tab, click the MediaPeer icon, then **Logs**. Remove names, addresses, and keys first.
+      render: text

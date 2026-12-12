@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediaPeer</title>
+<link rel="preload" href="web/fonts/sora-latin.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="web/style.css">
+<script type="module" src="web/app.js"></script>
+</head>
+<body>
+<div class="app"><nav class="side" id="side" aria-label="MediaPeer"></nav><main id="view" tabindex="-1"><div class="scr"><p class="mut">Loading MediaPeer…</p></div></main></div>
+<nav class="tabs" id="tabs" aria-label="MediaPeer"></nav>
+<dialog id="seasons" closedby="any" aria-labelledby="seasons-title"></dialog>
+<dialog id="release" closedby="any" aria-labelledby="release-title"></dialog>
+<dialog id="feedback" closedby="any" aria-labelledby="feedback-title"></dialog>
+<div class="errbar" id="err" role="alert" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

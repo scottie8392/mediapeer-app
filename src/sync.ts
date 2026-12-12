@@ -1,0 +1,420 @@
+import { existsSync, rmdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { arrConfig, getBackFrom, handOver, serverFor } from './arr.ts';
+import type { ArrConfig } from './arr.ts';
+import { reviewAsks, settleYes } from './asks.ts';
+import type { GetBack } from './asks.ts';
+import { applyCarries, takeCarries } from './carry.ts';
+import type { Carry, Catalog, CarryOutcome, HandoffOutcome, KeepOutcome, OffloadOutcome, Outcome, PointerOutcome, PointerPlan, ProtectOutcome, SaveRecord, SyncResult } from './domain.ts';
+import { markChanged, rescan, writePointers } from './hookup.ts';
+import type { PointerConfig } from './hookup.ts';
+import { copyKind, deleteCopy, fileOf, keepReasons, NO_ANSWER, planKeep, sameFile, saveFolder } from './keeper.ts';
+import type { FriendSays } from './keeper.ts';
+import { careClient, readOnlyClient, userDataClient } from './mediaserver.ts';
+import type { Placed } from './mediaserver.ts';
+import { askFriend, fetchFriendCatalog } from './peerClient.ts';
+import { dryRun, itemKeys } from './plan.ts';
+import { applyReleases, careOf, countedUsers, fingerprint, protect, readCare, readLastPlayed, readPlayed, readSignals, WATCHING_DAYS } from './protector.ts';
+import type { Care, CareRead, Held } from './protector.ts';
+import type { CareClient } from './mediaserver.ts';
+import { pointerPathOf, queueSaves, retryDelay } from './saver.ts';
+import type { SaveConfig } from './saver.ts';
+import type { Store } from './store.ts';
+
+// A sync's outcome before setup and pairing: a state, not a failure.
+export const NOT_LINKED = 'Your media server is not linked yet.';
+export const NOT_PAIRED = 'Not paired with a friend yet.';
+
+// What a sync works with besides the catalogs. Radarr and Sonarr, for saved copies and a yes to an Ask, are read from
+// the store each sync, so one set up on the page counts from the next sync.
+export type SyncConfig = { pointers?: PointerConfig; saves?: SaveConfig };
+
+// A full sync reads the friend's whole catalog and judges every title by it. A quick run (the quick check of
+// docs/step4-screens.md, round 5) plans with the last catalog and asks the friend's MediaPeer about only the titles whose copies
+// may go, at the moment it needs the answer. Only a full sync is the last sync the page shows.
+export type Run = 'full' | 'quick';
+
+// The friend's word on these titles: from the catalog read this sync, or asked now.
+type AskFriend = (keys: string[]) => Promise<FriendSays>;
+
+export async function syncOnce(store: Store, playBase: string, { pointers, saves }: SyncConfig = {}, run: Run = 'full'): Promise<SyncResult> {
+  const started = Date.now();
+  const at = new Date(started).toISOString();
+  const arr = arrConfig(store.get('arr'), saves?.root);
+  const setup = store.get('setup');
+  const pairing = store.get('pairing');
+  let ownCatalog = store.get('ownCatalog');
+  const lastFriendCatalog = store.get('friendCatalog');
+  let friendCatalog = lastFriendCatalog;
+  let placed: Placed | undefined;
+  let own: Outcome;
+  let friend: Outcome;
+
+  if (setup.state !== 'linked') {
+    own = { ok: false, error: NOT_LINKED };
+  } else {
+    const { kind, url, serviceUser } = setup;
+    try {
+      const client = readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: setup.apiKey });
+      const roots = [pointers?.rootOnServer, saves?.rootOnServer].filter((r): r is string => r !== undefined);
+      ({ catalog: ownCatalog, placed } = await client.ownCatalog(pointers?.rootOnServer, roots));
+      own = { ok: true };
+    } catch (err) {
+      own = { ok: false, error: (err as Error).message };
+    }
+  }
+
+  let ask: AskFriend = async () => NO_ANSWER;
+  if (pairing.state !== 'paired') {
+    friend = { ok: false, error: NOT_PAIRED };
+  } else if (run === 'quick') {
+    friend = { ok: true };
+    // Each title is asked about once a run, and a friend that did not answer is not asked again this run.
+    const told = new Map<string, boolean>();
+    ask = async (keys) => {
+      const fresh = keys.filter((key) => !told.has(key));
+      if (fresh.length > 0 && friend.ok) {
+        try {
+          const has = await askFriend(pairing.peer, fresh);
+          for (const key of fresh) told.set(key, has.has(key));
+        } catch (err) {
+          friend = { ok: false, error: `${pairing.peer.name}'s MediaPeer: ${(err as Error).message}` };
+        }
+      }
+      return (key) => told.get(key);
+    };
+  } else {
+    try {
+      friendCatalog = await fetchFriendCatalog(pairing.peer);
+      friend = { ok: true };
+      const keys = keysOf(friendCatalog);
+      const says: FriendSays = (key) => keys.has(key);
+      ask = async () => says;
+    } catch (err) {
+      friend = { ok: false, error: `${pairing.peer.name}'s MediaPeer: ${(err as Error).message}` };
+    }
+  }
+
+  // The copies already on their way out go only on the friend's yes this sync, and only when nothing keeps them now:
+  // a title marked played then unmarked before the removal stays.
+  const removing = store.saves.all().filter((r) => r.status.state === 'removing');
+  const said = await ask(removing.map((r) => r.itemKey));
+  const kept = removing.length > 0 && pointers && saves && placed ? await keptNow(store, pointers, saves, placed, removing) : undefined;
+  const going = (key: string) => said(key) === true && kept?.has(key) === false;
+  const yours = ownCatalog && placed && saves ? ownForPlan(store, ownCatalog, placed, saves, going) : ownCatalog;
+  const plan = yours && friendCatalog ? dryRun(yours, friendCatalog, { playBase }) : undefined;
+  store.put({ ownCatalog, friendCatalog, dryRun: plan });
+  const result: SyncResult = { at, own, friend };
+  // Asks about titles the friend lost need its whole catalog: a full sync's.
+  if (run === 'full') result.asked = await askStep(store, friend.ok ? friendCatalog : undefined, yours, lastFriendCatalog, getBackFrom(arr));
+  const carried = placed && yours ? await carryStep(store, pointers, plan?.pointers, yours, placed) : undefined;
+  if (carried?.outcome) result.carry = carried.outcome;
+  const handoff = placed ? await handOverStep(store, saves, arr, placed) : undefined;
+  if (handoff) result.handoff = handoff;
+  const written = await pointerStep(store, pointers, plan?.pointers, carried?.keep);
+  if (written) result.pointers = written;
+  const offload = placed && yours ? await offloadStep(store, pointers, saves, placed, going, yours) : undefined;
+  if (offload) result.offload = offload;
+  const cared = await careStep(store, pointers, saves, placed, ask);
+  if (cared.protect) result.protect = cared.protect;
+  if (cared.keep) result.keep = cared.keep;
+  result.friend = friend;
+  result.tookMs = Date.now() - started;
+  if (run === 'full') store.put({ lastSync: result });
+  return result;
+}
+
+const under = (root: string, relPath: string) => `${root.replace(/\/+$/, '')}/${relPath}`;
+const keysOf = (catalog: Catalog) => new Set([...catalog.movies, ...catalog.episodes].flatMap(itemKeys));
+
+// The own catalog as this sync plans with it. A copy going back to streaming is not yours once its removal can go
+// ahead (the friend said yes to the title this sync, nothing keeps it now, and its file is still the one MediaPeer wrote), so its pointer is
+// written before the file goes; nor is an item the server still lists for a file in the save folder that is gone
+// with no record left (removed, not yet scanned).
+function ownForPlan(store: Store, own: Catalog, placed: Placed, saves: SaveConfig, going: (itemKey: string) => boolean): Catalog {
+  const records = new Map(store.saves.all().map((r) => [r.relPath, r]));
+  const folder = saveFolder(saves.root);
+  const goes = (r: SaveRecord) => r.status.state === 'removing' && going(r.itemKey) && folder !== undefined && sameFile(fileOf(folder, r.relPath), r.status.bytes, r.status.mtimeMs);
+  const base = under(saves.rootOnServer, '');
+  const gone = new Set<string>();
+  for (const [path, itemId] of placed) {
+    if (!path.startsWith(base)) continue;
+    const relPath = path.slice(base.length);
+    const record = records.get(relPath);
+    if (record ? goes(record) : !existsSync(join(saves.root, relPath))) gone.add(itemId);
+  }
+  if (gone.size === 0) return own;
+  return { ...own, movies: own.movies.filter((m) => !gone.has(m.itemId)), episodes: own.episodes.filter((e) => !gone.has(e.itemId)) };
+}
+
+// Before the protected titles are worked out again: which of the last ones the friend no longer has, with no copy of
+// yours. Returns how many asks are open. A yes left half done by a stop is finished here.
+async function askStep(store: Store, friend: Catalog | undefined, own: Catalog | undefined, lastFriend: Catalog | undefined, getBack: GetBack): Promise<number> {
+  const sizes = new Map((lastFriend?.movies ?? []).flatMap((m) => (m.sizeBytes === undefined ? [] : itemKeys(m).map((k) => [k, m.sizeBytes!] as const))));
+  const lastProtected = store.get('writeMode').state === 'writing' ? store.get('protectedTitles') : [];
+  const changes = reviewAsks(store.asks.all(), lastProtected, friend, own, store.saves.all(), (key) => sizes.get(key), new Date());
+  for (const key of changes.drop) store.asks.drop(key);
+  for (const ask of changes.put) store.asks.put(ask);
+  for (const ask of store.asks.all()) if (ask.state === 'yes') await settleYes(store, ask.itemKey, getBack);
+  return store.asks.all().filter((a) => a.state === 'open').length;
+}
+
+// Copies kept for good go to Radarr or Sonarr, which move them into the user's own folders with their naming. Copies
+// kept while hearted or until watched stay in MediaPeer's folder, so removing one never touches a file of theirs. A
+// copy goes once the server has scanned it in, so the heart and position from its pointer are on it by then (carryStep
+// runs first); just before the file moves they are kept again, for the item it becomes. A failed hand-over is tried
+// again later, with the saver's back-off; one whose title already has a file there is left where it is.
+async function handOverStep(store: Store, saves: SaveConfig | undefined, arr: ArrConfig | undefined, placed: Placed): Promise<HandoffOutcome | undefined> {
+  const setup = store.get('setup');
+  if (!saves || !arr || !store.get('saveSettings').handoff || setup.state !== 'linked' || !setup.apiKey) return undefined;
+  const conn = { kind: setup.kind, url: setup.url, token: setup.apiKey };
+  const now = Date.now();
+  const folder = (path: string) => path.replace(/\/+$/, '');
+  const itemOf = (r: SaveRecord) => placed.get(`${folder(saves.rootOnServer)}/${r.relPath}`);
+  const due = store.saves.all().filter((r): r is SaveRecord & { status: { state: 'saved' } } => {
+    const s = r.status;
+    if (s.state !== 'saved' || copyKind(r) !== 'forever' || !serverFor(arr, r.itemKey) || s.handoff?.state === 'kept' || !itemOf(r)) return false;
+    return !(s.handoff?.state === 'failed' && Date.parse(s.handoff.retryAt) > now) && existsSync(join(saves.root, r.relPath));
+  });
+  if (due.length === 0) return undefined;
+  const outcome: HandoffOutcome = { handed: 0, kept: 0, failed: 0 };
+  for (const record of due) {
+    const status = record.status;
+    const keep = async () => {
+      for (const carry of await takeCarries(userDataClient(conn, []), [{ itemKey: record.itemKey, itemId: itemOf(record)! }], new Date())) store.carries.put(carry);
+    };
+    try {
+      const result = await handOver(arr, record.itemKey, `${folder(arr.saveRootOnArr)}/${record.relPath}`, keep);
+      if (result.state === 'kept') {
+        store.saves.put({ ...record, status: { ...status, handoff: { state: 'kept', why: result.why } } });
+        outcome.kept++;
+      } else {
+        const { bytes, savedAt } = status;
+        store.saves.put({ ...record, status: { state: 'handed-over', bytes, savedAt, handedAt: new Date().toISOString(), arr: result.arr, path: result.path } });
+        markChanged(store, record.relPath);
+        removeEmptyFolders(saves.root, dirname(record.relPath));
+        outcome.handed++;
+      }
+    } catch (err) {
+      const attempts = (status.handoff?.state === 'failed' ? status.handoff.attempts : 0) + 1;
+      const handoff = { state: 'failed' as const, error: (err as Error).message, attempts, retryAt: new Date(Date.now() + retryDelay(attempts)).toISOString() };
+      store.saves.put({ ...record, status: { ...status, handoff } });
+      outcome.failed++;
+    }
+  }
+  return outcome;
+}
+
+// The title's folders a moved copy leaves empty, up to (not including) Movies or TV. A folder with anything in it stays.
+function removeEmptyFolders(root: string, relDir: string): void {
+  for (let dir = relDir; dir.includes('/'); dir = dirname(dir)) {
+    try {
+      rmdirSync(join(root, dir));
+    } catch {
+      return;
+    }
+  }
+}
+
+// Copies due to go back to streaming (planKeep marked them removing). One goes only when the friend said yes to the
+// title this sync and nothing keeps it now (goes), the title stays in the library without it (its pointer is written, or you have another copy),
+// and every user's data on it is kept for the item that holds the title next. Then a last look finds the very file
+// MediaPeer wrote, and it is deleted, and its library scanned. A copy that cannot go yet waits for a sync that can.
+async function offloadStep(store: Store, pointers: PointerConfig | undefined, saves: SaveConfig | undefined, placed: Placed, goes: (itemKey: string) => boolean, own: Catalog): Promise<OffloadOutcome | undefined> {
+  const going = store.saves.all().filter((r) => r.status.state === 'removing');
+  if (!saves || going.length === 0) return undefined;
+  const outcome: OffloadOutcome = { removed: 0, waiting: going.length };
+  const setup = store.get('setup');
+  const base = saveFolder(saves.root);
+  if (!pointers || !base || setup.state !== 'linked' || !setup.apiKey) return outcome;
+  const users = userDataClient({ kind: setup.kind, url: setup.url, token: setup.apiKey }, []);
+  const pointed = new Set(store.pointers().map((p) => p.itemKey));
+  // The title is still in the library once the copy goes: its pointer is written, or you have another file of it.
+  const shown = (key: string, copyId: string) => pointed.has(key) || [...own.movies, ...own.episodes].some((t) => t.itemId !== copyId && itemKeys(t).includes(key));
+  for (const record of going) {
+    const copyId = placed.get(under(saves.rootOnServer, record.relPath));
+    if (!copyId || !goes(record.itemKey) || !shown(record.itemKey, copyId)) continue;
+    try {
+      for (const carry of await takeCarries(users, [{ itemKey: record.itemKey, itemId: copyId }], new Date(), true)) store.carries.put(carry);
+      // From the last look to the delete nothing is awaited, so a Save on the page in between always wins.
+      const latest = store.saves.get(record.itemKey);
+      if (latest?.status.state !== 'removing' || copyKind(latest) === 'forever') continue;
+      const { bytes, savedAt, mtimeMs } = latest.status;
+      const holds = (folder: string) => store.saves.all().some((r) => r.itemKey !== latest.itemKey && r.relPath.startsWith(`${folder}/`));
+      const deleted = deleteCopy(base, latest.relPath, bytes, mtimeMs, holds);
+      outcome.waiting--;
+      if (deleted === 'not-ours') {
+        store.saves.put({ ...latest, keptBecause: 'file-changed', status: { state: 'saved', bytes, savedAt, mtimeMs } });
+        continue;
+      }
+      store.saves.drop(latest.itemKey);
+      markChanged(store, latest.relPath);
+      outcome.removed++;
+    } catch (err) {
+      // The users' data could not be read, or the file not deleted: it waits, and the next sync tries again.
+      console.error(`MediaPeer: ${record.relPath} stays for now: ${(err as Error).message}`);
+    }
+  }
+  if (outcome.removed > 0) await rescan(store, pointers).catch(() => undefined);
+  return outcome;
+}
+
+// After the pointers: what the counted users do with each title MediaPeer has (pointers and copies), read once. Which
+// pointers to copy, as Settings counts it, and what each copy made is still kept for. A title whose users' data is
+// still on its way from one item to another (a pending carry) is not judged. The read it acted on is kept for the
+// quick check to compare with.
+async function careStep(store: Store, pointers: PointerConfig | undefined, saves: SaveConfig | undefined, placed: Placed | undefined, ask: AskFriend): Promise<{ protect?: ProtectOutcome; keep?: KeepOutcome }> {
+  if (store.get('writeMode').state !== 'writing' || !pointers) return {};
+  const setup = store.get('setup');
+  if (setup.state !== 'linked' || !setup.apiKey) {
+    return { protect: { ok: false, error: 'Link your media server with an admin login first. MediaPeer reads hearts and watching with its own API key.' } };
+  }
+  try {
+    const settings = store.get('protectSettings');
+    const recorded = store.pointers();
+    const copies = saves ? store.saves.all().filter((r) => r.status.state === 'saved' || r.status.state === 'removing') : [];
+    // A copy's pointer counts as its item too while the server still lists it: Emby folds the two into one in a
+    // user's view, so a heart on the copy can show up on the pointer's path.
+    const held: Held[] = [...recorded.map((p) => ({ itemKey: p.itemKey, path: under(pointers.rootOnServer, p.relPath) })), ...copies.flatMap((r) => heldOf(pointers, saves!, r))];
+    const client = careClient({ kind: setup.kind, url: setup.url, token: setup.apiKey });
+    const read = await readCare(client, await countedUsers(client, settings, setup.serviceUser.id));
+    const judged = judgedSince(copies.filter((r) => copyKind(r) !== 'forever'));
+    const released = applyReleases(held.length > 0 ? await judge(client, read, held, placed, judged) : new Map(), store.releases.all());
+    for (const key of released.lapsed) store.releases.drop(key);
+    const care = released.care;
+    const settling = store.carries.all();
+    const titles = protect(recorded, new Map([...care].filter(([key]) => !settling.some((c) => c.itemKey === key))), settings);
+    store.put({ protectedTitles: titles });
+    const keep = saves && placed ? await keepStep(store, saves, care, settling, placed, ask) : undefined;
+    // A removal finished just before MediaPeer stopped is forgotten here: the server scans its folder now.
+    await rescan(store, pointers).catch(() => undefined);
+    store.put({ careSeen: fingerprint(read) });
+    return { protect: { ok: true, protected: titles.length, ...queueSaves(store, saves, titles) }, ...(keep && { keep }) };
+  } catch (err) {
+    return { protect: { ok: false, error: (err as Error).message } };
+  }
+}
+
+// What the counted users do now with each title held (careOf). Played, and when last played, are read only for the
+// items in question: the copies judged (whose watching may have ended) and the episodes only a show's watching would
+// copy. A judged title nobody played for WATCHING_DAYS is stale; one no counted user ever played counts from when
+// its copy was saved (judged: item key to that time).
+async function judge(client: CareClient, read: CareRead, held: Held[], placed: Placed | undefined, judged: Map<string, string>): Promise<Map<string, Care>> {
+  const now = new Date();
+  const users = read.map((u) => u.userId);
+  const signals = await readSignals(client, read, now);
+  const first = careOf(held, signals);
+  const asked = held.flatMap((h) => {
+    const c = first.get(h.itemKey)!;
+    const itemId = placed?.get(h.path);
+    return itemId && (judged.has(h.itemKey) || (c.seriesWatched && !c.inProgress)) ? [{ itemKey: h.itemKey, itemId }] : [];
+  });
+  const playedIds = await readPlayed(client, users, asked.map((a) => a.itemId));
+  const care = careOf(held, signals, new Set(asked.filter((a) => playedIds.has(a.itemId)).map((a) => a.itemKey)));
+  const judgedItems = asked.filter((a) => judged.has(a.itemKey));
+  const last = await readLastPlayed(client, users, judgedItems.map((a) => a.itemId));
+  const since = now.getTime() - WATCHING_DAYS * 86_400_000;
+  const recent = new Set(judgedItems.filter((a) => Date.parse(last.get(a.itemId) ?? judged.get(a.itemKey)!) >= since).map((a) => a.itemKey));
+  for (const key of new Set(judgedItems.map((a) => a.itemKey))) if (!recent.has(key)) care.set(key, { ...care.get(key)!, stale: true });
+  return care;
+}
+
+// Of the copies on their way out, the ones something keeps now (keepReasons), read just before the removal: a
+// title marked played and then unmarked, or hearted again, stays. undefined when it cannot be read: nothing goes.
+async function keptNow(store: Store, pointers: PointerConfig, saves: SaveConfig, placed: Placed, removing: SaveRecord[]): Promise<Set<string> | undefined> {
+  const setup = store.get('setup');
+  if (setup.state !== 'linked' || !setup.apiKey) return undefined;
+  try {
+    const client = careClient({ kind: setup.kind, url: setup.url, token: setup.apiKey });
+    const read = await readCare(client, await countedUsers(client, store.get('protectSettings'), setup.serviceUser.id));
+    const held = removing.flatMap((r) => heldOf(pointers, saves, r));
+    const { care } = applyReleases(await judge(client, read, held, placed, judgedSince(removing)), store.releases.all());
+    return new Set(removing.filter((r) => keepReasons(care.get(r.itemKey)!, r.reasons).length > 0).map((r) => r.itemKey));
+  } catch (err) {
+    console.error(`MediaPeer: copies on their way out stay for now: ${(err as Error).message}`);
+    return undefined;
+  }
+}
+
+const judgedSince = (records: SaveRecord[]) => new Map(records.map((r) => [r.itemKey, 'savedAt' in r.status ? r.status.savedAt : new Date().toISOString()]));
+
+// A copy's items on the server: the copy, and its pointer's path (Emby folds the two into one in a user's view, so
+// a heart on the copy can show up there).
+export const heldOf = (pointers: PointerConfig, saves: SaveConfig, r: SaveRecord): Held[] => [
+  { itemKey: r.itemKey, path: under(saves.rootOnServer, r.relPath) },
+  { itemKey: r.itemKey, path: under(pointers.rootOnServer, pointerPathOf(r.relPath)) },
+];
+
+// What each copy made is kept for now (planKeep). A copy is judged only once the server lists it and no user's data
+// is on its way onto it from another item (its pointer, just gone). The friend is asked only about the copies nothing
+// keeps any more. Reports only when a copy is due to go or is now kept for good.
+async function keepStep(store: Store, saves: SaveConfig, care: Map<string, Care>, settling: Carry[], placed: Placed, ask: AskFriend): Promise<KeepOutcome | undefined> {
+  const base = saveFolder(saves.root);
+  if (!base) return undefined;
+  const input = {
+    records: store.saves.all(),
+    care: (r: SaveRecord) => {
+      const copyId = placed.get(under(saves.rootOnServer, r.relPath));
+      return copyId && !settling.some((c) => c.itemKey === r.itemKey && c.fromItemId !== copyId) ? care.get(r.itemKey) : undefined;
+    },
+    file: (r: SaveRecord) => fileOf(base, r.relPath),
+  };
+  const asked: string[] = [];
+  planKeep({ ...input, friend: (key) => void asked.push(key) });
+  const plan = planKeep({ ...input, friend: asked.length > 0 ? await ask(asked) : NO_ANSWER });
+  for (const record of [...plan.update, ...plan.forever, ...plan.remove]) store.saves.put(record);
+  for (const record of plan.forget) {
+    store.saves.drop(record.itemKey);
+    markChanged(store, record.relPath);
+  }
+  return plan.remove.length + plan.forever.length > 0 ? { removing: plan.remove.length, forever: plan.forever.length } : undefined;
+}
+
+function wantedPlans(store: Store, plans: PointerPlan[]): PointerPlan[] {
+  const writeMode = store.get('writeMode');
+  const only = writeMode.state === 'writing' && writeMode.onlyKeys && new Set(writeMode.onlyKeys);
+  return only ? plans.filter((p) => only.has(p.itemKey)) : plans;
+}
+
+async function pointerStep(store: Store, pointers: PointerConfig | undefined, plans: PointerPlan[] | undefined, keep?: Set<string>): Promise<PointerOutcome | undefined> {
+  const writeMode = store.get('writeMode');
+  if (writeMode.state !== 'writing') return undefined;
+  if (!pointers) return { ok: false, error: 'Writing is on, but MEDIAPEER_POINTER_ROOT and MEDIAPEER_POINTER_ROOT_ON_SERVER are not set.' };
+  if (!plans) return undefined;
+  return writePointers(store, pointers, writeMode, wantedPlans(store, plans), keep);
+}
+
+// Before a pointer goes because you have the title now, each user's heart and position on it are kept and written onto
+// the item you have (Jellyfin 12.4 drops them with the pointer). Kept carries wait for an item that is not scanned in
+// yet. A pointer whose data could not be read stays until the next sync.
+async function carryStep(store: Store, pointers: PointerConfig | undefined, plans: PointerPlan[] | undefined, own: Catalog, placed: Placed): Promise<{ outcome?: CarryOutcome; keep?: Set<string> }> {
+  const setup = store.get('setup');
+  if (store.get('writeMode').state !== 'writing' || !pointers || !plans || setup.state !== 'linked' || !setup.apiKey) return {};
+  const conn = { kind: setup.kind, url: setup.url, token: setup.apiKey };
+  const now = new Date();
+  const owned = new Set([...own.movies, ...own.episodes].flatMap(itemKeys));
+  const wanted = new Set(wantedPlans(store, plans).map((p) => p.relPath));
+  const base = pointers.rootOnServer.replace(/\/+$/, '');
+  const going = store.pointers().flatMap((p) => {
+    const itemId = !wanted.has(p.relPath) && owned.has(p.itemKey) ? placed.get(`${base}/${p.relPath}`) : undefined;
+    return itemId ? [{ itemKey: p.itemKey, itemId, relPath: p.relPath }] : [];
+  });
+  let taken = 0;
+  try {
+    for (const carry of await takeCarries(userDataClient(conn, []), going, now)) {
+      store.carries.put(carry);
+      taken++;
+    }
+  } catch (err) {
+    return { outcome: { ok: false, error: `Hearts and watch positions not read: ${(err as Error).message}` }, keep: new Set(going.map((g) => g.relPath)) };
+  }
+  const pointerItems = store.pointers().flatMap((p) => {
+    const itemId = placed.get(`${base}/${p.relPath}`);
+    return itemId ? [{ itemKey: p.itemKey, itemId }] : [];
+  });
+  try {
+    return { outcome: { ok: true, taken, ...(await applyCarries(store, (targets) => userDataClient(conn, targets), own, now, pointerItems)) } };
+  } catch (err) {
+    return { outcome: { ok: false, error: `Hearts and watch positions not written yet: ${(err as Error).message}` } };
+  }
+}

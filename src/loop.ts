@@ -1,0 +1,153 @@
+import type { SyncResult } from './domain.ts';
+import { markChanged } from './hookup.ts';
+import type { PointerConfig } from './hookup.ts';
+import { copyKind } from './keeper.ts';
+import { careClient } from './mediaserver.ts';
+import { countedUsers, fingerprint, readCare } from './protector.ts';
+import { startSaver } from './saver.ts';
+import type { Disk, Saver } from './saver.ts';
+import type { Store } from './store.ts';
+import { syncOnce } from './sync.ts';
+import type { SyncConfig } from './sync.ts';
+
+// The sync loop: a full sync every interval and when asked, the quick check between them, and the lane both run in.
+
+// quickMs: time between quick checks (docs/step4-screens.md, round 5); 0 or none: no quick check.
+export type LoopOptions = SyncConfig & { playBase: () => string; intervalMs: number; quickMs?: number; statfs?: (path: string) => Disk; handoverMs?: number };
+
+const HANDOVER_MS = 120_000;
+const HANDOVER_WINDOW_MS = 30 * 60_000;
+
+// A landed copy's pointer goes at the first sync after the server has scanned the copy in. That scan starts in the
+// sync the copy asks for, after its catalog read, so the pointer would stay beside the copy until the next interval.
+function awaitingHandover(store: Store, now: number): boolean {
+  const pointerKeys = new Set(store.pointers().map((p) => p.itemKey));
+  return store.saves.all().some((r) => (r.status.state === 'saved' || r.status.state === 'handed-over') && now - Date.parse(r.status.savedAt) < HANDOVER_WINDOW_MS && pointerKeys.has(r.itemKey));
+}
+
+// Users' data taken from an item that went, still waiting for the item that holds the title now to be scanned in.
+const carryWaiting = (store: Store, now: number) => store.carries.all().some((c) => now - Date.parse(c.takenAt) < HANDOVER_WINDOW_MS);
+
+const KEEP_MS = 1_000;
+
+// When the next sync should run before the interval: at once when this one marked copies to go or kept them for good
+// (the next one puts their pointers back and removes them, or hands them over); two minutes on while a landed copy
+// waits for its pointer to go, or users' data waits for its item; or when a failed hand-over is due again (hand-over
+// runs only inside a sync). undefined: the interval is enough.
+function nextWake(store: Store, now: number, handoverMs: number): number | undefined {
+  if (store.get('lastSync')?.keep) return KEEP_MS;
+  const retries = store.saves.all().flatMap((r) => (r.status.state === 'saved' && copyKind(r) === 'forever' && r.status.handoff?.state === 'failed' ? [Date.parse(r.status.handoff.retryAt) - now] : []));
+  const waits = [...(awaitingHandover(store, now) || carryWaiting(store, now) ? [handoverMs] : []), ...retries.filter((ms) => ms > 0)];
+  return waits.length > 0 ? Math.min(...waits) : undefined;
+}
+
+// The quick check (docs/step4-screens.md, round 5): whether what decides a copy changed on the own server since the read the
+// last sync acted on. Reads only the own server's hearts, part-watched items and latest plays; writes nothing.
+export async function careChanged(store: Store, pointers: PointerConfig | undefined): Promise<boolean> {
+  const setup = store.get('setup');
+  if (store.get('writeMode').state !== 'writing' || !pointers || setup.state !== 'linked' || !setup.apiKey || store.get('pairing').state !== 'paired') return false;
+  const client = careClient({ kind: setup.kind, url: setup.url, token: setup.apiKey });
+  const read = await readCare(client, await countedUsers(client, store.get('protectSettings'), setup.serviceUser.id));
+  return fingerprint(read) !== store.get('careSeen');
+}
+
+// saver is there when saved copies have a folder; it copies outside the lane, so syncs never wait on a copy.
+// quickCheck: one quick check now, in the lane; undefined when it found nothing changed. force: a quick run whatever
+// changed, as after Stream instead.
+export type SyncLoop = {
+  syncNow(): Promise<SyncResult>;
+  quickCheck(force?: boolean): Promise<SyncResult | undefined>;
+  serial<T>(work: () => Promise<T>): Promise<T>;
+  saver?: Saver;
+  stop(): Promise<void>;
+};
+
+export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
+  let running: { result: Promise<SyncResult>; started: boolean } | undefined;
+  let saver: Saver | undefined;
+  let wake: NodeJS.Timeout | undefined;
+  let stopped = false;
+  let lane: Promise<unknown> = Promise.resolve();
+  const serial = <T>(work: () => Promise<T>): Promise<T> => {
+    const next = lane.then(work);
+    lane = next.catch(() => undefined);
+    return next;
+  };
+  const join = (): Promise<SyncResult> => {
+    if (running) return running.result;
+    if (stopped) return Promise.reject(new Error('MediaPeer is stopping.'));
+    const run = { started: false } as { result: Promise<SyncResult>; started: boolean };
+    run.result = serial(() => {
+      run.started = true;
+      return syncOnce(store, opts.playBase(), opts);
+    }).finally(() => {
+      if (running === run) running = undefined;
+      saver?.kick();
+      clearTimeout(wake);
+      const ms = stopped ? undefined : nextWake(store, Date.now(), opts.handoverMs ?? HANDOVER_MS);
+      if (ms !== undefined) wake = setTimeout(() => void join().catch(() => undefined), ms).unref();
+    });
+    running = run;
+    return run.result;
+  };
+  // A sync that starts after this call, so it sees what just changed (a pairing, a setting, a landed copy): one still
+  // waiting in the lane is joined; one under way is let finish and the next one started. Calls made meanwhile share it.
+  const syncNow = async (): Promise<SyncResult> => {
+    if (running?.started) await running.result.catch(() => undefined);
+    return join();
+  };
+  // Quick checks queue in the same lane as syncs, so one never runs beside a sync. One waiting already is joined. A
+  // sync waiting in the lane does all a quick run would, so none is queued behind it. force: a quick run marked copies
+  // to go, and the next one removes them whether or not anything else changed.
+  let quick: Promise<SyncResult | undefined> | undefined;
+  let forceNext = false;
+  let quickWake: NodeJS.Timeout | undefined;
+  const quickCheck = (force = false): Promise<SyncResult | undefined> => {
+    if (quick) {
+      forceNext ||= force;
+      return quick;
+    }
+    if (stopped || (running && !running.started)) return Promise.resolve(undefined);
+    const run = serial(async () => (force || (await careChanged(store, opts.pointers)) ? syncOnce(store, opts.playBase(), opts, 'quick') : undefined));
+    quick = run;
+    void run
+      .then((result) => {
+        if (!result) return;
+        saver?.kick();
+        if (result.keep && !stopped) quickWake = setTimeout(() => void quickCheck(true).catch(() => undefined), KEEP_MS).unref();
+      })
+      .catch((err) => console.error(`MediaPeer: quick check: ${(err as Error).message}`))
+      .finally(() => {
+        quick = undefined;
+        if (forceNext && !stopped) {
+          forceNext = false;
+          void quickCheck(true).catch(() => undefined);
+        }
+      });
+    return run;
+  };
+  if (opts.saves) {
+    // scanDue belongs to the lane: a landed copy is marked between syncs, never during a scan that would then clear it.
+    const saved = (relPath: string) => void serial(async () => markChanged(store, relPath)).then(() => syncNow().catch(() => undefined));
+    saver = startSaver(store, opts.saves, { saved, statfs: opts.statfs });
+  }
+  const timer = setInterval(() => join().catch(() => undefined), opts.intervalMs);
+  timer.unref();
+  const quickTimer = opts.quickMs ? setInterval(() => void quickCheck().catch(() => undefined), opts.quickMs).unref() : undefined;
+  return {
+    syncNow,
+    quickCheck,
+    serial,
+    saver,
+    // Lets the work in the lane finish (a sync under way, a landed copy being marked), so the store can close after.
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      clearInterval(quickTimer);
+      clearTimeout(wake);
+      clearTimeout(quickWake);
+      await saver?.stop();
+      for (let last; last !== lane; ) await (last = lane);
+    },
+  };
+}

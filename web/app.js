@@ -1,0 +1,690 @@
+import { blankFeedback, feedbackDialog, feedbackFoot, feedbackIssue, feedbackReady } from './feedback.js';
+import { releaseDialog, releaseTarget } from './kept.js';
+import { libraryResults, seasonDialog, sortsFor } from './library.js';
+import { blankCred, initialState, needsPoll, PAGE, pollEvery, renderError, renderMain, renderSide, renderTabs, routeOf } from './render.js';
+import { placePicks } from './settings.js';
+import { phaseOf, pickedLibraries, stepIn } from './setup.js';
+import { ARR_NAMES, friendName, serverLabel } from './ui.js';
+
+const $ = (id) => document.getElementById(id);
+const s = initialState();
+const loading = new Set();
+const failed = new Set();
+let pollTimer;
+let toastTimer;
+
+// A failed call throws its plain message, with the status, any Retry-After seconds and the answer itself.
+// A 401 {login: true} means no session: the page switches to the login form.
+async function api(path, body) {
+  let res;
+  try {
+    res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  } catch {
+    throw new Error("Can't reach MediaPeer. Check that it is running, then try again.");
+  }
+  const json = await res.json().catch(() => ({}));
+  if (res.status === 401 && json.login) {
+    if (s.auth?.state !== 'login') s.cred = blankCred(s.auth?.user);
+    s.auth = { state: 'login' };
+    clearTimeout(pollTimer);
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error(json.error || `MediaPeer answered with an error (${res.status}).`), { status: res.status, retryAfter: Number(res.headers.get('retry-after')) || 0, json });
+  }
+  return json;
+}
+
+function toast(message) {
+  const el = $('toast');
+  el.textContent = message;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (el.hidden = true), 4000);
+}
+
+function render() {
+  s.now = Date.now();
+  const main = $('view');
+  const active = document.activeElement;
+  const focusId = active && (main.contains(active) || active.closest('dialog')) ? active.id : '';
+  const caret = focusId && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
+  const top = main.scrollTop;
+  $('side').innerHTML = renderSide(s);
+  $('tabs').innerHTML = renderTabs(s);
+  main.innerHTML = renderMain(s);
+  main.scrollTop = top;
+  const bar = renderError(s);
+  $('err').innerHTML = bar;
+  $('err').hidden = !bar;
+  if ($('seasons').open) $('seasons').innerHTML = s.auth?.state === 'in' ? seasonDialog(s) : '';
+  // The release question closes itself once nothing under its row can go any more.
+  if ($('release').open) {
+    const html = s.auth?.state === 'in' ? releaseDialog(s) : '';
+    if (html) $('release').innerHTML = html;
+    else $('release').close();
+  }
+  // The feedback dialog draws itself (paintFeedback), so a redraw of the page never touches what is being typed.
+  if ($('feedback').open && s.auth?.state !== 'in') $('feedback').close();
+  // A button greyed while busy drops the focus; inside the question it comes back to Cancel.
+  if ($('release').open && !$('release').contains(document.activeElement) && !(focusId && $(focusId))) $('release-no')?.focus();
+  if (focusId && $(focusId)) {
+    $(focusId).focus({ preventScroll: true });
+    if (caret) $(focusId).setSelectionRange?.(...caret);
+  }
+  watchMore();
+  load();
+}
+
+function renderResults() {
+  const el = $('lib-results');
+  if (el) el.innerHTML = libraryResults(s);
+  watchMore();
+}
+
+let moreObserver;
+function watchMore() {
+  moreObserver?.disconnect();
+  const button = document.querySelector('[data-a="more"]');
+  if (!button) return;
+  moreObserver = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && showMore(), { rootMargin: '600px' });
+  moreObserver.observe(button);
+}
+
+function showMore() {
+  s.shown += PAGE;
+  renderResults();
+}
+
+async function once(key, path) {
+  if (s[key] || loading.has(key) || failed.has(key)) return;
+  loading.add(key);
+  try {
+    s[key] = await api(path);
+  } catch (e) {
+    failed.add(key);
+    s.error = e.message;
+  } finally {
+    loading.delete(key);
+  }
+  render();
+}
+
+function load() {
+  if (!s.view || s.auth?.state !== 'in') return;
+  const phase = phaseOf(s.view);
+  if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
+  if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
+  if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
+  if (phase === 'app' && s.route === 'library') once('library', 'api/library');
+}
+
+async function findServer() {
+  s.wiz.finding = true;
+  try {
+    const { found } = await api('api/setup/find', {});
+    s.wiz.found = found;
+    s.wiz.pick = 0;
+    s.wiz.manual = found.length === 0;
+  } catch (e) {
+    s.wiz.found = [];
+    s.wiz.manual = true;
+    s.error = e.message;
+  } finally {
+    s.wiz.finding = false;
+  }
+  render();
+}
+
+async function refresh() {
+  clearTimeout(pollTimer);
+  try {
+    const wasOffline = s.view?.friend.online === false;
+    s.view = await api('api/view');
+    if (wasOffline && s.view.friend.online === true) s.noPoster.clear();
+    s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step);
+    s.route = routeOf(s.view, location.hash);
+    if (s.route === 'library' && s.library && needsPoll(s.view)) s.library = await api('api/library');
+    s.lost = null;
+  } catch (e) {
+    s.lost = e.message;
+  }
+  render();
+  schedule();
+}
+
+// The next read of the view, by what is on screen now; going to another screen sets it again.
+function schedule() {
+  clearTimeout(pollTimer);
+  const wait = s.auth?.state === 'in' ? pollEvery(s.view, s.route) : 0;
+  if (wait) pollTimer = setTimeout(refresh, wait);
+}
+
+// First the login: a first visit chooses one, a visit without a session logs in, and only then the page loads.
+async function start() {
+  try {
+    s.auth = await api('api/auth');
+    s.lost = null;
+  } catch (e) {
+    s.lost = e.message;
+    return render();
+  }
+  if (s.auth.state === 'in') return refresh();
+  render();
+}
+
+// Logged in: ask again who, then load the page the login was in front of.
+async function loggedIn() {
+  s.auth = await api('api/auth');
+  s.cred = blankCred(s.cred.user);
+  s.error = null;
+  failed.clear();
+  if (s.auth.state === 'in') await refresh();
+}
+
+// The new-password checks the page can make before asking MediaPeer.
+function newPasswordProblem() {
+  if (s.cred.password.length < 10) return 'Use at least 10 characters for the password.';
+  if (s.cred.password !== s.cred.again) return "The two passwords don't match.";
+  return null;
+}
+
+// A login call: its error shows in the form, and a wrong-password wait counts down there.
+function credCall(key, path, body, then) {
+  return run(key, async () => {
+    s.cred.error = null;
+    try {
+      await api(path, body);
+    } catch (e) {
+      if (e.status === 429 && e.retryAfter) {
+        s.cred.waitUntil = Date.now() + e.retryAfter * 1000;
+        countDown();
+      } else s.cred.error = e.message;
+      if (e.status === 409 && key === 'setup') s.auth = await api('api/auth').catch(() => s.auth);
+      return;
+    }
+    await then();
+  });
+}
+
+function countDown() {
+  render();
+  if (s.cred.waitUntil > Date.now()) setTimeout(countDown, 1000);
+}
+
+async function findArr(which) {
+  try {
+    const { found } = await api('api/arr/find', { which });
+    const f = s.arrForm;
+    if (f?.which !== which) return;
+    f.found = found;
+    if (!f.url) f.url = found[0] ?? '';
+  } catch (e) {
+    if (s.arrForm?.which === which) s.arrForm.error = e.message;
+  } finally {
+    if (s.arrForm?.which === which) s.arrForm.phase = 'editing';
+    render();
+  }
+}
+
+async function run(key, work) {
+  if (s.busy) return;
+  s.busy = key;
+  s.error = null;
+  failed.clear();
+  render();
+  try {
+    await work();
+  } catch (e) {
+    s.error = e.message;
+  } finally {
+    s.busy = null;
+    render();
+  }
+}
+
+// A user already there by MediaPeer's name comes back to be confirmed; the second call, with its id, takes it over.
+function linkServer(key, adoptUserId) {
+  return run(key, async () => {
+    const res = await api('api/setup/server', { ...login(), sharedLibraryIds: s.wiz.share, ...(adoptUserId && { adoptUserId }) });
+    if (res.state === 'confirm-adopt') return void (s.wiz.adopt = res.user);
+    s.wiz.adopt = null;
+    s.wiz.password = '';
+    await refresh();
+  });
+}
+
+function login() {
+  const w = s.wiz;
+  const found = !w.manual && w.found?.[w.pick];
+  return { kind: found ? found.kind : w.kind, url: found ? found.url : w.url.trim(), adminUser: w.user.trim(), adminPassword: w.password };
+}
+
+const findShow = (key) => s.library?.shows.find((x) => x.key === key);
+
+// The whole feedback dialog, keeping the focus where it was; and only its buttons, while the words are typed.
+function paintFeedback() {
+  const dialog = $('feedback');
+  const focusId = dialog.contains(document.activeElement) ? document.activeElement.id : '';
+  dialog.innerHTML = feedbackDialog(s);
+  if (focusId && $(focusId)) $(focusId).focus({ preventScroll: true });
+}
+
+const paintFeedbackFoot = () => $('fb-foot') && ($('fb-foot').innerHTML = feedbackFoot(s));
+
+// The details are read each time the dialog opens, so they are as of now.
+async function loadDetails() {
+  const fb = s.feedback;
+  try {
+    Object.assign(fb, await api('api/feedback/details'), { detailsError: null });
+  } catch (e) {
+    fb.detailsError = e.message;
+    if (s.auth?.state !== 'in') return render();
+  }
+  if (s.feedback === fb && $('feedback').open) paintFeedback();
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const area = Object.assign(document.createElement('textarea'), { value: text });
+    document.body.append(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    if (!ok) return toast('Copy blocked here: select the code and copy it.');
+  }
+  toast('Copied');
+}
+
+const actions = {
+  next: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) + 1),
+  back: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) - 1),
+  pick: (el) => {
+    s.wiz.pick = Number(el.dataset.i);
+    s.wiz.manual = false;
+  },
+  manual: () => (s.wiz.manual = true),
+  auto: () => (s.wiz.manual = false),
+  'find-again': () => (s.wiz.found = null),
+  role: (el) => (s.wiz.role = el.dataset.role),
+  signin: () =>
+    run('signin', async () => {
+      s.wiz.setupLibraries = await api('api/setup/libraries', login());
+      s.wiz.adopt = null;
+      s.wiz.step = 2;
+    }),
+  link: () => linkServer('link'),
+  adopt: () => linkServer('adopt', s.wiz.adopt.id),
+  'adopt-back': () => (s.wiz.adopt = null),
+  redeem: () =>
+    run('redeem', async () => {
+      const { friend } = await api('api/pair/redeem', { code: s.wiz.code.trim() });
+      toast(`Connected with ${friend}.`);
+      await refresh();
+    }),
+  'make-code': () =>
+    run('make-code', async () => {
+      s.code = await api('api/pair/code', {});
+      toast('Code made. Text it to your friend.');
+      await refresh();
+    }),
+  'copy-code': () => s.code && copyText(s.code.code),
+  'ts-login': () =>
+    run('ts-login', async () => {
+      await api('api/tailscale/login', {});
+      await refresh();
+    }),
+  'ts-logout': () =>
+    run('ts-logout', async () => {
+      await api('api/tailscale/logout', {});
+      s.open.delete('ts-signout');
+      await refresh();
+    }),
+  recheck: () =>
+    run('recheck', async () => {
+      await api('api/sync', {});
+      await refresh();
+    }),
+  add: () =>
+    run('add', async () => {
+      await api('api/write-mode', pickedLibraries(s));
+      s.welcome = true;
+      s.library = null;
+      history.pushState(null, '', '#library');
+      await refresh();
+    }),
+  save: (el) =>
+    run(`save:${el.dataset.key}`, async () => {
+      const movie = s.library.movies.find((m) => m.key === el.dataset.key);
+      await api('api/saves', { itemKey: movie.key });
+      movie.copy = 'queued';
+      toast(`Saving ${movie.title}. It copies in the background.`);
+      await refresh();
+    }),
+  seasons: (el) => {
+    s.picker = el.dataset.key;
+    s.error = null;
+    const dialog = $('seasons');
+    dialog.innerHTML = seasonDialog(s);
+    dialog.showModal();
+  },
+  'save-show': (el) =>
+    run(`save-show:${el.dataset.key}:${el.dataset.season}`, async () => {
+      const show = findShow(el.dataset.key);
+      const season = el.dataset.season === '' ? undefined : Number(el.dataset.season);
+      const { queued } = await api('api/saves', { showKey: show.key, ...(season !== undefined && { season }) });
+      show.savedEpisodes += queued;
+      $('seasons').close();
+      toast(queued ? `Saving ${queued} episode${queued === 1 ? '' : 's'} of ${show.title}.` : `${show.title}: those episodes are already saved.`);
+      await refresh();
+    }),
+  // The draft stays until it is sent, copied or cancelled.
+  feedback: () => {
+    s.feedback ??= blankFeedback();
+    Object.assign(s.feedback, { details: null, detailsError: null });
+    const dialog = $('feedback');
+    dialog.returnValue = '';
+    paintFeedback();
+    dialog.showModal();
+    $('fb-text').focus();
+    loadDetails();
+  },
+  // The link opens GitHub itself; the dialog closes after it has.
+  'fb-open': () => {
+    setTimeout(() => {
+      s.feedback = null;
+      $('feedback').close();
+      toast('GitHub opened in a new tab. Check it there and press Submit.');
+    });
+  },
+  'fb-copy': () => {
+    if (!feedbackReady(s.feedback)) return;
+    const { title, body } = feedbackIssue(s.feedback);
+    copyText(`${title}\n\n${body}`);
+  },
+  release: (el) => {
+    s.releasing = el.dataset.key;
+    s.releaseError = null;
+    const dialog = $('release');
+    dialog.innerHTML = releaseDialog(s);
+    dialog.showModal();
+  },
+  // One call for the row: a movie's key, or a show's for its episodes. The view is read again whatever the answer.
+  'release-yes': () => {
+    const key = s.releasing;
+    const target = releaseTarget(s.view, key);
+    if (!target) return $('release').close();
+    s.releaseError = null;
+    return run(`release:${key}`, async () => {
+      try {
+        await api('api/saves/release', { key });
+      } catch (e) {
+        s.releaseError = e.message;
+        return;
+      } finally {
+        await refresh();
+      }
+      $('release').close();
+      toast(`${target.keys.length > 1 ? 'Copies' : 'Copy'} removed. ${target.title} streams from ${friendName(s.view)} again.`);
+    });
+  },
+  ask: (el) =>
+    run(`ask:${el.dataset.key}:${el.dataset.answer}`, async () => {
+      await api('api/asks', { itemKey: el.dataset.key, answer: el.dataset.answer });
+      toast(el.dataset.answer === 'yes' ? 'Asked for it. It downloads in the background.' : 'OK. MediaPeer lets it go.');
+      await refresh();
+    }),
+  fold: (el) => (s.open.has(el.dataset.key) ? s.open.delete(el.dataset.key) : s.open.add(el.dataset.key)),
+  move: () =>
+    run('move', async () => {
+      await api('api/titles/move', placePicks(s));
+      s.place = null;
+      s.library = null;
+      toast(`Moved. Your ${serverLabel(s)} is scanning now; they show in the new libraries when it finishes.`);
+      await refresh();
+    }),
+  'unhook-ask': () => (s.confirmUnhook = true),
+  'unhook-cancel': () => (s.confirmUnhook = false),
+  unhook: () =>
+    run('unhook', async () => {
+      await api('api/unhook', {});
+      s.confirmUnhook = false;
+      s.library = null;
+      toast(`Taken out of your ${serverLabel(s)}. Saved copies stayed.`);
+      await refresh();
+    }),
+  more: showMore,
+  kind: (el) => {
+    const kind = el.dataset.kind;
+    const sort = sortsFor(s.library, kind).some(([v]) => v === s.filters.sort) ? s.filters.sort : 'new';
+    s.filters = { ...s.filters, kind, genre: '', sort };
+    s.shown = PAGE;
+  },
+  'clear-filters': () => {
+    s.filters = { ...s.filters, q: '', genre: '', decade: '', kid: false };
+    s.shown = PAGE;
+  },
+  'welcome-close': () => (s.welcome = false),
+  'dismiss-error': () => (s.error = s.lost = null),
+  reload: () => (s.auth?.state === 'in' ? refresh() : start()),
+  setup: () => {
+    s.cred.error = newPasswordProblem();
+    if (s.cred.error) return;
+    return credCall('setup', 'api/auth/setup', { user: s.cred.user.trim(), password: s.cred.password }, loggedIn);
+  },
+  login: () => credCall('login', 'api/auth/login', { user: s.cred.user.trim(), password: s.cred.password }, loggedIn),
+  password: () => {
+    s.cred.error = s.cred.current ? newPasswordProblem() : 'Type your current password.';
+    if (s.cred.error) return;
+    return credCall('password', 'api/auth/password', { current: s.cred.current, password: s.cred.password }, async () => {
+      s.cred = blankCred();
+      s.open.delete('password');
+      toast('Password changed. Anywhere else you were logged in is logged out.');
+    });
+  },
+  logout: () =>
+    run('logout', async () => {
+      await api('api/auth/logout', {});
+      location.reload();
+    }),
+  'arr-open': (el) => {
+    const which = el.dataset.which;
+    if (s.arrForm?.which === which) return (s.arrForm = null);
+    const state = s.view.arr[which];
+    const on = state.state === 'set-up';
+    s.arrForm = { which, phase: on ? 'editing' : 'finding', found: null, url: on ? (state.url ?? '') : '', key: '', folder: null, error: null };
+    if (!on) findArr(which);
+  },
+  'arr-close': () => (s.arrForm = null),
+  'arr-connect': () =>
+    run('arr-connect', async () => {
+      const f = s.arrForm;
+      f.error = null;
+      const body = { which: f.which, url: f.url.trim(), key: f.key.trim(), ...(f.folder !== null && { saveRootOnArr: f.folder.trim() }) };
+      // A failed check answers 400 {ok: false, error, needs?}.
+      const res = await api('api/arr/connect', body).catch((e) => ({ ...e.json, ok: false, error: e.message }));
+      if (res.ok !== false) {
+        f.phase = 'saved';
+        f.key = '';
+        return refresh();
+      }
+      // Once asked, the folder question stays: filled in with the folder MediaPeer checked, when the answer says.
+      if (res.needs === 'saveRootOnArr') f.folder ??= res.path ?? '';
+      f.error = res.error;
+    }),
+  'arr-remove': () =>
+    run('arr-remove', async () => {
+      const which = s.arrForm.which;
+      await api('api/arr/remove', { which });
+      s.arrForm = null;
+      toast(`${ARR_NAMES[which]} removed. Copies it already manages stay where they are.`);
+      await refresh();
+    }),
+};
+
+const RERENDERS_ITSELF = new Set(['more', 'seasons', 'release', 'copy-code', 'feedback', 'fb-open', 'fb-copy']);
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-a]');
+  if (!el || el.disabled) return;
+  const a = el.dataset.a;
+  const done = actions[a]?.(el);
+  if (!(done instanceof Promise) && !RERENDERS_ITSELF.has(a)) render();
+});
+
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  if (!(actions[form.dataset.form]() instanceof Promise)) render();
+});
+
+// Turning Tailscale-only on is refused unless this page is open over Tailscale: the refusal shows in the card.
+function setAccess(tailscaleOnly) {
+  s.accessError = null;
+  s.view.access = { tailscaleOnly };
+  return run('set:access', async () => {
+    try {
+      await api('api/settings', { access: { tailscaleOnly } });
+    } catch (e) {
+      if (e.status !== 409) throw e;
+      s.accessError = e.message;
+      return refresh();
+    }
+    toast(tailscaleOnly ? 'On. This page now opens only over Tailscale.' : 'Off. Anyone on your home network can reach the login.');
+    await refresh();
+  });
+}
+
+function saveSetting(key, change, message) {
+  if (change.protect) s.view.protect = { ...s.view.protect, ...change.protect };
+  if (change.save) s.view.saving.settings = { ...s.view.saving.settings, ...change.save };
+  return run(key, async () => {
+    const next = await api('api/settings', change).catch(async (e) => {
+      await refresh();
+      throw e;
+    });
+    s.view.protect = next.protect;
+    s.view.saving.settings = next.save;
+    if (message) toast(message);
+    await refresh();
+  });
+}
+
+function settingValue(el) {
+  const field = el.dataset.set;
+  if (el.type === 'checkbox') return el.checked;
+  if (field === 'save.limitBytes') return el.value === 'null' ? null : Number(el.value);
+  if (field === 'save.freeFloor') return Number(el.value);
+  return el.value;
+}
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  const d = el.dataset;
+  if (d.fbKind) {
+    s.feedback.kind = d.fbKind;
+    paintFeedback();
+  } else if (el.id === 'fb-include') {
+    s.feedback.include = el.checked;
+    paintFeedback();
+  } else if (d.mode) {
+    saveSetting('set:mode', { save: d.mode === 'save' ? { mode: 'save', enabled: true } : { mode: 'ask' } }, 'Saved.');
+  } else if (d.place) {
+    s.place = { ...placePicks(s), [d.place]: el.value };
+    render();
+  } else if (d.set === 'access.tailscaleOnly') {
+    setAccess(el.checked);
+  } else if (d.set) {
+    const [part, field] = d.set.split('.');
+    saveSetting(`set:${d.set}`, { [part]: { [field]: settingValue(el) } }, 'Saved.');
+  } else if (d.who !== undefined) {
+    const userIds = [...document.querySelectorAll('[data-who]')].filter((x) => x.checked).map((x) => x.dataset.who);
+    saveSetting('set:who', { protect: { userIds } }, 'Saved.');
+  } else if (d.share !== undefined) {
+    const sharedLibraryIds = [...document.querySelectorAll('[data-share]')].filter((x) => x.checked).map((x) => x.dataset.share);
+    s.view.server.sharedLibraryIds = sharedLibraryIds;
+    run('sharing', async () => {
+      await api('api/sharing', { sharedLibraryIds }).catch(async (e) => {
+        await refresh();
+        throw e;
+      });
+      toast('Saved. Your friend sees the ticked libraries from the next sync.');
+      await refresh();
+    });
+  } else if (d.wshare !== undefined) {
+    s.wiz.share = el.checked ? [...s.wiz.share, d.wshare] : s.wiz.share.filter((id) => id !== d.wshare);
+    render();
+  } else if (d.w) {
+    s.wiz[d.w] = el.value;
+    if (el.tagName === 'SELECT') render();
+  } else if (d.f) {
+    s.filters = { ...s.filters, [d.f]: el.type === 'checkbox' ? el.checked : el.value };
+    s.shown = PAGE;
+    renderResults();
+  }
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.id === 'fb-text') {
+    s.feedback.text = el.value;
+    paintFeedbackFoot();
+  } else if (el.id === 'f-q') {
+    s.filters = { ...s.filters, q: el.value };
+    s.shown = PAGE;
+    renderResults();
+  } else if (el.dataset.w && el.tagName === 'INPUT') {
+    s.wiz[el.dataset.w] = el.value;
+  } else if (el.dataset.c) {
+    s.cred[el.dataset.c] = el.value;
+  } else if (el.dataset.r && s.arrForm) {
+    s.arrForm[el.dataset.r] = el.value;
+  }
+});
+
+document.addEventListener(
+  'error',
+  (e) => {
+    if (!(e.target instanceof HTMLImageElement) || !e.target.dataset.key) return;
+    s.noPoster.add(e.target.dataset.key);
+    e.target.remove();
+  },
+  true,
+);
+
+$('seasons').addEventListener('close', () => {
+  s.picker = null;
+  s.error = null;
+  render();
+});
+
+// Cancel drops the draft; closing it any other way keeps it for next time.
+$('feedback').addEventListener('close', () => {
+  if ($('feedback').returnValue === 'cancel') s.feedback = null;
+});
+
+$('release').addEventListener('close', () => {
+  s.releasing = null;
+  s.releaseError = null;
+  render();
+});
+
+window.addEventListener('hashchange', () => {
+  if (!s.view) return;
+  s.route = routeOf(s.view, location.hash);
+  s.error = null;
+  failed.clear();
+  s.confirmUnhook = false;
+  s.place = null;
+  s.arrForm = null;
+  s.accessError = null;
+  if (s.route !== 'library') s.welcome = false;
+  render();
+  schedule();
+  $('view').scrollTop = 0;
+  window.scrollTo(0, 0);
+});
+
+start();

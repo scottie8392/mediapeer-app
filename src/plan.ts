@@ -1,0 +1,146 @@
+import { isId, SKIP_REASONS } from './domain.ts';
+import type { Catalog, DryRun, Episode, Item, Movie, PointerPlan, SeriesIds, Skip, SkipReason } from './domain.ts';
+
+export function dryRun(own: Catalog, friend: Catalog, opts: { playBase: string }): DryRun {
+  const owned = new Set([...own.movies.flatMap(movieKeys), ...own.episodes.flatMap(episodeKeys)]);
+  const seen = new Set<string>();
+  const base = opts.playBase.replace(/\/+$/, '');
+  const pointers: PointerPlan[] = [];
+  const skipped: Skip[] = [];
+
+  for (const item of [...sortMovies(friend.movies), ...sortEpisodes(friend.episodes)]) {
+    const keys = itemKeys(item);
+    const reason = skipReason(item, keys, owned, seen);
+    if (reason) {
+      skipped.push({ item, reason });
+      continue;
+    }
+    for (const key of keys) seen.add(key);
+    const relPath = item.kind === 'movie' ? moviePath(item) : episodePath(item);
+    const itemKey = primaryKey(item);
+    pointers.push({ relPath, itemKey, playUrl: base + playPathOf(itemKey), mtime: item.dateAdded, item });
+  }
+
+  pointers.sort((a, b) => compare(a.relPath, b.relPath));
+  const skippedCounts = Object.fromEntries(SKIP_REASONS.map((r) => [r, 0])) as Record<SkipReason, number>;
+  for (const s of skipped) skippedCounts[s.reason]++;
+  return {
+    pointers,
+    skipped,
+    counts: {
+      movies: pointers.filter((p) => p.item.kind === 'movie').length,
+      episodes: pointers.filter((p) => p.item.kind === 'episode').length,
+      skipped: skippedCounts,
+    },
+  };
+}
+
+function skipReason(item: Item, keys: string[], owned: Set<string>, seen: Set<string>): SkipReason | undefined {
+  if (keys.length === 0) return 'no-provider-id';
+  if (keys.some((k) => owned.has(k))) return 'owned';
+  if (item.kind === 'episode' && item.season === 0) return 'special-season';
+  if (item.isDisc) return 'disc-image';
+  if (keys.some((k) => seen.has(k))) return 'duplicate';
+  return undefined;
+}
+
+export function itemKeys(item: Item): string[] {
+  return item.kind === 'movie' ? movieKeys(item) : episodeKeys(item);
+}
+
+function movieKeys(m: Movie): string[] {
+  const keys: string[] = [];
+  if (m.ids.tmdb) keys.push(`movie:tmdb:${m.ids.tmdb}`);
+  if (m.ids.imdb) keys.push(`movie:imdb:${m.ids.imdb}`);
+  return keys;
+}
+
+function episodeKeys(e: Episode): string[] {
+  const keys: string[] = [];
+  const ids = Object.entries(e.series.ids).filter(([, id]) => id);
+  for (let n = e.episode; n <= (e.episodeEnd ?? e.episode); n++) {
+    for (const [type, id] of ids) keys.push(`episode:${type}:${id}:${e.season}:${n}`);
+  }
+  return keys;
+}
+
+// A show's keys, one per id it has, and the key of an episode's show: "episode:tvdb:78490:1:3" is "show:tvdb:78490".
+export const showKeys = (show: { ids: SeriesIds }): string[] => Object.entries(show.ids).flatMap(([type, id]) => (id ? [`show:${type}:${id}`] : []));
+
+export function showKeyOf(episodeKey: string): string {
+  const [, type, id] = episodeKey.split(':');
+  return `show:${type}:${id}`;
+}
+
+const UNSAFE = /[<>:"/\\|?*\u0000-\u001f]/g;
+
+export function safeName(name: string): string {
+  const cleaned = name.replace(UNSAFE, '').replace(/\s+/g, ' ').trim().replace(/^[. ]+|[. ]+$/g, '');
+  return cleaned || 'Untitled';
+}
+
+function label(title: string, year: number | undefined): string {
+  return year ? `${safeName(title)} (${year})` : safeName(title);
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+function moviePath(m: Movie): string {
+  const name = label(m.title, m.year);
+  const tag = m.ids.tmdb ? `[tmdbid-${m.ids.tmdb}]` : `[imdbid-${m.ids.imdb}]`;
+  return `Movies/${name} ${tag}/${name}.strm`;
+}
+
+function episodePath(e: Episode): string {
+  const show = label(e.series.title, e.series.year);
+  const { tvdb, tmdb, imdb } = e.series.ids;
+  const tags = [tvdb && `[tvdbid-${tvdb}]`, tmdb && `[tmdbid-${tmdb}]`].filter(Boolean);
+  if (tags.length === 0) tags.push(`[imdbid-${imdb}]`);
+  const end = e.episodeEnd && e.episodeEnd > e.episode ? `-E${pad(e.episodeEnd)}` : '';
+  return `TV/${show} ${tags.join(' ')}/Season ${pad(e.season)}/${show} - S${pad(e.season)}E${pad(e.episode)}${end}.strm`;
+}
+
+function primaryKey(item: Item): string {
+  if (item.kind === 'movie') return item.ids.tmdb ? `movie:tmdb:${item.ids.tmdb}` : `movie:imdb:${item.ids.imdb}`;
+  const { tvdb, tmdb, imdb } = item.series.ids;
+  const [type, id] = tvdb ? ['tvdb', tvdb] : tmdb ? ['tmdb', tmdb] : ['imdb', imdb];
+  return `episode:${type}:${id}:${item.season}:${item.episode}`;
+}
+
+export function playPathOf(itemKey: string): string {
+  const [kind, type, id, season, episode] = itemKey.split(':');
+  return kind === 'movie' ? `/play/movie/${type}/${id}` : `/play/episode/${type}/${id}/s${pad(Number(season))}e${pad(Number(episode))}`;
+}
+
+const PLAY_MOVIE = /^\/play\/movie\/(tmdb|imdb)\/([^/]+)$/;
+const PLAY_EPISODE = /^\/play\/episode\/(tvdb|tmdb|imdb)\/([^/]+)\/s(\d{1,4})e(\d{1,4})$/;
+
+export function keyOfPlayPath(path: string): string | undefined {
+  const movie = PLAY_MOVIE.exec(path);
+  if (movie && isId(movie[1] as 'tmdb' | 'imdb', movie[2]!)) return `movie:${movie[1]}:${movie[2]}`;
+  const ep = PLAY_EPISODE.exec(path);
+  if (ep && isId(ep[1] as 'tvdb' | 'tmdb' | 'imdb', ep[2]!)) return `episode:${ep[1]}:${ep[2]}:${Number(ep[3])}:${Number(ep[4])}`;
+  return undefined;
+}
+
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function sortMovies(movies: Movie[]): Movie[] {
+  return [...movies].sort(
+    (a, b) =>
+      compare(a.title.toLowerCase(), b.title.toLowerCase()) || (a.year ?? 0) - (b.year ?? 0) || compare(a.itemId, b.itemId),
+  );
+}
+
+function sortEpisodes(episodes: Episode[]): Episode[] {
+  return [...episodes].sort(
+    (a, b) =>
+      compare(a.series.title.toLowerCase(), b.series.title.toLowerCase()) ||
+      (a.series.year ?? 0) - (b.series.year ?? 0) ||
+      a.season - b.season ||
+      a.episode - b.episode ||
+      compare(a.itemId, b.itemId),
+  );
+}

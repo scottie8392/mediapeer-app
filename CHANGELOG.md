@@ -1,0 +1,71 @@
+# Changelog
+
+This file lists the changes in each version of MediaPeer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+Each version has a Git tag, such as `v0.5.0-beta.3`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.3`. The `latest` image is the newest version. This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
+
+## [Unreleased]
+
+## [0.5.0-beta.3] - 2026-12-12
+
+The first public version.
+
+### Added
+
+- MediaPeer's code is public at [scottie8392/mediapeer-app](https://github.com/scottie8392/mediapeer-app), under the GNU AGPL, version 3 (`AGPL-3.0-only`). The image holds the license text in `/app/LICENSE` and names the license in its `org.opencontainers.image.licenses` label.
+- `THIRD_PARTY_NOTICES.md`, also in the image at `/app/THIRD_PARTY_NOTICES.md`: Tailscale's license for the `tailscale` and `tailscaled` programs in the image, and the other software MediaPeer carries.
+- The Unraid template has an icon, MediaPeer's logo mark, and its links lead to the public repository. The README gives one command that puts the template on your Unraid box.
+
+### Fixed
+
+- **Send feedback** worked only for members of the repository. Its link set the issue's label, and GitHub answers such a link with "404 Not Found" for anyone who may not label issues. Now it opens the repository's bug or idea form with your words and the details filled in, and the form sets the label. Issues go to `scottie8392/mediapeer-app`.
+
+## 0.5.0-beta.2 - 2026-12-12
+
+### Fixed
+
+- Setup took over an existing user with the service-user name (`mediapeer`, or the name in `MEDIAPEER_SERVICE_USER`) without asking. It changed that user's password and policy, even for an administrator. Now setup changes nothing and asks first. The page shows the user and what taking it over does. On the command line, `mediapeer setup` answers `confirm-adopt`, and `--adopt USER_ID` takes the user over. MediaPeer never takes over an administrator.
+
+### Changed
+
+- Settings lists **Whose count** one person a line, with a tick and the name.
+- **If your friend deletes one** is two large choices again, **Copy ahead** and **Ask me after**, each with one line on what it does. Settings and Kept safe show the same choices.
+- After **Move**, the page says that your media server is scanning now. Move already asked the server to scan before it answered. Tests on Emby and Jellyfin now prove it: the titles showed in the new library 1 s (Emby) and 3 s (Jellyfin) later.
+
+## 0.5.0-beta.1 - 2026-12-12
+
+The first version you can install on Unraid.
+
+### Added
+
+- The Docker image `ghcr.io/scottie8392/mediapeer`, for `linux/amd64`, and the Unraid template `unraid/mediapeer.xml`.
+- MediaPeer runs its own Tailscale machine: `tailscaled` in userspace mode, with no root and no TUN device. MediaPeer starts it, and starts it again if it stops. Your Unraid box needs no Tailscale of its own.
+- **Sign in with Tailscale** on the page, before the pairing code. Sharing walks you through the Share and Accept steps in Tailscale, and asks you to turn off key expiry. `MEDIAPEER_TAILSCALE_AUTHKEY` signs in with a key instead.
+- With its own Tailscale, the admin page refuses every connection that comes through Tailscale. Your friend reaches only port 8788. Calls to your friend go through Tailscale's outbound proxy on `127.0.0.2`.
+- The pairing code carries your MediaPeer's Tailscale address. The page makes no code before you sign in.
+- MediaPeer learns the play address from the address you opened the page at. `MEDIAPEER_PLAY_BASE` sets it.
+- The container starts as root only to give `/config` to `PUID:PGID` (default `99:100`, Unraid's `nobody:users`). Then it runs MediaPeer as that user.
+- MediaPeer's Tailscale sends no logs to Tailscale (`--no-logs-no-support`).
+- The log says why your friend could not be reached.
+
+### Changed
+
+- MediaPeer refuses a `MEDIAPEER_SYNC_MINUTES` under 1.
+
+### Known issues
+
+- This image reports its version as `0.4.0`, in **Send feedback** and in your media server's list of devices, because its `package.json` still said `0.4.0`. Version 0.5.0-beta.2 reports its own version.
+
+## 0.4.0 - 2026-12-12
+
+The first tagged version. It ran on a test bed only, without a container. Earlier work has no tags. It is summed up here.
+
+- Pairing with a friend by one code that you type, and a sync of both catalogs.
+- Pointer files (`.strm`) for your friend's titles in MediaPeer's own folders, added to your Movies and TV libraries. A pointer plays by streaming your friend's file through both MediaPeers.
+- A hidden `mediapeer` user on your media server, which is not an administrator, and MediaPeer's own API key. Your friend gets only the libraries you share.
+- Saved copies of the titles someone hearted or is watching: copied, checked, and resumed after a stop. Hearts, played state, and position carry over to the copy. Copies can go to Radarr and Sonarr. Ask mode copies nothing and asks "Get it back?" after your friend removes a title.
+- The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
+- **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
+
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...HEAD
+[0.5.0-beta.3]: https://github.com/scottie8392/mediapeer-app/tree/v0.5.0-beta.3

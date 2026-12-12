@@ -1,0 +1,106 @@
+// Pure renderers: page state in, HTML string out. app.js owns fetching, events and the DOM; Node tests import these files.
+// This one holds the page state, the routes and the frame around each screen; each screen has its own file.
+import { FEEDBACK_LINK } from './feedback.js';
+import { home } from './home.js';
+import { kept } from './kept.js';
+import { library } from './library.js';
+import { settings, sharing } from './settings.js';
+import { authScreen, phaseOf, wizard } from './setup.js';
+import { signedIn, signingIn } from './tailscale.js';
+import { esc, friendName, friendPill, MARK } from './ui.js';
+
+export const PAGE = 60;
+
+export function initialState() {
+  return {
+    view: null,
+    route: 'home',
+    now: Date.now(),
+    library: null,
+    libraries: null,
+    users: null,
+    code: null,
+    wiz: { step: 0, finding: false, found: null, pick: 0, manual: false, kind: 'emby', url: '', user: '', password: '', setupLibraries: null, share: [], adopt: null, role: null, code: '', movieLibraryId: '', tvLibraryId: '' },
+    filters: { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'new' },
+    shown: PAGE,
+    picker: null,
+    noPoster: new Set(),
+    place: null,
+    open: new Set(),
+    confirmUnhook: false,
+    welcome: false,
+    busy: null,
+    error: null,
+    lost: null,
+    auth: null,
+    cred: blankCred(),
+    arrForm: null,
+    accessError: null,
+    releasing: null,
+    releaseError: null,
+    feedback: null,
+  };
+}
+
+// The fields of the login, first-visit and change-password forms (never on screen together), the error shown in the
+// form, and until when a wrong-password wait lasts.
+export const blankCred = (user = '') => ({ user, password: '', again: '', current: '', error: null, waitUntil: 0 });
+
+export function navFor(view) {
+  const f = friendName(view);
+  const all = [['home', 'Home', 'Home'], ['library', `${f}'s library`, `${f}'s`], ['kept', 'Kept safe', 'Kept'], ['sharing', 'Sharing', 'Sharing'], ['settings', 'Settings', 'Settings']];
+  return view.friend.state === 'paired' && view.titles.writing ? all : all.filter(([id]) => ['home', 'sharing', 'settings'].includes(id));
+}
+
+export function routeOf(view, hash) {
+  const id = String(hash ?? '').replace(/^#/, '');
+  return navFor(view).some(([r]) => r === id) ? id : 'home';
+}
+
+export function needsPoll(view) {
+  if (!view) return false;
+  if (view.friend.state === 'waiting' || !signedIn(view)) return true;
+  if (view.friend.state === 'paired' && (view.friend.online === null || !view.lastSync)) return true;
+  return view.kept.some((r) => r.copy.state === 'queued' || r.copy.state === 'copying');
+}
+
+// How long until the page reads its view again, or 0 for not at all: every 3 s while Tailscale signs in, soon while
+// something else is under way, and every 15 s on Home and Kept safe, so a heart shows there within about a minute of
+// MediaPeer acting on it.
+export function pollEvery(view, route) {
+  if (view && signingIn(view)) return 3_000;
+  if (needsPoll(view)) return 10_000;
+  return view && phaseOf(view) === 'app' && (route === 'home' || route === 'kept') ? 15_000 : 0;
+}
+
+// The login or first-visit screen shows until GET /api/auth says logged in, and again after any 401 {login: true}.
+const loggedOut = (s) => s.auth !== null && s.auth.state !== 'in';
+
+export function renderSide(s) {
+  const brand = `<div class="brand">${MARK}MediaPeer</div>`;
+  if (loggedOut(s)) return brand;
+  if (!s.view || phaseOf(s.view) !== 'app') return `${brand}<div class="foot">${FEEDBACK_LINK}<span>Setup</span></div>`;
+  const links = navFor(s.view).map(([id, label]) => `<a class="nav${s.route === id ? ' on" aria-current="page' : ''}" href="#${id}">${esc(label)}</a>`).join('');
+  return `${brand}${links}<div class="foot">${FEEDBACK_LINK}${friendPill(s.view, true)}</div>`;
+}
+
+export function renderTabs(s) {
+  if (loggedOut(s) || !s.view || phaseOf(s.view) !== 'app') return '';
+  return navFor(s.view).map(([id, , short]) => `<a class="tab${s.route === id ? ' on" aria-current="page' : ''}" href="#${id}">${esc(short)}</a>`).join('');
+}
+
+export function renderError(s) {
+  if (loggedOut(s)) return '';
+  const message = s.error ?? (s.view ? s.lost : null);
+  return message ? `<span class="grow">${esc(message)}</span><button class="q" data-a="dismiss-error" aria-label="Close">✕</button>` : '';
+}
+
+export function renderMain(s) {
+  if (loggedOut(s)) return authScreen(s);
+  if (!s.view && s.lost) return `<div class="scr"><div class="badbox"><b>MediaPeer did not answer</b><span>${esc(s.lost)}</span><div><button class="btn" data-a="reload">Try again</button></div></div></div>`;
+  if (!s.view) return `<div class="scr"><p class="mut">Loading MediaPeer…</p></div>`;
+  const phase = phaseOf(s.view);
+  if (phase !== 'app') return wizard(s);
+  // The sidebar, with its Send feedback, is hidden on a phone: there it sits at the end of each screen.
+  return `${{ home, library, kept, sharing, settings }[s.route](s)}<p class="fb-phone">${FEEDBACK_LINK}</p>`;
+}

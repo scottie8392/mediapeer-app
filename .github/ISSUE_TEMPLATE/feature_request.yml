@@ -1,0 +1,16 @@
+name: An idea
+description: Ask for a feature or a change.
+title: "Idea: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Send feedback**, at the bottom of MediaPeer's page, fills in this form for you too. Choose **An idea**.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What you want MediaPeer to do, and what that would let you do.
+    validations:
+      required: true

@@ -28,7 +28,7 @@ export function arrRoutes(store: Store, config: Config): Record<string, Handler>
       if (body.saveRootOnArr !== undefined && (typeof body.saveRootOnArr !== 'string' || !body.saveRootOnArr.startsWith('/'))) throw new BadRequest(`saveRootOnArr is a folder as ${ARR_NAME[w]} sees it, such as /data/saved.`);
       const settings = store.get('arr');
       const saveRootOnArr = (body.saveRootOnArr as string | undefined) ?? settings.saveRootOnArr;
-      const checked = await checkArr(w, body.url, body.key.trim(), saveRootOnArr ?? config.saves?.root);
+      const checked = await checkArr(w, body.url, body.key.trim(), saveRootOnArr ?? config.folders.roots().saves?.root);
       if (!checked.ok) return { status: 400, json: checked };
       const next = { ...store.get('arr'), [w]: checked.server, ...(saveRootOnArr !== undefined && { saveRootOnArr }) };
       store.put({ arr: next });

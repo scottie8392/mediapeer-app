@@ -6,6 +6,7 @@ import { reviewAsks, settleYes } from './asks.ts';
 import type { GetBack } from './asks.ts';
 import { applyCarries, takeCarries } from './carry.ts';
 import type { Carry, Catalog, CarryOutcome, HandoffOutcome, KeepOutcome, OffloadOutcome, Outcome, PointerOutcome, PointerPlan, ProtectOutcome, SaveRecord, SyncResult } from './domain.ts';
+import type { Roots } from './folders.ts';
 import { markChanged, rescan, writePointers } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { copyKind, deleteCopy, fileOf, keepReasons, NO_ANSWER, planKeep, sameFile, saveFolder } from './keeper.ts';
@@ -25,10 +26,6 @@ import type { Store } from './store.ts';
 export const NOT_LINKED = 'Your media server is not linked yet.';
 export const NOT_PAIRED = 'Not paired with a friend yet.';
 
-// What a sync works with besides the catalogs. Radarr and Sonarr, for saved copies and a yes to an Ask, are read from
-// the store each sync, so one set up on the page counts from the next sync.
-export type SyncConfig = { pointers?: PointerConfig; saves?: SaveConfig };
-
 // A full sync reads the friend's whole catalog and judges every title by it. A quick run (the quick check of
 // docs/step4-screens.md, round 5) plans with the last catalog and asks the friend's MediaPeer about only the titles whose copies
 // may go, at the moment it needs the answer. Only a full sync is the last sync the page shows.
@@ -37,7 +34,9 @@ export type Run = 'full' | 'quick';
 // The friend's word on these titles: from the catalog read this sync, or asked now.
 type AskFriend = (keys: string[]) => Promise<FriendSays>;
 
-export async function syncOnce(store: Store, playBase: string, { pointers, saves }: SyncConfig = {}, run: Run = 'full'): Promise<SyncResult> {
+// roots: MediaPeer's folders as they are when the sync starts. Radarr and Sonarr, for saved copies and a yes to an Ask,
+// are read from the store each sync, so one set up on the page counts from the next sync.
+export async function syncOnce(store: Store, playBase: string, { pointers, saves }: Roots = {}, run: Run = 'full'): Promise<SyncResult> {
   const started = Date.now();
   const at = new Date(started).toISOString();
   const arr = arrConfig(store.get('arr'), saves?.root);
@@ -379,7 +378,7 @@ function wantedPlans(store: Store, plans: PointerPlan[]): PointerPlan[] {
 async function pointerStep(store: Store, pointers: PointerConfig | undefined, plans: PointerPlan[] | undefined, keep?: Set<string>): Promise<PointerOutcome | undefined> {
   const writeMode = store.get('writeMode');
   if (writeMode.state !== 'writing') return undefined;
-  if (!pointers) return { ok: false, error: 'Writing is on, but MEDIAPEER_POINTER_ROOT and MEDIAPEER_POINTER_ROOT_ON_SERVER are not set.' };
+  if (!pointers) return { ok: false, error: "Writing is on, but MediaPeer has no folder your media server can see, so your friend's titles are not updated." };
   if (!plans) return undefined;
   return writePointers(store, pointers, writeMode, wantedPlans(store, plans), keep);
 }

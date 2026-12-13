@@ -1,4 +1,5 @@
 // Home.
+import { foldersFound, foldersRow, foldersTrouble } from './folders.js';
 import { isSaved, keptGroups, keptRow, showLine } from './kept.js';
 import { shareSteps, tailscaleRow, unreachableHelp } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, until } from './ui.js';
@@ -24,7 +25,7 @@ export function home(s) {
   const asks = v.asks.filter((a) => a.state === 'open' || a.state === 'failed');
   const saved = v.kept.filter((r) => isSaved(r.copy));
   const copies = keptGroups(v.kept.filter((r) => r.copy.state !== 'none'));
-  const sub = problems.length
+  const sub = problems.length || !foldersFound(v)
     ? 'Something needs a look: see Health below.'
     : asks.length
       ? `${f} removed ${asks.length === 1 ? 'a title' : `${asks.length} titles`} you cared about. Answer below.`
@@ -53,11 +54,12 @@ function healthCard(s, problems) {
     ['Link to ' + f, online === true ? pill('ok', 'Online') : online === false ? pill('bad', 'Offline') : pill('warn', 'Not checked yet')],
     ['Last sync', v.lastSync ? `<span class="mut">${ago(v.lastSync.at, s.now)}</span>${v.lastSync.ok ? '' : pill('bad', 'Problems')}` : '<span class="mut">Not yet</span>'],
     [`Your ${sv}`, pill('ok', 'Linked')],
+    foldersRow(s),
     ['Drive space', diskPill(v)],
     tailscaleRow(v),
   ].filter(Boolean);
   const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
-  return `<div class="card"><h2>Health</h2>${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${trouble}</div>`;
+  return `<div class="card"><h2>Health</h2>${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${foldersTrouble(s)}${trouble}</div>`;
 }
 
 function diskPill(v) {
@@ -83,11 +85,12 @@ function waitingHome(s) {
     <div class="btns"><button class="btn" data-a="copy-code">Copy code</button>${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"', 'btn')}</div>`
     : `<p class="mut">${left ? `Your code works once and expires ${left}. ` : 'Your code has expired. '}A code is shown only when it is made: if you no longer have it, make a new one.</p>
     <div class="btns">${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"')}</div>`;
+  const row = ([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`;
   const ts = tailscaleRow(v);
   const inTailscale = v.tailscale.state === 'running' ? `<div class="card"><h2>Then in Tailscale</h2>${shareSteps(s)}</div>` : '';
   return `<div class="scr"><h1>Home</h1><p class="sub">Setup is done. Waiting for your friend to join.</p>
   <div class="cols"><div><div class="card"><h2>Waiting for your friend</h2>${codeCard}</div>${inTailscale}</div>
-  <div><div class="card"><h2>Health</h2><div class="row"><span class="grow">Your ${sv}</span>${pill('ok', 'Linked')}</div><div class="row"><span class="grow">Your friend</span>${pill('warn', "Hasn't joined yet")}</div>${ts ? `<div class="row"><span class="grow">${ts[0]}</span>${ts[1]}</div>` : ''}</div></div></div></div>`;
+  <div><div class="card"><h2>Health</h2>${row([`Your ${sv}`, pill('ok', 'Linked')])}${row(foldersRow(s))}${row(['Your friend', pill('warn', "Hasn't joined yet")])}${ts ? row(ts) : ''}${foldersTrouble(s)}</div></div></div></div>`;
 }
 
 function asksCard(s, asks) {

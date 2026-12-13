@@ -34,18 +34,14 @@ Each of you needs about 15 minutes. Step 4 is the only one you do together. In t
 
 ### 2. Fill in the form
 
-MediaPeer needs two new folders that your Emby or Jellyfin can see. Put them in the share that already holds your movies and TV. You don't have to create them, because Unraid creates them when the container starts. For each folder you type two paths:
-
-- **Where the folder is on Unraid.** This path starts with `/mnt/user/`.
-- **Where your media server sees the same folder.** Your Emby or Jellyfin container uses its own names for your folders. To find them, go to the **Docker** tab, click the Emby or Jellyfin icon, and choose **Edit**. Find the path whose **host path** holds your media, for example **Container Path** `/data` set to `/mnt/user/media`. Then swap the start of the path: `/mnt/user/media/mediapeer/titles` becomes `/data/mediapeer/titles`.
-
 | Field | What to type | Example |
 |---|---|---|
 | **Your name** | The name your friend sees. | `Alex` |
-| **Friend's titles folder** | A new folder in your media share. MediaPeer puts one small link file there for each of your friend's titles. | `/mnt/user/media/mediapeer/titles` |
-| **Friend's titles folder, as your media server sees it** | The same folder, as Emby or Jellyfin sees it. | `/data/mediapeer/titles` |
-| **Saved copies folder** | Another new folder, not inside the first one. MediaPeer saves copies of titles here. | `/mnt/user/media/mediapeer/saved` |
-| **Saved copies folder, as your media server sees it** | The same folder, as Emby or Jellyfin sees it. | `/data/mediapeer/saved` |
+| **Media share** | The share that holds your movies and TV: the same folder you gave Emby or Jellyfin. | `/mnt/user/media` |
+
+To find your media share, go to the **Docker** tab, click the Emby or Jellyfin icon, and choose **Edit**. Look at its paths. The **Host Path** of the one your movies and TV are in is your media share, for example `/mnt/user/media` (its **Container Path** might be `/data`). Type that Host Path. If Emby or Jellyfin has your movies and TV as two separate paths, such as `/mnt/user/media/movies` and `/mnt/user/media/tv`, type the folder that holds both: `/mnt/user/media`. Setup then shows the one path to add to Emby or Jellyfin.
+
+MediaPeer makes a `mediapeer` folder in your media share, with `titles` inside for one small link file per friend's title and `saved` for saved copies. It finds by itself where Emby or Jellyfin sees that folder.
 
 Leave everything else as it is. Keep **Network Type** on **bridge**. Press **Apply**.
 
@@ -61,6 +57,7 @@ On the **Docker** tab, click the MediaPeer icon and choose **WebUI**. You can al
 | **Welcome to MediaPeer** | Press **Get started**. | **Your media server**, with your Emby or Jellyfin marked **Found** |
 | **Your media server** | Type your Emby or Jellyfin admin name and password, and press **Continue**. MediaPeer uses the password once and doesn't keep it. If it didn't find your server, press **Type its address** and enter `http://<your Unraid address>:8096`. | **What your friend can see** |
 | **What your friend can see** | Tick the libraries your friend may see, and press **Continue**. | **Sign in with Tailscale** |
+| **Your Emby can't see MediaPeer's folder** | You see this only if **Media share** is not the folder Emby or Jellyfin has. The screen lists the folders your libraries use. Follow its steps in the Docker form, press **Apply**, then press **Check again**. | **Sign in with Tailscale** |
 | **Use the mediapeer user you already have?** | You see this only if your server already has a user named `mediapeer`, for example from an earlier install. If that user came from MediaPeer, press **Use this user**. Otherwise rename that user in Emby or Jellyfin, then press **Back** and **Continue**. | **Sign in with Tailscale** |
 | **Sign in with Tailscale** | Press **Sign in with Tailscale**, then **Open Tailscale sign-in**. Sign in, or make a free account, in the tab that opens, then come back. | The page moves on by itself to **Connect with a friend** |
 
@@ -100,14 +97,14 @@ Open [Machines in Tailscale](https://console.tailscale.com/admin/machines). On y
 
 On the page, go to **Settings**. Under **Keep safe**, **If Sam deletes one** offers two choices:
 
-- **Copy ahead** (recommended): when someone hearts or starts one of your friend's titles, MediaPeer copies it to your **Saved copies folder**. If your friend deletes it, you still have it.
+- **Copy ahead** (recommended): when someone hearts or starts one of your friend's titles, MediaPeer copies it to the `mediapeer/saved` folder in your media share. If your friend deletes it, you still have it.
 - **Ask me after**: MediaPeer copies nothing. If your friend deletes a title you care about, **Home** asks whether Radarr or Sonarr should download it again.
 
 Nothing is copied until you pick one. **Drive space**, on the same page, limits how much the copies can use. If you run Radarr or Sonarr, connect them there with the **Radarr: not set up** and **Sonarr: not set up** buttons. Then saved copies are filed and named the way you file your own.
 
 ## Check that it works
 
-- On MediaPeer's **Home**, under **Health**, **Link to Sam** says **Online** and **Your Emby** (or Jellyfin) says **Linked**.
+- On MediaPeer's **Home**, under **Health**, **Link to Sam** says **Online**, **Your Emby** (or Jellyfin) says **Linked**, and **MediaPeer's folder** says **Emby sees it**.
 - In Emby or Jellyfin, open a movie that only your friend has and press play. It plays like your own.
 
 ## Update
@@ -121,6 +118,8 @@ On the **Docker** tab, press **Check for Updates**. When MediaPeer shows **updat
 | The page doesn't open | On the **Docker** tab, check that MediaPeer is started. Open the page from a computer on your home network, using your Unraid server's address and port 8789. |
 | **MediaPeer did not find a media server**, or found the wrong one | Pick Emby or Jellyfin and type `http://<your Unraid address>:8096`. If it found the wrong one, press **Type its address** first. |
 | The admin name or password is refused | Use the name and password you sign in to Emby or Jellyfin with, for an administrator. |
+| **Your Emby can't see MediaPeer's folder**, or **MediaPeer's folder** says **Emby can't see it** on Home | **Media share** must be the folder Emby or Jellyfin has, as in step 2. The page lists the folders your libraries use and the steps. Change **Media share** in the Docker form and press **Apply**, then press **Check again**. |
+| **MediaPeer needs your media share** | Set **Media share** in the Docker form, as in step 2, and press **Apply**. |
 | **Use the mediapeer user you already have?** | See step 3. If an earlier MediaPeer made the user, press **Use this user**. |
 | The code doesn't work | A code works once and lasts 24 hours. Make a new one. |
 | **Sam's MediaPeer did not answer** | Check that both MediaPeers are started, that both of you accepted each other's share in step 4, and that both of you are signed in to Tailscale on the page. If either of you ever changed Tailscale's access rules, that person adds the rule from step 4. Then press **Check again**. |
@@ -143,7 +142,7 @@ This removes everything MediaPeer added.
 	```
 4. In [Machines in Tailscale](https://console.tailscale.com/admin/machines), choose **⋯**, then **Remove** on your `mediapeer-<your name>` machine. That also ends the share with your friend.
 5. In Emby or Jellyfin, delete the hidden `mediapeer` user under **Users**, and the API key named **MediaPeer** under **API Keys**. If you plan to install MediaPeer again, you can keep the user, and setup will ask to use it again.
-6. Delete the **Friend's titles folder**. It is empty after step 1. Your saved copies stay in your libraries. To keep them, leave the **Saved copies folder** as it is. To delete them, first remove that folder from your Movies and TV libraries in Emby or Jellyfin, then delete it.
+6. Delete the `mediapeer/titles` folder in your media share, such as `/mnt/user/media/mediapeer/titles`. It is empty after step 1. Your saved copies stay in your libraries. To keep them, leave `mediapeer/saved` as it is. To delete them, first remove that folder from your Movies and TV libraries in Emby or Jellyfin, then delete the whole `mediapeer` folder.
 
 Your friend's MediaPeer shows you as offline until they uninstall theirs too.
 

@@ -129,6 +129,7 @@ function base(): View {
     friend: { state: 'unpaired' },
     lastSync: null,
     titles: { writing: false, movies: 0, shows: 0, episodes: 0 },
+    folders: { state: 'found' },
     saving: saving({ ...SAVE }, []),
     protect: { hearted: true, watching: true },
     arr: { radarr: RADARR, sonarr: NOT_SET_UP },
@@ -204,6 +205,8 @@ export const EXISTING_USER = { id: 'e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5', name: 'me
 
 export const TS_RUNNING = { state: 'running' as const, address: '100.64.0.7', name: 'mediapeer-home', keyExpiry: '2027-06-10T18:00:00Z', port: 8788 };
 export const TS_LINK = 'https://login.tailscale.com/a/1f2e3d4c5b6a';
+// An Emby that sees movies and TV as two folders under /data, and not MediaPeer's share.
+const NOT_SEEN = { state: 'not-seen' as const, libraryPaths: ['/data/movies', '/data/tvshows'], tried: ['/data', '/'] };
 // What a sync says when Tailscale's proxy finds no way to the friend's machine.
 const UNREACHED = `${FRIEND}'s MediaPeer: answered HTTP 502`;
 
@@ -258,6 +261,13 @@ const VIEWS: Record<string, () => View> = {
   'ts-unreached': () => ({ ...VIEWS.paired!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(1), ok: false, problems: [UNREACHED] }, tailscale: TS_RUNNING }),
   'first-visit': () => VIEWS.full!(),
   'logged-out': () => VIEWS.full!(),
+  // Whether the media server sees MediaPeer's folder: still asking, not seen (Check again finds it), a check that
+  // failed, no media share at all, and a folder lost after setup.
+  'folders-checking': () => ({ ...base(), server: linked(), folders: { state: 'unchecked' } }),
+  'folders-not-seen': () => ({ ...base(), server: linked(), folders: NOT_SEEN }),
+  'folders-error': () => ({ ...base(), server: linked(), folders: { state: 'unchecked', error: 'Emby did not answer: connect ECONNREFUSED 172.17.0.1:8096' } }),
+  'folders-no-share': () => ({ ...base(), server: linked('jellyfin'), folders: { state: 'no-share' } }),
+  'folders-lost': () => ({ ...VIEWS.full!(), folders: NOT_SEEN }),
 };
 
 // Every call makes a fresh view, so a test that changes one leaks nothing into the next.
@@ -333,6 +343,9 @@ function post(session: Session, state: string, path: string, body: unknown): Rep
       if (state === 'existing-user' && b.adoptUserId !== EXISTING_USER.id) return ok({ state: 'confirm-adopt', user: EXISTING_USER });
       v.server = { state: 'linked', kind: b.kind === 'jellyfin' ? 'jellyfin' : 'emby', url: String(b.url), sharedLibraryIds: b.sharedLibraryIds as string[] };
       return ok({ state: 'linked' });
+    case 'folders/check':
+      if (v.folders.state !== 'no-share') v.folders = { state: 'found' };
+      return ok(v.folders);
     case 'tailscale/login':
       v.tailscale = { state: 'needs-login', loginUrl: TS_LINK };
       return ok(v.tailscale);

@@ -1338,3 +1338,80 @@ describe('MediaPeer with its own Tailscale machine', () => {
     }
   });
 });
+
+describe("setup waits until the media server sees MediaPeer's folder", () => {
+  const heading = (view: View, step = 0) => /<h1[^>]*>([^<]*)/.exec(renderMain(page(view, 'home', (s) => (s.wiz.step = step)).s))![1]!.replace(/&#39;/g, "'");
+  const words = (view: View, route = 'home') => text(page(view, route).html).replace(/ ([,.])/g, '$1');
+  const notSeen = STATES['folders-not-seen']!;
+
+  test('linked but not seen: the fix comes before pairing, with the libraries\' folders and one more way for separate folders', () => {
+    assert.equal(heading(notSeen()), "Your Emby can't see MediaPeer's folder");
+    const html = page(notSeen()).html;
+    assert.doesNotMatch(html, /data-a="role"|Make my code/, 'no pairing yet');
+    assert.match(html, /data-a="folders-check"/);
+    const w = words(notSeen());
+    assert.ok(w.includes("Your Emby's libraries use /data/movies /data/tvshows"), w);
+    assert.ok(w.includes('Set Media share to that Host Path and click Apply.'));
+    assert.ok(w.includes('Container Path /data/mediapeer, Host Path your media share followed by /mediapeer.'));
+    assert.ok(w.includes('Nothing has been added to your Emby.'));
+  });
+
+  test('no step after it opens while the folder is not found, so titles are never added', () => {
+    for (const view of [{ ...STATES.paired!(), folders: notSeen().folders }, { ...STATES.checking!(), folders: { state: 'no-share' as const } }]) {
+      for (const step of [3, 4, 5, 6]) {
+        const html = renderMain(page(view, 'home', (s) => (s.wiz.step = step)).s);
+        assert.doesNotMatch(html, /data-a="add"|Add to my|data-a="make-code"/, `step ${step}`);
+        assert.match(html, /data-a="folders-check"/);
+      }
+    }
+    assert.equal(heading(STATES['folders-not-seen']!(), 1), "Your Emby can't see MediaPeer's folder", 'Back cannot reach the server step either: linking is done');
+  });
+
+  test('still asking: a short wait, and the page asks again soon', () => {
+    assert.equal(heading(STATES['folders-checking']!()), 'Checking your Emby can see MediaPeer\'s folder');
+    assert.equal(needsPoll(STATES['folders-checking']!()), true);
+    assert.equal(needsPoll(notSeen()), false);
+    assert.equal(needsPoll(STATES['folders-error']!()), false, 'a failed check waits for Check again');
+  });
+
+  test('a check that failed says why; no media share says where to set it', () => {
+    assert.equal(heading(STATES['folders-error']!()), "MediaPeer couldn't check its folder");
+    assert.ok(words(STATES['folders-error']!()).includes('Emby did not answer: connect ECONNREFUSED 172.17.0.1:8096 If your Emby did not answer, check that it is running. Then check again.'));
+    const lost = page({ ...STATES['folders-lost']!(), folders: STATES['folders-error']!().folders }).html;
+    assert.doesNotMatch(lost, /class="badbox">[^]*class="badbox"/, 'on Home, no red box inside the red box');
+    assert.match(lost, /ECONNREFUSED/);
+    assert.equal(heading(STATES['folders-no-share']!()), 'MediaPeer needs your media share');
+    assert.ok(words(STATES['folders-no-share']!()).includes('Set Media share to the folder that holds your movies and TV: the same one you gave Jellyfin'));
+  });
+
+  test('a server with no libraries yet: make them first', () => {
+    const empty = { ...notSeen(), folders: { state: 'not-seen' as const, libraryPaths: [], tried: [] } };
+    assert.ok(words(empty).includes('Your Emby has no libraries yet. Make your Movies and TV libraries in Emby, then check again.'));
+  });
+
+  test('seen: pairing opens, and the connection check says so', () => {
+    assert.equal(heading(STATES.unpaired!()), 'Connect with a friend');
+    assert.ok(words(STATES.checking!()).includes("Your side ✓ Your Jellyfin is linked ✓ Your Jellyfin sees MediaPeer's folder"));
+  });
+
+  test("Home's Health: a row for the folder, and the fix under it when the server can't see it", () => {
+    assert.ok(words(STATES.full!()).includes("Your Emby Linked MediaPeer's folder Emby sees it Drive space"));
+    assert.doesNotMatch(page(STATES.full!()).html, /folders-check/);
+    const lost = page(STATES['folders-lost']!()).html;
+    assert.ok(text(lost).includes("MediaPeer's folder Emby can't see it"));
+    assert.ok(words(STATES['folders-lost']!()).includes("Home Alex is online Something needs a look: see Health below."));
+    assert.ok(words(STATES['folders-lost']!()).includes("Until it can, Alex's titles don't update and nothing new is saved."));
+    assert.doesNotMatch(lost, /Nothing has been added/);
+    assert.match(lost, /<div class="badbox">.*Your Emby's libraries use.*data-a="folders-check"/s);
+    const waiting = words({ ...STATES.waiting!(), folders: { state: 'no-share' } });
+    assert.ok(waiting.includes("Your Emby Linked MediaPeer's folder No media share Your friend Hasn't joined yet"));
+    assert.ok(waiting.includes('Set Media share'));
+  });
+
+  test('folder paths with HTML in them show as text', () => {
+    const bad = '<img src=x onerror=alert(1)>';
+    const view = { ...notSeen(), folders: { state: 'not-seen' as const, libraryPaths: [bad], tried: [bad] } };
+    assert.doesNotMatch(page(view).html, /<img src=x/);
+    assert.doesNotMatch(page({ ...STATES['folders-error']!(), folders: { state: 'unchecked' as const, error: bad } }).html, /<img src=x/);
+  });
+});

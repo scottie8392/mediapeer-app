@@ -1,5 +1,6 @@
 // The login screen and the setup wizard, and which phase of setup the page is in.
 import { FEEDBACK_LINK } from './feedback.js';
+import { foldersFound, foldersStep } from './folders.js';
 import { ownTailscale, shareSteps, signedIn, signInStep, unreachableHelp } from './tailscale.js';
 import { arrOn, busyBtn, bytes, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
 
@@ -34,10 +35,13 @@ export function authScreen(s) {
   <div class="btns">${button}</div></form></div>`;
 }
 
+// Once linked, nothing goes further until the media server sees MediaPeer's folder: pairing would lead to titles
+// that could never be added.
 export function wizard(s) {
   const step = stepIn(phaseOf(s.view), s.wiz.step);
   const bars = `<div class="steps" aria-label="Step ${step + 1} of ${STEPS}">${Array.from({ length: STEPS }, (_, i) => `<span class="${i <= step ? 'on' : ''}"></span>`).join('')}</div>`;
-  const body = [welcomeStep, serverStep, shareStep, pairStep, checksStep, whereStep, readyStep][step](s);
+  const blocked = step >= PHASE_STEPS.pair[0] && !foldersFound(s.view);
+  const body = blocked ? foldersStep(s) : [welcomeStep, serverStep, shareStep, pairStep, checksStep, whereStep, readyStep][step](s);
   return `<div class="scr"><div class="wiz card${step === 1 ? ' wide' : ''}">${bars}${body}</div><p class="mut fb-wiz">Stuck, or something not working? ${FEEDBACK_LINK}</p></div>`;
 }
 
@@ -156,7 +160,7 @@ function checksStep(s) {
   const shares = online === true && v.lastSync ? check('ok', `${esc(f)} shares ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : '';
   const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}</div>` : '';
   return `<h1>Checking the connection</h1><p class="sub">Paired with <b>${esc(f)}</b>.</p>
-  <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}<b>Between you and ${esc(f)}</b>${link}${shares}${trouble}</div>
+  <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}${check('ok', `Your ${serverLabel(s)} sees MediaPeer's folder`)}<b>Between you and ${esc(f)}</b>${link}${shares}${trouble}</div>
   <div class="btns"><button class="btn pri" data-a="next"${online === true ? '' : ' disabled'}>Continue</button>${busyBtn(s, 'recheck', 'Check again', 'Checking…', 'data-a="recheck"', 'btn')}</div>`;
 }
 

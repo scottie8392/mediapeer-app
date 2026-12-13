@@ -105,6 +105,20 @@ With `arr`, measured 2026-12-11: one run with an empty cache, six warm runs (two
 
 Radarr and Sonarr set the pace with Emby. On a fresh database they run their migrations first: 10.2 s of Radarr's 10.9 s before it listens, and 12.4 s of Sonarr's 13.2 s. With Jellyfin, its own wizard and scan set the pace. Radarr and Sonarr answer at 12 to 13 s, long before `up.sh` ends. Warm runs took 24 to 28 s with `arr` and 21 to 24 s without. That gap is about the size of the run-to-run spread on this loaded box, and it was not profiled.
 
+## Where the media server sees MediaPeer's folder (folders-probe.ts)
+
+`node test/servers/folders-probe.ts <emby|jellyfin>` checks that MediaPeer can learn by itself where the media server sees its media share. The probe stands in for a container mount: a link in `$MEDIAPEER_CONTAINER_SCRATCH` points at the seed media folder, so MediaPeer writes through one path and the server reads through another. It writes `mediapeer/probe-<random>.txt` (and a hidden twin) through the link, then asks the server with an API key to list `<prefix>/mediapeer` for every folder above a library folder, longest first. Results on 2026-12-12, one run each:
+
+| `GET /Environment/DirectoryContents?Path=...&IncludeFiles=true&IncludeDirectories=true` | Emby 4.10.2.0 | Jellyfin 12.4.0 |
+|---|---|---|
+| `<seed media>/mediapeer`, the folder the link leads to | 200, `[{"Name", "Path", "Type": "File"}]`, the probe and its hidden twin | The same |
+| `<prefix>/mediapeer` for each folder further up, where there is no such folder | 404, `The directory '...' could not be found.` | 404, `Error processing request.` |
+| `<seed media>/mediapeer` without `IncludeFiles` | 200, `[]` | 200, `[]` |
+| The same after the probe is deleted | Only the hidden twin | Only the hidden twin |
+| Parameter names in lower case (`path`, `includeFiles`) | Same answer | Same answer |
+
+Both servers list hidden files too, and both read the disk at each call, so the listing shows a file at once and drops it once it is deleted. A folder above the media folder that happens to hold a `mediapeer` folder of its own answers 200 with that folder's files, without the probe. MediaPeer's API key and an administrator's token get the same answers.
+
 ## Handing a file to Radarr and Sonarr (arr-probe.ts)
 
 `node test/servers/arr-probe.ts [emby|jellyfin]` starts the stack with `arr`, adds a movie and a series without a search, and has each app move a 1-second clip from a folder outside its root folder into it with a `ManualImport` command. Then it scans one library on the media server. Results on 2026-12-11, at least two runs on each server. Radarr and Sonarr answered the same way with Emby and with Jellyfin.

@@ -30,6 +30,7 @@ The other commands call the admin API of a running `mediapeer serve` at `MEDIAPE
 | `libraries --kind K --url URL --admin-key-file F` | Lists your libraries with their ids. |
 | `setup --kind K --url URL --admin-key-file F --share ID,ID [--adopt USER_ID]` | Makes the hidden `mediapeer` user (or the name in `MEDIAPEER_SERVICE_USER`), gets MediaPeer's own API key, and shares the listed libraries with your friend. If a user by that name is there already, it changes nothing and answers `confirm-adopt` with that user; `--adopt` and its id take it over. |
 | `link-existing --kind K --url URL --token-file F` | Links with a token you already have. See "Link with an existing token". |
+| `folders-check` | Looks again for where your media server sees the media share. See "MediaPeer's folders". |
 | `pair-code` | Makes a pairing code for your friend. |
 | `pair-redeem --code CODE` | Pairs with the friend whose code you typed. |
 | `sync` | Syncs now. |
@@ -56,12 +57,14 @@ Setup makes one hidden `mediapeer` user on your media server. It is not an admin
 
 Setup also gets an API key named `MediaPeer` from your server, the same kind of key Radarr and Sonarr keep. MediaPeer uses it only to add and remove its own folders, scan the libraries that hold them, and on Jellyfin start the **Refresh People** task. Its client refuses every other change. Setup never stores your admin password.
 
+## MediaPeer's folders
+
+MediaPeer keeps two folders your media server must see: pointers to your friend's titles, and saved copies. Give it one of these before you start the server:
+
+- **A media share** (`MEDIAPEER_MEDIA_ROOT`, the Unraid form's **Media share** mapped to `/media`): the share that holds your movies and TV, as MediaPeer sees it. MediaPeer keeps its folders in `<share>/mediapeer/titles` and `<share>/mediapeer/saved`, and learns where your media server sees them. Right after `setup` links your server, it writes a check file with a name nobody else uses in `<share>/mediapeer`. Then it asks your server, with its `MediaPeer` API key, to list `<folder>/mediapeer` for each folder above your libraries' folders, longest first, down to `/`. It never asks for a library's own folder or one inside it. The first listing that shows the file says where the server sees the share, and the file is always deleted. It looks again at each start, before the first sync, and on `POST /api/folders/check` (`mediapeer folders-check`, or **Check again** on the page). A check that fails, as when the server is not up yet, keeps what an earlier one found. Until it has found the share, `write-mode` is refused and the page stops setup before pairing. What it found is in `GET /api/view` as `folders`.
+- **The two folders named outright**, each as MediaPeer sees it and as your media server sees it: `MEDIAPEER_POINTER_ROOT` with `MEDIAPEER_POINTER_ROOT_ON_SERVER`, and `MEDIAPEER_SAVE_ROOT` with `MEDIAPEER_SAVE_ROOT_ON_SERVER`. Set, they win over the media share, which is then not used. Installs from before the media share keep working this way.
+
 ## Writing pointers
-
-Set the pointer folder before you start the server:
-
-- `MEDIAPEER_POINTER_ROOT` is the folder as MediaPeer sees it, such as `/pointers` inside its container.
-- `MEDIAPEER_POINTER_ROOT_ON_SERVER` is the same folder as your media server sees it, such as `/data/mediapeer` inside the Emby container.
 
 MediaPeer writes `Movies/Title (Year) [tmdbid-N]/Title (Year).strm` and `TV/Show (Year) [tvdbid-N] [tmdbid-M]/Season 01/Show (Year) - S01E01.strm` under that folder. Each file holds one link to the peer listener, such as `http://192.168.1.10:8788/play/movie/tmdb/603`.
 
@@ -107,10 +110,7 @@ When your server opens a pointer's link, your MediaPeer asks your friend's Media
 
 A friend title is **protected** while anyone it counts for has hearted it, or is watching it: part-way through, or an episode of a show they played in the last 30 days. By default that is every administrator on your server. Hearting a show or a season protects all its episodes.
 
-Set the save folder before you start the server, as for the pointer folder:
-
-- `MEDIAPEER_SAVE_ROOT` is the folder as MediaPeer sees it, such as `/saved` inside its container.
-- `MEDIAPEER_SAVE_ROOT_ON_SERVER` is the same folder as your media server sees it. It must not be inside the pointer folder, nor the pointer folder inside it.
+Saved copies go in the save folder ([MediaPeer's folders](#mediapeers-folders)). Named outright, it must not be inside the pointer folder, nor the pointer folder inside it.
 
 `write-mode` adds the save folder's `Movies` and `TV` folders to the same libraries as the pointers. If you set the save folder after turning writing on, MediaPeer adds them the next time it starts.
 
@@ -212,9 +212,10 @@ The page's calls: `GET /api/auth` answers `{state: "setup" | "login" | "in", use
 | `MEDIAPEER_TAILSCALE_BIN_DIR` | `PATH` | Folder with `tailscale` and `tailscaled` |
 | `MEDIAPEER_TAILSCALE_PROXY_PORT` | `8790` | Port of Tailscale's outbound proxy, on `127.0.0.2` |
 | `MEDIAPEER_TAILSCALE_LOGIN_SERVER` | Tailscale's | Another control server, such as a Headscale (tests use one) |
-| `MEDIAPEER_POINTER_ROOT` | none | Pointer folder as MediaPeer sees it |
+| `MEDIAPEER_MEDIA_ROOT` | none (`/media` in the image when `/media` is mapped) | The media share as MediaPeer sees it, a full path. MediaPeer keeps its folders in `<share>/mediapeer` and finds where your media server sees them. Not used when the folders below are set |
+| `MEDIAPEER_POINTER_ROOT` | none (`/pointers` in the image when `MEDIAPEER_POINTER_ROOT_ON_SERVER` is set) | Pointer folder as MediaPeer sees it. With its `_ON_SERVER` twin, or the save folder's pair, it wins over `MEDIAPEER_MEDIA_ROOT` |
 | `MEDIAPEER_POINTER_ROOT_ON_SERVER` | none | Pointer folder as your media server sees it |
-| `MEDIAPEER_SAVE_ROOT` | none | Folder for saved copies as MediaPeer sees it |
+| `MEDIAPEER_SAVE_ROOT` | none (`/saves` in the image when `MEDIAPEER_SAVE_ROOT_ON_SERVER` is set) | Folder for saved copies as MediaPeer sees it |
 | `MEDIAPEER_SAVE_ROOT_ON_SERVER` | none | Folder for saved copies as your media server sees it |
 | `MEDIAPEER_RADARR_URL`, `MEDIAPEER_RADARR_KEY` | none | Radarr's address and API key, used when the page has not set Radarr up. Set both or neither |
 | `MEDIAPEER_SONARR_URL`, `MEDIAPEER_SONARR_KEY` | none | Sonarr's, the same way |

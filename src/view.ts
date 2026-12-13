@@ -2,6 +2,7 @@ import type { ArrServer, ArrSettings } from './arr.ts';
 import { titleOf } from './asks.ts';
 import type { Access } from './auth.ts';
 import type { Ask, Catalog, CopyKind, DryRun, KeptBecause, Movie, PointerPlan, ProtectSettings, Reason, SaveRecord, SaveSettings, SaveStatus, ServerKind, Show, SyncResult, WriteMode } from './domain.ts';
+import type { FolderStatus } from './folders.ts';
 import { copyKind } from './keeper.ts';
 import { showKeyOf, showKeys } from './plan.ts';
 import type { Disk } from './saver.ts';
@@ -18,6 +19,8 @@ export type View = {
   friend: { state: 'unpaired' } | { state: 'waiting'; expiresAt: string } | { state: 'paired'; name: string; online: boolean | null };
   lastSync: { at: string; ok: boolean; problems: string[] } | null;
   titles: { writing: boolean; movieLibraryId?: string; tvLibraryId?: string; movies: number; shows: number; episodes: number };
+  // Whether the media server sees MediaPeer's folder: nothing is added to the server until it does.
+  folders: FolderStatus;
   // roomBytes: what copies can still take, and stoppedBy the cap that sets it; both absent while the disk is not
   // measured. typical: median sizes of the friend's files.
   saving: { folderSet: boolean; settings: SaveSettings; usedBytes: number; disk?: Disk; roomBytes?: number; stoppedBy?: StoppedBy; typical?: Typical };
@@ -82,7 +85,7 @@ export type LibShow = {
 };
 
 type Stored = Pick<State, 'setup' | 'pairing' | 'lastSync' | 'writeMode' | 'dryRun' | 'friendCatalog' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
-export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView };
+export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView };
 
 export function buildView(src: ViewSource): View {
   const { setup, pairing, lastSync, writeMode, dryRun } = src;
@@ -107,6 +110,7 @@ export function buildView(src: ViewSource): View {
       shows: new Set(shown.flatMap((p) => (p.item.kind === 'episode' ? [showKeyOf(p.itemKey)] : []))).size,
       episodes: shown.filter((p) => p.item.kind === 'episode').length,
     },
+    folders: src.folders,
     saving: {
       folderSet: src.folderSet,
       settings: src.saveSettings,

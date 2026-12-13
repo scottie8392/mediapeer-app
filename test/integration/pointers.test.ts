@@ -307,7 +307,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         assert.equal(disc.status, 404);
         assert.match(((await disc.json()) as { error: string }).error, /disc image/);
 
-        const index = sharedIndex(readSharedCatalog(friendPeer.store, undefined));
+        const index = sharedIndex(readSharedCatalog(friendPeer.store, () => undefined));
         const e3 = await index.find('episode:tvdb:78490:1:3');
         const e4 = await index.find('episode:tmdb:1695:1:4');
         assert.ok(e3 && e4 && e3.itemId === e4.itemId, 'Monk S01E03-E04 resolves from either number');

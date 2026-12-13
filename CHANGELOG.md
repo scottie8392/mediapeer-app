@@ -6,6 +6,19 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.6] - 2026-12-12
+
+### Changed
+
+- The Unraid form asks for one folder, **Media share**: the share that holds your movies and TV, the same one you gave Emby or Jellyfin, such as `/mnt/user/media`. It replaces the four folder fields. MediaPeer keeps your friend's titles in `mediapeer/titles` and saved copies in `mediapeer/saved` inside that share, and finds by itself where Emby or Jellyfin sees them: right after you link your server, at each start, and when you press **Check again**.
+- Setup stops before pairing when your media server can't see MediaPeer's folder. The screen lists the folders your libraries use and how to fix it in Unraid's Docker form. Nothing is added to your libraries until the folder is found. Home's **Health** has a row for MediaPeer's folder.
+
+### Upgrading from 0.5.0-beta.5
+
+- If your two folders were `<share>/mediapeer/titles` and `<share>/mediapeer/saved`, as the README suggested: set **Media share** to `<share>`, such as `/mnt/user/media`, and remove the four old fields. Nothing moves, and your titles and saved copies stay where they are.
+- If your folders were somewhere else: first press **Take titles out…** under **Settings**, then set **Media share** and remove the old fields, and add the titles again from the page. Saved copies in the old folder stay in your libraries until you remove that folder from them.
+- Or keep the old fields: while they are set, MediaPeer uses them as before.
+
 ## [0.5.0-beta.5] - 2026-12-12
 
 ### Changed
@@ -83,7 +96,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.6...HEAD
+[0.5.0-beta.6]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...v0.5.0-beta.6
 [0.5.0-beta.5]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...v0.5.0-beta.5
 [0.5.0-beta.4]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...v0.5.0-beta.4
 [0.5.0-beta.3]: https://github.com/scottie8392/mediapeer-app/tree/v0.5.0-beta.3

@@ -19,6 +19,7 @@ const USAGE = `Usage:
   mediapeer setup     --kind K --url URL (--admin-key-file FILE | --admin-user NAME --admin-password-file FILE) --share ID,ID
                       [--adopt USER_ID]
   mediapeer link-existing --kind K --url URL --token-file FILE
+  mediapeer folders-check
   mediapeer pair-code
   mediapeer pair-redeem --code CODE
   mediapeer sync
@@ -66,6 +67,7 @@ const ADMIN_COMMANDS: Record<string, AdminCommand> = {
       return { kind: v.kind, url: v.url, token, userId };
     },
   },
+  'folders-check': { method: 'POST', path: '/api/folders/check' },
   'pair-code': { method: 'POST', path: '/api/pair/code' },
   'pair-redeem': { method: 'POST', path: '/api/pair/redeem', options: { code: STRING }, body: (v) => ({ code: v.code }) },
   sync: { method: 'POST', path: '/api/sync' },

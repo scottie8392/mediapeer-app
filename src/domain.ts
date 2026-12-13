@@ -88,6 +88,11 @@ export type ScanDue = Record<string, 'folder-added' | 'files-changed'>;
 
 export type WriteMode = { state: 'dry-run' } | { state: 'writing'; movieLibraryId: string; tvLibraryId: string; onlyKeys?: string[] };
 
+// Where the media server sees MediaPeer's media share (folders.ts): not checked yet, with why the last check failed;
+// found, as the folder the server reaches the share at; or not seen, with the folders the server's libraries use and
+// the folders it was asked to look in, longest first.
+export type FolderCheck = { state: 'unchecked'; error?: string } | { state: 'found'; rootOnServer: string } | { state: 'not-seen'; libraryPaths: string[]; tried: string[] };
+
 export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season'] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 export type Skip = { item: Item; reason: SkipReason };

@@ -22,6 +22,7 @@ function source(extra: Partial<ViewSource> = {}): ViewSource {
     protectedTitles: [],
     saves: [],
     asks: [],
+    folders: { state: 'found' },
     folderSet: false,
     arr: {},
     access: { tailscaleOnly: false },

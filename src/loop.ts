@@ -1,4 +1,5 @@
 import type { SyncResult } from './domain.ts';
+import type { Roots } from './folders.ts';
 import { markChanged } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { copyKind } from './keeper.ts';
@@ -8,12 +9,12 @@ import { startSaver } from './saver.ts';
 import type { Disk, Saver } from './saver.ts';
 import type { Store } from './store.ts';
 import { syncOnce } from './sync.ts';
-import type { SyncConfig } from './sync.ts';
 
 // The sync loop: a full sync every interval and when asked, the quick check between them, and the lane both run in.
 
-// quickMs: time between quick checks (docs/step4-screens.md, round 5); 0 or none: no quick check.
-export type LoopOptions = SyncConfig & { playBase: () => string; intervalMs: number; quickMs?: number; statfs?: (path: string) => Disk; handoverMs?: number };
+// quickMs: time between quick checks (docs/step4-screens.md, round 5); 0 or none: no quick check. roots: MediaPeer's
+// folders as they are now (folders.ts), read at each sync; none: no folders.
+export type LoopOptions = { playBase: () => string; intervalMs: number; quickMs?: number; statfs?: (path: string) => Disk; handoverMs?: number; roots?: () => Roots };
 
 const HANDOVER_MS = 120_000;
 const HANDOVER_WINDOW_MS = 30 * 60_000;
@@ -51,18 +52,19 @@ export async function careChanged(store: Store, pointers: PointerConfig | undefi
   return fingerprint(read) !== store.get('careSeen');
 }
 
-// saver is there when saved copies have a folder; it copies outside the lane, so syncs never wait on a copy.
 // quickCheck: one quick check now, in the lane; undefined when it found nothing changed. force: a quick run whatever
-// changed, as after Stream instead.
+// changed, as after Stream instead. kickSaver: wakes the saver, which starts the first time saved copies have a
+// folder and copies outside the lane, so syncs never wait on a copy.
 export type SyncLoop = {
   syncNow(): Promise<SyncResult>;
   quickCheck(force?: boolean): Promise<SyncResult | undefined>;
   serial<T>(work: () => Promise<T>): Promise<T>;
-  saver?: Saver;
+  kickSaver(): void;
   stop(): Promise<void>;
 };
 
 export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
+  const roots = opts.roots ?? ((): Roots => ({}));
   let running: { result: Promise<SyncResult>; started: boolean } | undefined;
   let saver: Saver | undefined;
   let wake: NodeJS.Timeout | undefined;
@@ -79,10 +81,10 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
     const run = { started: false } as { result: Promise<SyncResult>; started: boolean };
     run.result = serial(() => {
       run.started = true;
-      return syncOnce(store, opts.playBase(), opts);
+      return syncOnce(store, opts.playBase(), roots());
     }).finally(() => {
       if (running === run) running = undefined;
-      saver?.kick();
+      kickSaver();
       clearTimeout(wake);
       const ms = stopped ? undefined : nextWake(store, Date.now(), opts.handoverMs ?? HANDOVER_MS);
       if (ms !== undefined) wake = setTimeout(() => void join().catch(() => undefined), ms).unref();
@@ -108,12 +110,12 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
       return quick;
     }
     if (stopped || (running && !running.started)) return Promise.resolve(undefined);
-    const run = serial(async () => (force || (await careChanged(store, opts.pointers)) ? syncOnce(store, opts.playBase(), opts, 'quick') : undefined));
+    const run = serial(async () => (force || (await careChanged(store, roots().pointers)) ? syncOnce(store, opts.playBase(), roots(), 'quick') : undefined));
     quick = run;
     void run
       .then((result) => {
         if (!result) return;
-        saver?.kick();
+        kickSaver();
         if (result.keep && !stopped) quickWake = setTimeout(() => void quickCheck(true).catch(() => undefined), KEEP_MS).unref();
       })
       .catch((err) => console.error(`MediaPeer: quick check: ${(err as Error).message}`))
@@ -126,11 +128,15 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
       });
     return run;
   };
-  if (opts.saves) {
-    // scanDue belongs to the lane: a landed copy is marked between syncs, never during a scan that would then clear it.
-    const saved = (relPath: string) => void serial(async () => markChanged(store, relPath)).then(() => syncNow().catch(() => undefined));
-    saver = startSaver(store, opts.saves, { saved, statfs: opts.statfs });
+  // scanDue belongs to the lane: a landed copy is marked between syncs, never during a scan that would then clear it.
+  const saved = (relPath: string) => void serial(async () => markChanged(store, relPath)).then(() => syncNow().catch(() => undefined));
+  // The save folder as MediaPeer sees it never changes while MediaPeer runs, so the saver keeps the one it started with.
+  function kickSaver(): void {
+    if (saver) return saver.kick();
+    const saves = roots().saves;
+    if (saves && !stopped) saver = startSaver(store, saves, { saved, statfs: opts.statfs });
   }
+  kickSaver();
   const timer = setInterval(() => join().catch(() => undefined), opts.intervalMs);
   timer.unref();
   const quickTimer = opts.quickMs ? setInterval(() => void quickCheck().catch(() => undefined), opts.quickMs).unref() : undefined;
@@ -138,7 +144,7 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
     syncNow,
     quickCheck,
     serial,
-    saver,
+    kickSaver,
     // Lets the work in the lane finish (a sync under way, a landed copy being marked), so the store can close after.
     async stop() {
       stopped = true;

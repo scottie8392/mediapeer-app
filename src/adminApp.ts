@@ -46,15 +46,13 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
   const throttle = startThrottle();
   const syncLater = () => void loop.syncNow().catch(() => undefined);
   const adminClient = (login: ServerLogin) => setupClientFor(login, config.serviceUserName ?? SERVICE_USER_NAME);
-  const pointers = () => {
-    if (!config.pointers) throw new NotReady('Set MEDIAPEER_POINTER_ROOT and MEDIAPEER_POINTER_ROOT_ON_SERVER first.');
-    return config.pointers;
-  };
+  const { folders } = config;
   const webDir = config.webDir ?? DEFAULT_WEB_DIR;
   const disk = (): Disk | undefined => {
-    if (!config.saves) return undefined;
+    const saves = folders.roots().saves;
+    if (!saves) return undefined;
     try {
-      return (config.statfs ?? diskOf)(config.saves.root);
+      return (config.statfs ?? diskOf)(saves.root);
     } catch {
       return undefined;
     }
@@ -101,6 +99,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const { serviceUser } = outcome;
       const apiKey = await mediapeerApiKey({ kind: login.kind, url: login.url, token: admin.token });
       store.put({ setup: { state: 'linked', kind: login.kind, url: login.url, serviceUser, sharedLibraryIds, apiKey } });
+      // The page shows what the check found; one that failed says why, and the page offers to check again.
+      await folders.check().catch(() => undefined);
       syncLater();
       return { status: 200, json: { state: 'linked', kind: login.kind, url: login.url, serviceUser: serviceUser.name, sharedLibraryIds } };
     },
@@ -112,9 +112,13 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const user = await readOnlyClient(conn).user();
       const sharedLibraryIds = await readOnlyClient({ ...conn, userId: user.id }).viewIds();
       store.put({ setup: { state: 'linked', kind: conn.kind, url: conn.url, serviceUser: { id: user.id, name: user.name, token: conn.token }, sharedLibraryIds } });
+      // Without an admin login there is no API key to ask with: the page says so.
+      await folders.check().catch(() => undefined);
       syncLater();
       return { status: 200, json: { state: 'linked', kind: conn.kind, url: conn.url, user: user.name, sharedLibraryIds } };
     },
+
+    'POST /api/folders/check': async () => ({ status: 200, json: await folders.check() }),
 
     'GET /api/libraries': async () => ({ status: 200, json: (await shareable()).map(({ id, name, collectionType }) => ({ id, name, collectionType })) }),
 
@@ -169,11 +173,11 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         throw new BadRequest('onlyKeys must be a non-empty list of item keys, such as "movie:tmdb:603". Leave it out to write every pointer.');
       }
       const ids = { movieLibraryId: body.movieLibraryId, tvLibraryId: body.tvLibraryId, ...(onlyKeys && { onlyKeys }) };
-      await loop.serial(() => hook(store, pointers(), ids, config.saves));
+      await loop.serial(() => hook(store, folders.need('pointers'), ids, folders.roots().saves));
       return { status: 200, json: { writeMode: store.get('writeMode'), sync: await loop.syncNow() } };
     },
 
-    'POST /api/unhook': async () => ({ status: 200, json: await loop.serial(() => unhook(store, pointers())) }),
+    'POST /api/unhook': async () => ({ status: 200, json: await loop.serial(() => unhook(store, folders.need('pointers'))) }),
 
     'POST /api/titles/move': async ({ body }) => {
       const shape = 'Send {"movieLibraryId", "tvLibraryId"}: a movies library and a TV library from GET /api/libraries.';
@@ -182,7 +186,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const libraries = await shareable();
       const is = (id: string, type: string) => libraries.some((lib) => lib.id === id && lib.collectionType === type);
       if (!is(ids.movieLibraryId, 'movies') || !is(ids.tvLibraryId, 'tvshows')) throw new BadRequest(shape);
-      await loop.serial(() => move(store, pointers(), ids, config.saves));
+      await loop.serial(() => move(store, folders.need('pointers'), ids, folders.roots().saves));
       return { status: 200, json: ids };
     },
 
@@ -192,7 +196,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
     'POST /api/saves/release': async ({ body }) => {
       const target = parseReleaseTarget(body);
       const keys = 'itemKey' in target ? [target.itemKey] : store.saves.all().flatMap((r) => (r.itemKey.startsWith(episodePrefix(target)) ? [r.itemKey] : []));
-      const outcome = await loop.serial(() => releaseCopies(store, config, keys));
+      const outcome = await loop.serial(() => releaseCopies(store, folders.roots(), keys));
       if (!outcome.ok) return { status: outcome.status, json: { error: outcome.error } };
       void loop.quickCheck(true).catch(() => undefined);
       return { status: 200, json: { releasing: outcome.releasing } };
@@ -200,19 +204,19 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
     // One title answers its record; a whole show or one season answers how many episodes it put in the queue.
     'POST /api/saves': async ({ body }) => {
-      if (!config.saves) throw new NotReady('Set MEDIAPEER_SAVE_ROOT and MEDIAPEER_SAVE_ROOT_ON_SERVER first.');
+      folders.need('saves');
       const target = parseSaveTarget(body);
       if ('itemKey' in target) {
         const [record] = manualSave(store, [target.itemKey]).records;
         if (!record) return { status: 404, json: { error: 'No pointer has that item key.' } };
-        loop.saver?.kick();
+        loop.kickSaver();
         return { status: 200, json: record };
       }
       const prefix = episodePrefix(target);
       const episodes = store.pointers().flatMap((p) => (p.itemKey.startsWith(prefix) ? [p.itemKey] : []));
       if (episodes.length === 0) return { status: 404, json: { error: target.season === undefined ? 'No pointer is an episode of that show.' : 'No pointer is an episode of that season.' } };
       const { queued } = manualSave(store, episodes);
-      loop.saver?.kick();
+      loop.kickSaver();
       return { status: 200, json: { queued } };
     },
 
@@ -223,7 +227,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         throw new BadRequest('Send {"itemKey": "...", "answer": "yes" or "no"}.');
       }
       const { itemKey, answer } = body;
-      const ask = await loop.serial(() => answerAsk(store, itemKey, answer, getBackFrom(arrConfig(store.get('arr'), config.saves?.root))));
+      const ask = await loop.serial(() => answerAsk(store, itemKey, answer, getBackFrom(arrConfig(store.get('arr'), folders.roots().saves?.root))));
       return ask ? { status: 200, json: ask } : { status: 404, json: { error: 'No question about that title.' } };
     },
 
@@ -236,7 +240,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       // Turned on from an address it would then refuse, the page would lock its own user out.
       if (settings.access.tailscaleOnly && !viaTailscale(remote)) return { status: 409, json: { error: 'Open this page over Tailscale first, then turn this on.' } };
       store.put({ protectSettings: settings.protect, saveSettings: settings.save, access: settings.access });
-      loop.saver?.kick();
+      loop.kickSaver();
       syncLater();
       return { status: 200, json: settings };
     },
@@ -254,7 +258,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         ...{ setup, pairing, lastSync, writeMode, dryRun, friendCatalog, saveSettings, protectSettings, protectedTitles },
         saves: store.saves.all(),
         asks: store.asks.all(),
-        folderSet: config.saves !== undefined,
+        folders: folders.status(),
+        folderSet: folders.roots().saves !== undefined,
         disk: disk(),
         arr: store.get('arr'),
         access: store.get('access'),
@@ -270,7 +275,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
     // Send feedback (docs/feedback.md): the block the page shows, and puts in the issue only if the user leaves it checked.
     'GET /api/feedback/details': async () => {
-      const { name, pointers: p, saves, serviceUserName, findUrls = [], arrFindUrls } = config;
+      const { name, serviceUserName, findUrls = [], arrFindUrls } = config;
+      const { pointers: p, saves } = folders.roots();
       const ts = await tailscaleState();
       const own = [await config.publicUrl().catch(() => undefined), config.playBase(), ...(ts.state === 'running' ? [ts.address, ts.name] : [])];
       const extra = [name, hostname(), ...own, p?.root, p?.rootOnServer, saves?.root, saves?.rootOnServer, serviceUserName, ...findUrls, ...Object.values(arrFindUrls ?? {}).flat()];

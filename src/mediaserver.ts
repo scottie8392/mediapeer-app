@@ -375,6 +375,26 @@ function parseUserData(raw: unknown): UserData {
   };
 }
 
+// The folders a server's libraries use, and the names in one folder (undefined when it is not there), read with
+// MediaPeer's API key. Emby 4.10 and Jellyfin 12.4 answer 404 for a missing folder (test/servers/folders-probe.ts).
+export type FolderLister = { locations(): Promise<string[]>; list(path: string): Promise<string[] | undefined> };
+
+export function folderLister(conn: Connection): FolderLister {
+  const call = transport(conn, 'readOnly', conn.token);
+  return {
+    locations: async () => list(await call('GET', '/Library/VirtualFolders')).flatMap((lib) => (isRecord(lib) ? list(lib.Locations).filter((l): l is string => typeof l === 'string') : [])),
+    async list(path) {
+      try {
+        const entries = await call('GET', '/Environment/DirectoryContents', { Path: path, IncludeFiles: true, IncludeDirectories: true });
+        return list(entries).flatMap((e) => (isRecord(e) && typeof e.Name === 'string' ? [e.Name] : []));
+      } catch (err) {
+        if (err instanceof MediaServerError && err.status === 404) return undefined;
+        throw err;
+      }
+    },
+  };
+}
+
 export type LibraryClient = {
   addPath(libraryId: string, path: string): Promise<boolean>;
   // Takes the path out of every library that holds it except keep, and answers those libraries' ids.

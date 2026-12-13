@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -22,6 +23,9 @@ export type FakeMediaServer = {
   items: FakeItem[];
   requests: FakeRequest[];
   locations: Map<string, string[]>;
+  // What the server sees of the disk, as a container's paths: a folder it sees, mapped to the folder on this machine.
+  // DirectoryContents lists only what is under one of them.
+  mounts: Map<string, string>;
   apiKeys: { AppName: string; AccessToken: string }[];
   streams: FakeStream[];
   owner: FakeUser;
@@ -44,6 +48,7 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
   tokens.set(apiKey, null);
   const requests: FakeRequest[] = [];
   const locations = new Map(libraries.map((lib) => [lib.itemId, [`/media/${lib.name}`]]));
+  const mounts = new Map<string, string>();
   const apiKeys: { AppName: string; AccessToken: string }[] = [];
   const streams: FakeStream[] = [];
   const userData = new Map<string, FakeUserData>();
@@ -201,6 +206,21 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
         })),
       );
     }
+    // Measured 2026-12-12 (test/servers/folders-probe.ts): both servers answer 404 for a folder that is not there.
+    if (route === 'GET /Environment/DirectoryContents') {
+      if (!isAdmin) return send(403);
+      const path = q('Path') ?? '';
+      const mount = [...mounts].find(([seen]) => path === seen || path.startsWith(`${seen}/`));
+      let entries;
+      try {
+        entries = mount ? readdirSync(mount[1] + path.slice(mount[0].length), { withFileTypes: true }) : undefined;
+      } catch {
+        entries = undefined;
+      }
+      if (!entries) return send(404, `The directory '${path}' could not be found.`);
+      const wanted = (dir: boolean) => q(dir ? 'IncludeDirectories' : 'IncludeFiles') === 'true';
+      return send(200, entries.filter((e) => wanted(e.isDirectory())).map((e) => ({ Name: e.name, Path: `${path}/${e.name}`, Type: e.isDirectory() ? 'Directory' : 'File' })));
+    }
     // One item by id, folded or not, with the user's data when a user is named.
     const one = req.method === 'GET' ? /^(?:\/Users\/([0-9a-f]+))?\/Items\/([0-9a-f]+)$/.exec(path) : null;
     if (one) {
@@ -329,6 +349,7 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
     items: opts.items,
     requests,
     locations,
+    mounts,
     apiKeys,
     streams,
     owner: users[0]!,

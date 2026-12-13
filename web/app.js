@@ -342,6 +342,16 @@ const actions = {
       s.open.delete('ts-signout');
       await refresh();
     }),
+  // A failed check shows in the folder box; only one that leaves the folder found needs the error bar.
+  'folders-check': () =>
+    run('folders-check', async () => {
+      const failed = await api('api/folders/check', {}).then(
+        () => null,
+        (e) => e,
+      );
+      await refresh();
+      if (failed && s.view?.folders.state === 'found') throw failed;
+    }),
   recheck: () =>
     run('recheck', async () => {
       await api('api/sync', {});

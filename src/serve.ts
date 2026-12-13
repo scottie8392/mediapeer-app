@@ -6,6 +6,8 @@ import { seedArr } from './arr.ts';
 import type { ArrServer, ArrSettings } from './arr.ts';
 import { checkNewLogin, issueCliToken, LoginRefused, makeLogin } from './auth.ts';
 import { FEEDBACK_REPO, isRepo } from './feedback.ts';
+import { mediaFolders } from './folders.ts';
+import type { FolderSource } from './folders.ts';
 import { hook, NotReady } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { startSyncLoop } from './loop.ts';
@@ -62,6 +64,17 @@ function saveConfig(env: NodeJS.ProcessEnv, pointers: PointerConfig | undefined)
     throw new UsageError('MEDIAPEER_SAVE_ROOT and MEDIAPEER_POINTER_ROOT must be separate folders, neither inside the other.');
   }
   return saves;
+}
+
+// Folders named outright win over the media share, so tests and setups without one keep working.
+function folderSource(env: NodeJS.ProcessEnv): FolderSource {
+  const pointers = rootConfig(env, 'MEDIAPEER_POINTER_ROOT');
+  const saves = saveConfig(env, pointers);
+  if (pointers || saves) return { from: 'env', roots: { ...(pointers && { pointers }), ...(saves && { saves }) } };
+  const mediaRoot = env.MEDIAPEER_MEDIA_ROOT?.trim();
+  if (!mediaRoot) return { from: 'none' };
+  if (!mediaRoot.startsWith('/')) throw new UsageError('MEDIAPEER_MEDIA_ROOT is a full path, such as /media.');
+  return { from: 'share', mediaRoot };
 }
 
 // Radarr and Sonarr from start-up settings, each when both its address and its API key are set. They fill in only
@@ -137,13 +150,13 @@ export async function serve(): Promise<void> {
   const adminPort = Number(env.MEDIAPEER_ADMIN_PORT ?? 8789);
   const adminBind = env.MEDIAPEER_ADMIN_BIND ?? '0.0.0.0';
   const name = env.MEDIAPEER_NAME ?? hostname();
-  const pointers = rootConfig(env, 'MEDIAPEER_POINTER_ROOT');
-  const saves = saveConfig(env, pointers);
+  const source = folderSource(env);
   const arr = arrFromEnv(env);
   const quick = quickMs(env);
   const startLogin = await loginFromEnv(env);
   const dataDir = env.MEDIAPEER_DATA ?? './data';
   const store = openStore(dataDir);
+  const folders = mediaFolders(store, source);
   store.put({ arr: seedArr(store.get('arr'), arr) });
   if (startLogin && !store.get('login')) store.put({ login: await makeLogin(startLogin.user, startLogin.password), sessions: [] });
   const cliToken = issueCliToken(dataDir);
@@ -153,15 +166,24 @@ export async function serve(): Promise<void> {
   const playBase = playBaseOf(env, port, tailscale, () => store.get('playHost'));
   // The mediapeer command's way in: 127.0.0.2 when the own Tailscale node's connections arrive on 127.0.0.1.
   writeFileSync(join(dataDir, 'admin-url'), `http://${tailscale ? '127.0.0.2' : '127.0.0.1'}:${adminPort}\n`);
-  const loop = startSyncLoop(store, { playBase, intervalMs: syncMs(env), quickMs: quick, pointers, saves });
+  const loop = startSyncLoop(store, { playBase, intervalMs: syncMs(env), quickMs: quick, roots: folders.roots });
   const findUrls = [...(env.MEDIAPEER_SERVER_URL ? [env.MEDIAPEER_SERVER_URL] : []), ...SERVER_URLS];
-  const config = { name, publicUrl, peerPort: port, playBase, tailscale, cliToken, pointers, saves, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env) };
-  // Write mode is on from an earlier run: hook again, so a save folder set since then joins the same libraries.
-  const writeMode = store.get('writeMode');
-  if (writeMode.state === 'writing' && pointers && saves) {
-    const { movieLibraryId, tvLibraryId, onlyKeys } = writeMode;
-    loop.serial(() => hook(store, pointers, { movieLibraryId, tvLibraryId, ...(onlyKeys && { onlyKeys }) }, saves)).catch((err) => console.error(`Could not add the save folder to the libraries: ${(err as Error).message}`));
-  }
+  const config = { name, publicUrl, peerPort: port, playBase, tailscale, cliToken, folders, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env) };
+  // Before the first sync: look again for where the server sees the media share, since a change in the Docker form
+  // (a share fixed, or another one) restarts MediaPeer. A check that fails keeps what an earlier one found. Then, if
+  // write mode is on from an earlier run, hook again, so a save folder set since then joins the same libraries.
+  loop
+    .serial(async () => {
+      if (store.get('setup').state === 'linked') {
+        await folders.check().catch((err) => console.error(`Could not check where your media server sees MediaPeer's folder: ${(err as Error).message}`));
+      }
+      const writeMode = store.get('writeMode');
+      const { pointers, saves } = folders.roots();
+      if (writeMode.state !== 'writing' || !pointers || !saves) return;
+      const { movieLibraryId, tvLibraryId, onlyKeys } = writeMode;
+      await hook(store, pointers, { movieLibraryId, tvLibraryId, ...(onlyKeys && { onlyKeys }) }, saves).catch((err) => console.error(`Could not add the save folder to the libraries: ${(err as Error).message}`));
+    })
+    .catch(() => undefined);
   const peer = createPeerApp(store, config, loop);
   const admin = createAdminApp(store, config, loop);
   peer.listen(port, bind, () => console.log(`MediaPeer for your friend and your media server on http://${bind}:${port}${tailscale ? ', and over its own Tailscale node' : ''}`));

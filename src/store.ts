@@ -3,7 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ArrSettings } from './arr.ts';
 import type { Access, Login, Session } from './auth.ts';
-import type { Ask, Carry, Catalog, DryRun, Pairing, PointerRecord, ProtectedTitle, ProtectSettings, Release, SaveRecord, SaveSettings, ScanDue, Setup, SyncResult, WriteMode } from './domain.ts';
+import type { Ask, Carry, Catalog, DryRun, FolderCheck, Pairing, PointerRecord, ProtectedTitle, ProtectSettings, Release, SaveRecord, SaveSettings, ScanDue, Setup, SyncResult, WriteMode } from './domain.ts';
 
 export type State = {
   setup: Setup;
@@ -15,6 +15,7 @@ export type State = {
   // What decided copies at the last read a sync acted on (protector.fingerprint): the quick check compares with it.
   careSeen?: string;
   writeMode: WriteMode;
+  folders: FolderCheck;
   scanDue: ScanDue;
   protectSettings: ProtectSettings;
   saveSettings: SaveSettings;
@@ -31,6 +32,7 @@ const DEFAULTS: Partial<State> = {
   setup: { state: 'needs-server' },
   pairing: { state: 'unpaired' },
   writeMode: { state: 'dry-run' },
+  folders: { state: 'unchecked' },
   scanDue: {},
   protectSettings: { hearted: true, watching: true },
   saveSettings: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true },

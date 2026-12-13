@@ -1,10 +1,10 @@
+import type { Roots } from './folders.ts';
 import { fileOf, sameFile, saveFolder } from './keeper.ts';
 import { careClient } from './mediaserver.ts';
 import { askFriend } from './peerClient.ts';
 import { careOf, countedUsers, readCare, readSignals } from './protector.ts';
 import type { Store } from './store.ts';
 import { heldOf } from './sync.ts';
-import type { SyncConfig } from './sync.ts';
 
 // The answer to Stream instead (docs/step4-screens.md, round 6): the copies now on their way back to streaming, or why none is.
 export type ReleaseOutcome = { ok: true; releasing: string[] } | { ok: false; status: 404 | 409 | 503; error: string };
@@ -14,7 +14,7 @@ export type ReleaseOutcome = { ok: true; releasing: string[] } | { ok: false; st
 // wrote, and the friend's MediaPeer must say now that it has the title; otherwise nothing changes for it. Each one
 // let go is marked removing and no longer kept for good, and its release is kept, so watching does not copy it back
 // (applyReleases). The next quick run removes it. Run it in the lane.
-export async function releaseCopies(store: Store, { pointers, saves }: SyncConfig, keys: string[]): Promise<ReleaseOutcome> {
+export async function releaseCopies(store: Store, { pointers, saves }: Roots, keys: string[]): Promise<ReleaseOutcome> {
   const setup = store.get('setup');
   const pairing = store.get('pairing');
   const base = saves && saveFolder(saves.root);

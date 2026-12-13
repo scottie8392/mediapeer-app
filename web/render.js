@@ -1,6 +1,7 @@
 // Pure renderers: page state in, HTML string out. app.js owns fetching, events and the DOM; Node tests import these files.
 // This one holds the page state, the routes and the frame around each screen; each screen has its own file.
 import { FEEDBACK_LINK } from './feedback.js';
+import { foldersChecking } from './folders.js';
 import { home } from './home.js';
 import { kept } from './kept.js';
 import { library } from './library.js';
@@ -59,7 +60,7 @@ export function routeOf(view, hash) {
 
 export function needsPoll(view) {
   if (!view) return false;
-  if (view.friend.state === 'waiting' || !signedIn(view)) return true;
+  if (view.friend.state === 'waiting' || !signedIn(view) || foldersChecking(view)) return true;
   if (view.friend.state === 'paired' && (view.friend.online === null || !view.lastSync)) return true;
   return view.kept.some((r) => r.copy.state === 'queued' || r.copy.state === 'copying');
 }

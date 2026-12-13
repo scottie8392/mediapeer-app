@@ -4,14 +4,14 @@ import type { Which } from './arr.ts';
 import { AskRefused } from './asks.ts';
 import { LoginRefused } from './auth.ts';
 import type { Who } from './auth.ts';
+import type { Folders } from './folders.ts';
 import { NotReady } from './hookup.ts';
-import type { PointerConfig } from './hookup.ts';
 import type { SyncLoop } from './loop.ts';
 import { MediaServerError, UnknownLibrary, WriteRefused } from './mediaserver.ts';
 import { PairingError } from './pairing.ts';
 import type { PairingFailure } from './pairing.ts';
 import { RootRefused } from './pointers.ts';
-import type { Disk, SaveConfig } from './saver.ts';
+import type { Disk } from './saver.ts';
 import type { Tailscale } from './tailscale.ts';
 
 // What both listeners share: the config, the router, and how a reply or an error is sent.
@@ -23,7 +23,7 @@ import type { Tailscale } from './tailscale.ts';
 // reaches this one, which the pairing code carries; with the own Tailscale node it is known once that is signed in.
 // peerPort: the peer listener's port, the one the friend calls over the tailnet. playBase: the start of each
 // pointer's link, which can be learned from the address the admin page was opened at.
-// tailscale: MediaPeer's own Tailscale node, when it runs one.
+// tailscale: MediaPeer's own Tailscale node, when it runs one. folders: where MediaPeer's folders are now.
 export type Config = {
   name: string;
   publicUrl: () => Promise<string>;
@@ -31,8 +31,7 @@ export type Config = {
   playBase: () => string;
   tailscale?: Tailscale;
   cliToken: string;
-  pointers?: PointerConfig;
-  saves?: SaveConfig;
+  folders: Folders;
   serviceUserName?: string;
   webDir?: string;
   statfs?: (path: string) => Disk;
@@ -42,7 +41,7 @@ export type Config = {
   feedbackRepo?: string;
 };
 
-export type Loop = Pick<SyncLoop, 'syncNow' | 'quickCheck' | 'serial' | 'saver'>;
+export type Loop = Pick<SyncLoop, 'syncNow' | 'quickCheck' | 'serial' | 'kickSaver'>;
 export type Reply = { status: number; json?: unknown; file?: { data: Buffer; type: string }; headers?: Record<string, string> };
 type Request = { body: unknown; authorization: string | undefined; who: Who; remote: string | undefined };
 export type Handler = (req: Request) => Promise<Reply>;

@@ -147,12 +147,13 @@ export async function imageToFriend(req: IncomingMessage, res: ServerResponse, p
   }, POSTER_CACHE);
 }
 
-export function readSharedCatalog(store: Store, skipUnder: string | undefined): () => Promise<Catalog> {
+// skipUnder: the pointer folder as the server sees it, when there is one now; its titles are the friend's, not yours.
+export function readSharedCatalog(store: Store, skipUnder: () => string | undefined): () => Promise<Catalog> {
   return async () => {
     const setup = store.get('setup');
     if (setup.state !== 'linked') throw new Error('This MediaPeer has no media server linked yet.');
     const { kind, url, serviceUser, sharedLibraryIds, apiKey } = setup;
-    return readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: apiKey }).catalog(sharedLibraryIds, skipUnder);
+    return readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: apiKey }).catalog(sharedLibraryIds, skipUnder());
   };
 }
 

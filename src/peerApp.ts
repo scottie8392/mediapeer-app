@@ -10,7 +10,7 @@ import type { Store } from './store.ts';
 // The peer listener: what the friend's MediaPeer calls, and the links inside pointer files. It has no login gate: the
 // friend's MediaPeer shows its pairing token instead.
 export function createPeerApp(store: Store, config: Omit<Config, 'cliToken'>, loop: Loop): Server {
-  const readShared = readSharedCatalog(store, config.pointers?.rootOnServer);
+  const readShared = readSharedCatalog(store, () => config.folders.roots().pointers?.rootOnServer);
   const index = sharedIndex(readShared, () => {
     const setup = store.get('setup');
     return setup.state === 'linked' ? setup.sharedLibraryIds.join() : '';

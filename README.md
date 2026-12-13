@@ -65,20 +65,20 @@ On the **Docker** tab, click the MediaPeer icon and choose **WebUI**. You can al
 
 Do this step together. You can be in different places and text each other.
 
-1. **Exchange the code.** Whoever got here first chooses **I'm first: make a code for my friend**, presses **Make my code**, and texts the code. The code works once and lasts 24 hours. The other person chooses **My friend sent me a code**, pastes it, and presses **Connect**.
-2. **Share your MediaPeer machines in Tailscale, in both directions.** Each of you does this:
+1. **Share your MediaPeer machines in Tailscale, in both directions, first.** Each of you does this:
 	1. Open [Machines in Tailscale](https://console.tailscale.com/admin/machines).
 	2. On your `mediapeer-<your name>` machine, choose **⋯**, then **Share**, then **Copy invite link**. Text the link to your friend.
 	3. Open the link your friend sent you, and press **Accept**.
 
-	Both shares are needed. A shared machine can answer your friend but can't call them, so each of you shares your own machine with the other. The page shows these steps too, with links.
+	Both shares are needed. A shared machine can answer your friend but can't call them, so each of you shares your own machine with the other. The page shows these steps too, with links, above the code.
+2. **Exchange the code.** Whoever got here first chooses **I'm first: make a code for my friend**, presses **Make my code**, and texts the code. The code works once and lasts 24 hours. The other person chooses **My friend sent me a code**, pastes it, and presses **Connect**. While it connects, the page shows each check: finding your friend's machine in Tailscale, reaching it, and asking their MediaPeer.
 3. **Only if you ever changed Tailscale's access rules.** Most people never have, and with Tailscale's default rules the shares are enough. If you did change them, your friend can't reach you until your rules let them in. On the page, open **Changed Tailscale's access rules?** and press **Copy rule**. Open [Access controls in Tailscale](https://console.tailscale.com/admin/acls), paste the rule at the start of the `"grants"` list, put a comma after it, and press **Save**. The rule looks like this, with your machine's address filled in:
 	```
 	{"src": ["autogroup:shared"], "dst": ["100.x.y.z"], "ip": ["tcp:8788"]}
 	```
 	It lets the people you share this machine with reach MediaPeer on it, and nothing else on your tailnet.
 
-If **Connect** says **Your friend hasn't shared their MediaPeer with you yet**, your friend's share in 2 is not done: they share their machine with you and you accept it. Then press **Connect** again.
+If **Connect** says **Your friend hasn't shared their MediaPeer with you yet**, your friend's share in 1 is not done: they share their machine with you and you accept it. Then press **Try again**.
 
 Once you're connected, both pages show **Checking the connection**. Within seconds you should see **"Sam's MediaPeer answered"**. Press **Continue**. Meanwhile MediaPeer reads your friend's library in the background: the next screens say **Reading Sam's library…** until it has counted the movies and shows your friend has that you don't, and **Add** waits for that count. If the check stops at a step, it says why and what to do. See [Troubleshooting](#troubleshooting).
 
@@ -87,22 +87,25 @@ Once you're connected, both pages show **Checking the connection**. Within secon
 | Screen | What to do | What you should see next |
 |---|---|---|
 | **Where should Sam's titles go?** | Pick your Movies library and your TV library, and press **Continue**. | **Ready to add Sam's titles** |
-| **Ready to add Sam's titles** | Press **Add to my Emby** (or Jellyfin). | **You're all set**, and your friend's library |
+| **Ready to add Sam's titles** | Press **Add to my Emby** (or Jellyfin). | **Keep Sam's titles safe**, with **Adding Sam's titles: 4,210 of 20,015** and a bar at the top |
+| **Keep Sam's titles safe** | While the titles are added, choose what MediaPeer keeps (the four parts below), or press **Set up later in Settings** on a part. Then press **Continue**. You can leave the page: adding carries on, and the page shows where it is when you come back. | **Sam's titles are in your Emby** at the top once adding is done; after **Continue**, **You're all set** and your friend's library |
 
 Within a few minutes your friend's titles appear in your Emby or Jellyfin libraries, mixed in with your own. They keep your friend's dates, so they don't flood **Recently added**.
+
+**Keep Sam's titles safe** has four parts:
+
+- **If Sam deletes one.** **Copy ahead** (recommended, picked for you): when someone hearts or starts one of your friend's titles, MediaPeer copies it to the `mediapeer/saved` folder in your media share. If your friend deletes it, you still have it. **Ask me after**: MediaPeer copies nothing. If your friend deletes a title you care about, **Home** asks whether Radarr or Sonarr should download it again.
+- **Whose hearts and watching count.** The people on your Emby or Jellyfin. MediaPeer keeps what the ticked ones heart or are watching. To start, the people who run your server (its administrators) are ticked.
+- **Drive space for copies.** The most the copies may take, 250 GB to start. When they reach it, MediaPeer stops copying and tells you. It never deletes anything to make room.
+- **Radarr and Sonarr.** If you run them, MediaPeer looks for them. Press **Use this one**, paste the API key (in Radarr: **Settings → General → API Key**), and press **Test and save**. It finds where Radarr sees MediaPeer's folder, such as **Radarr sees MediaPeer's saves folder at /data/mediapeer/saved**. Then saved copies are filed and named the way you file your own. If it says **Radarr can't see MediaPeer's saves folder**, add the path it shows to Radarr in Unraid's **Docker** tab, then press **Test and save** again. Press **Skip** for one you don't use.
 
 ### 6. Keep Tailscale signed in
 
 Open [Machines in Tailscale](https://console.tailscale.com/admin/machines). On your `mediapeer-<your name>` machine, choose **⋯** and then **Disable key expiry**. If you skip this, Tailscale signs MediaPeer out after 180 days, and your friend can't reach you until you sign in again on the page.
 
-### 7. Choose what happens when your friend deletes a title (optional)
+### 7. Change what MediaPeer keeps (optional)
 
-On the page, go to **Settings**. Under **Keep safe**, **If Sam deletes one** offers two choices:
-
-- **Copy ahead** (recommended): when someone hearts or starts one of your friend's titles, MediaPeer copies it to the `mediapeer/saved` folder in your media share. If your friend deletes it, you still have it.
-- **Ask me after**: MediaPeer copies nothing. If your friend deletes a title you care about, **Home** asks whether Radarr or Sonarr should download it again.
-
-Nothing is copied until you pick one. **Drive space**, on the same page, limits how much the copies can use. If you run Radarr or Sonarr, connect them there with the **Radarr: not set up** and **Sonarr: not set up** buttons. Then saved copies are filed and named the way you file your own.
+Everything on **Keep Sam's titles safe** is also on the page's **Settings**: **If Sam deletes one** and **Whose count** under **Keep safe**, the limit and Radarr and Sonarr under **Drive space**. A part you set up later waits for you there. If you put off **If Sam deletes one**, nothing is copied until you pick **Copy ahead** or **Ask me after**. Connect Radarr or Sonarr with the **Radarr: not set up** and **Sonarr: not set up** buttons, the same way as in step 5.
 
 ## Check that it works
 
@@ -124,12 +127,12 @@ On the **Docker** tab, press **Check for Updates**. When MediaPeer shows **updat
 | **MediaPeer needs your media share** | Set **Media share** in the Docker form, as in step 2, and press **Apply**. |
 | **Use the mediapeer user you already have?** | See step 3. If an earlier MediaPeer made the user, press **Use this user**. |
 | The code doesn't work | A code works once and lasts 24 hours. Make a new one. |
-| **Your friend hasn't shared their MediaPeer with you yet**, or **Sam hasn't shared their MediaPeer with you yet** | Your friend does step 4.2: shares their `mediapeer-<name>` machine and texts you the invite link. Open it and press **Accept**. Then press **Connect** or **Check again**. |
+| **Your friend hasn't shared their MediaPeer with you yet**, or **Sam hasn't shared their MediaPeer with you yet** | Your friend does step 4.1: shares their `mediapeer-<name>` machine and texts you the invite link. Open it and press **Accept**. Then press **Try again**, **Check again** or **Check now**. |
 | **mediapeer-sam is offline in Tailscale**, or **is signed out of Tailscale** | Your friend's server or MediaPeer is off, or its Tailscale signed out. Your friend starts it, or signs in again on their page and does step 6. Then press **Check again**. |
 | **mediapeer-sam does not answer in Tailscale yet** | Tailscale knows the machine but can't get through to it yet. If it is on, press **Check again** in a minute. |
 | **MediaPeer on mediapeer-sam does not answer** | Your friend checks that MediaPeer is started. If your friend ever changed Tailscale's access rules, they add the rule from step 4. Then press **Check again**. |
 | **Sam's MediaPeer did not answer** | Check that both MediaPeers are started, that both of you accepted each other's share in step 4, and that both of you are signed in to Tailscale on the page. If either of you ever changed Tailscale's access rules, that person adds the rule from step 4. Then press **Check again**. |
-| **Link to Sam** says **Offline** on Home | Your friend's server or MediaPeer is off, or your friend's Tailscale signed out. Press **Sync now** once it's back. |
+| **Link to Sam** says **Offline** or **Not reached** on Home or Sharing | Home checks the link by itself and says under it why Sam can't be reached, as in the rows above. Press **Check now** to check again; once it says **Online**, MediaPeer syncs. |
 | Your friend's titles show up but won't play | Your media server reaches MediaPeer at `http://<the address you opened the page at>:8788`. If you opened the page by another address, or changed port 8788, set **Play address** under **Show more settings** in the Docker form, such as `http://192.168.1.10:8788`. |
 | MediaPeer signed out of Tailscale | Sign in again on the page, then do step 6. |
 | You forgot the page's password | In Unraid's terminal, run `docker exec MediaPeer node src/cli.ts reset-login`. Then open the page and choose a new login. |

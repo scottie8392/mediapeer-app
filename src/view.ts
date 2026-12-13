@@ -1,3 +1,4 @@
+import type { Job, JobKind, Progress } from './jobs.ts';
 import type { ArrServer, ArrSettings } from './arr.ts';
 import { titleOf } from './asks.ts';
 import type { Access } from './auth.ts';
@@ -32,13 +33,16 @@ export type View = {
   kept: KeptRow[];
   keptSeasons: Record<string, Season[]>;
   asks: Ask[];
+  // The latest job of each kind the page or the command started (jobs.ts), and where the full sync under way is.
+  jobs: Partial<Record<JobKind, Job>>;
+  syncing: Progress | null;
 };
 
 // Signed in, the node also says the port the friend calls it on, for the access rule the page offers.
 export type TailscaleView = Exclude<TailscaleState, { state: 'running' }> | (Extract<TailscaleState, { state: 'running' }> & { port: number });
 
 // Never the API key.
-export type ArrState = { state: 'set-up' | 'not-set-up'; url?: string; version?: string };
+export type ArrState = { state: 'set-up' | 'not-set-up'; url?: string; version?: string; savesAt?: string };
 
 export type Typical = { movieBytes?: number; episodeBytes?: number };
 // 'limit': the most space copies may use; 'floor': the space always kept empty; 'unlimited-floor': that space, with no
@@ -85,7 +89,7 @@ export type LibShow = {
 };
 
 type Stored = Pick<State, 'setup' | 'pairing' | 'lastSync' | 'writeMode' | 'dryRun' | 'friendCatalog' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
-export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView };
+export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; syncing?: Progress | null };
 
 export function buildView(src: ViewSource): View {
   const { setup, pairing, lastSync, writeMode, dryRun } = src;
@@ -106,9 +110,7 @@ export function buildView(src: ViewSource): View {
     titles: {
       writing: writeMode.state === 'writing',
       ...(writeMode.state === 'writing' && { movieLibraryId: writeMode.movieLibraryId, tvLibraryId: writeMode.tvLibraryId }),
-      movies: shown.filter((p) => p.item.kind === 'movie').length,
-      shows: new Set(shown.flatMap((p) => (p.item.kind === 'episode' ? [showKeyOf(p.itemKey)] : []))).size,
-      episodes: shown.filter((p) => p.item.kind === 'episode').length,
+      ...titleCounts(shown),
     },
     folders: src.folders,
     saving: {
@@ -125,11 +127,13 @@ export function buildView(src: ViewSource): View {
     kept,
     keptSeasons: keptSeasons(kept, src.friendCatalog),
     asks: src.asks.filter((a) => a.state === 'open' || a.state === 'failed').sort((a, b) => b.askedAt.localeCompare(a.askedAt)),
+    jobs: src.jobs ?? {},
+    syncing: src.syncing ?? null,
   };
 }
 
 export const arrState = (server: ArrServer | undefined): ArrState =>
-  server ? { state: 'set-up', url: server.url, ...(server.version && { version: server.version }) } : { state: 'not-set-up' };
+  server ? { state: 'set-up', url: server.url, ...(server.version && { version: server.version }), ...(server.savesAt && { savesAt: server.savesAt }) } : { state: 'not-set-up' };
 
 // null until a sync has asked the friend: a sync from before pairing did not.
 export const friendOnline = (r: SyncResult | undefined): boolean | null => (!r || (!r.friend.ok && r.friend.error === NOT_PAIRED) ? null : r.friend.ok);
@@ -182,6 +186,17 @@ export function goesWhen(kind: CopyKind, reasons: Reason[], keptBecause: KeptBec
   return 'Yours to keep';
 }
 
+// The page asks for its view every few seconds, and a friend's library can be 20,000 pointers: counted in one pass.
+function titleCounts(shown: PointerPlan[]): { movies: number; shows: number; episodes: number } {
+  const shows = new Set<string>();
+  let movies = 0;
+  for (const p of shown) {
+    if (p.item.kind === 'movie') movies++;
+    else shows.add(showKeyOf(p.itemKey));
+  }
+  return { movies, shows: shows.size, episodes: shown.length - movies };
+}
+
 // "episode:tvdb:73739:1:2" titled "Lost (2004) - S01E02" is episode 2 of season 1 of "Lost (2004)".
 function episodeOf(itemKey: string, title: string) {
   const [, , , season, episode] = itemKey.split(':');
@@ -192,6 +207,7 @@ function episodeOf(itemKey: string, title: string) {
 // 0) are left out, as MediaPeer never points at them. A show the friend no longer has, or no catalog yet, has no key.
 function keptSeasons(kept: KeptRow[], friendCatalog: Catalog | undefined): Record<string, Season[]> {
   const wanted = new Set(kept.flatMap((row) => (row.showKey ? [row.showKey] : [])));
+  if (wanted.size === 0) return {};
   const shows = new Map<string, Map<number, Set<number>>>();
   for (const e of friendCatalog?.episodes ?? []) {
     if (e.season === 0) continue;

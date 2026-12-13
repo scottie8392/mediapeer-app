@@ -15,6 +15,8 @@ import { isRecord, KIND_NAME } from './domain.ts';
 import type { Ask, Pairing } from './domain.ts';
 import { FEEDBACK_REPO, feedbackDetails } from './feedback.ts';
 import { hook, move, NotReady, unhook } from './hookup.ts';
+import { startJobs } from './jobs.ts';
+import type { JobKind, Report } from './jobs.ts';
 import { BadRequest, listen, send } from './http.ts';
 import type { Config, Handler, Loop, Reply, Streamer } from './http.ts';
 import { authenticate, careClient, findServers, mediapeerApiKey, readOnlyClient, SERVER_URLS, setupClient } from './mediaserver.ts';
@@ -42,6 +44,14 @@ const SHAREABLE = new Set([undefined, 'movies', 'tvshows', 'mixed']);
 export function createAdminApp(store: Store, config: Config, loop: Loop): Server {
   const throttle = startThrottle();
   const syncLater = () => void loop.syncNow().catch(() => undefined);
+  // Long work runs as a job (jobs.ts). With "Prefer: respond-async", as the page sends it, the call answers 202 with
+  // the job at once and the page follows it in GET /api/view; without, it answers when the work ends, as before.
+  const jobs = startJobs();
+  const longWork = async <T>(prefer: string | undefined, kind: JobKind, work: (report: Report) => Promise<T>, answer: (value: T) => unknown): Promise<Reply> => {
+    const { job, result } = jobs.start(kind, work);
+    if (/(^|[\s,;])respond-async\b/i.test(prefer ?? '')) return { status: 202, json: { job }, headers: { 'preference-applied': 'respond-async' } };
+    return { status: 200, json: answer(await result) };
+  };
   const adminClient = (login: ServerLogin) => setupClientFor(login, config.serviceUserName ?? SERVICE_USER_NAME);
   const { folders } = config;
   const webDir = config.webDir ?? DEFAULT_WEB_DIR;
@@ -168,9 +178,9 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return { status: 200, json: await checkLink(url, config.tailscale) };
     },
 
-    'POST /api/sync': async () => ({ status: 200, json: await loop.syncNow() }),
+    'POST /api/sync': async ({ prefer }) => longWork(prefer, 'sync', (report) => loop.syncNow(report), (result) => result),
 
-    'POST /api/write-mode': async ({ body }) => {
+    'POST /api/write-mode': async ({ body, prefer }) => {
       if (!isRecord(body) || typeof body.movieLibraryId !== 'string' || typeof body.tvLibraryId !== 'string') {
         throw new BadRequest('Send movieLibraryId and tvLibraryId: the libraries that get MediaPeer\'s Movies and TV folders.');
       }
@@ -179,21 +189,28 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         throw new BadRequest('onlyKeys must be a non-empty list of item keys, such as "movie:tmdb:603". Leave it out to write every pointer.');
       }
       const ids = { movieLibraryId: body.movieLibraryId, tvLibraryId: body.tvLibraryId, ...(onlyKeys && { onlyKeys }) };
-      await loop.serial(() => hook(store, folders.need('pointers'), ids, folders.roots().saves));
-      return { status: 200, json: { writeMode: store.get('writeMode'), sync: await loop.syncNow() } };
+      const pointers = folders.need('pointers');
+      const add = async (report: Report) => {
+        await loop.serial(() => hook(store, pointers, ids, folders.roots().saves, report));
+        return loop.syncNow(report);
+      };
+      return longWork(prefer, 'add', add, (sync) => ({ writeMode: store.get('writeMode'), sync }));
     },
 
-    'POST /api/unhook': async () => ({ status: 200, json: await loop.serial(() => unhook(store, folders.need('pointers'))) }),
+    'POST /api/unhook': async ({ prefer }) => {
+      const pointers = folders.need('pointers');
+      return longWork(prefer, 'unhook', (report) => loop.serial(() => unhook(store, pointers, report)), (unhooked) => unhooked);
+    },
 
-    'POST /api/titles/move': async ({ body }) => {
+    'POST /api/titles/move': async ({ body, prefer }) => {
       const shape = 'Send {"movieLibraryId", "tvLibraryId"}: a movies library and a TV library from GET /api/libraries.';
       if (!isRecord(body) || Object.keys(body).length !== 2 || typeof body.movieLibraryId !== 'string' || typeof body.tvLibraryId !== 'string') throw new BadRequest(shape);
       const ids = { movieLibraryId: body.movieLibraryId, tvLibraryId: body.tvLibraryId };
       const libraries = await shareable();
       const is = (id: string, type: string) => libraries.some((lib) => lib.id === id && lib.collectionType === type);
       if (!is(ids.movieLibraryId, 'movies') || !is(ids.tvLibraryId, 'tvshows')) throw new BadRequest(shape);
-      await loop.serial(() => move(store, folders.need('pointers'), ids, folders.roots().saves));
-      return { status: 200, json: ids };
+      const pointers = folders.need('pointers');
+      return longWork(prefer, 'move', (report) => loop.serial(() => move(store, pointers, ids, folders.roots().saves, report)), () => ids);
     },
 
     'GET /api/saves': async () => ({ status: 200, json: { protected: store.get('protectedTitles'), saves: store.saves.all() } }),
@@ -270,6 +287,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         arr: store.get('arr'),
         access: store.get('access'),
         tailscale: await tailscaleView(),
+        jobs: jobs.latest(),
+        syncing: loop.progress() ?? null,
       });
       return { status: 200, json: view };
     },

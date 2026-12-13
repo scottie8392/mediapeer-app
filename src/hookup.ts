@@ -1,7 +1,8 @@
 import type { PointerOutcome, PointerPlan, ScanDue } from './domain.ts';
+import type { Report } from './jobs.ts';
 import { libraryClient } from './mediaserver.ts';
 import type { LibraryClient } from './mediaserver.ts';
-import { applyPointers, claimRoot, reconcile } from './pointers.ts';
+import { applyPointers, claimRoot } from './pointers.ts';
 import type { Refusal, TopFolder } from './pointers.ts';
 import type { Store } from './store.ts';
 
@@ -34,8 +35,9 @@ export function withScans(due: ScanDue, ids: string[], reason: ScanDue[string]):
 const movedScans = (due: ScanDue, from: string[], to: string[]) => withScans(withScans(due, from, 'files-changed'), to, 'folder-added');
 
 // Saved copies go in the same libraries as the pointers, from their own root.
-export async function hook(store: Store, config: PointerConfig, ids: LibraryIds & { onlyKeys?: string[] }, saves?: PointerConfig): Promise<void> {
+export async function hook(store: Store, config: PointerConfig, ids: LibraryIds & { onlyKeys?: string[] }, saves?: PointerConfig, report?: Report): Promise<void> {
   const library = libraryFor(store, config, saves);
+  report?.({ step: 'folders' });
   const added: string[] = [];
   for (const root of saves ? [config, saves] : [config]) {
     claimRoot(root.root);
@@ -49,7 +51,7 @@ export async function hook(store: Store, config: PointerConfig, ids: LibraryIds 
 // Moves MediaPeer's folders into the chosen libraries, each into its new library before out of every other, so a stop
 // halfway leaves the titles showing and running it again finishes. The scans are written down before any library
 // changes, so the next sync still does them after a stop. The same libraries again change nothing.
-export async function move(store: Store, config: PointerConfig, ids: LibraryIds, saves?: PointerConfig): Promise<void> {
+export async function move(store: Store, config: PointerConfig, ids: LibraryIds, saves?: PointerConfig, report?: Report): Promise<void> {
   const writeMode = store.get('writeMode');
   if (writeMode.state !== 'writing') throw new NotReady("Add your friend's titles first: there is nothing to move yet.");
   const library = libraryFor(store, config, saves);
@@ -58,6 +60,7 @@ export async function move(store: Store, config: PointerConfig, ids: LibraryIds,
   const moved = (['movieLibraryId', 'tvLibraryId'] as const).filter((k) => writeMode[k] !== ids[k]);
   let due = movedScans(store.get('scanDue'), moved.map((k) => writeMode[k]), moved.map((k) => ids[k]));
   store.put({ scanDue: due });
+  report?.({ step: 'folders' });
   for (const root of roots) {
     const [movies, tv] = serverFolders(root);
     for (const [folder, id] of [[movies, ids.movieLibraryId], [tv, ids.tvLibraryId]] as const) {
@@ -67,6 +70,7 @@ export async function move(store: Store, config: PointerConfig, ids: LibraryIds,
   }
   store.put({ writeMode: { ...writeMode, ...ids }, scanDue: due });
   if (Object.keys(due).length === 0) return;
+  report?.({ step: 'scanning' });
   await library.scan(due);
   store.put({ scanDue: {} });
 }
@@ -88,33 +92,31 @@ export async function rescan(store: Store, config: PointerConfig): Promise<void>
   store.put({ scanDue: {} });
 }
 
-export async function unhook(store: Store, config: PointerConfig): Promise<Unhooked> {
+export async function unhook(store: Store, config: PointerConfig, report?: Report): Promise<Unhooked> {
   const library = libraryFor(store, config);
   store.put({ writeMode: { state: 'dry-run' } });
+  report?.({ step: 'folders' });
   const held: string[] = [];
   for (const folder of serverFolders(config)) held.push(...(await library.removePath(folder)));
+  report?.({ step: 'scanning' });
   await library.scan(withScans({}, held, 'files-changed'));
   store.put({ scanDue: {} });
   await library.refreshPeople();
-  const recorded = store.pointers();
-  const files = recorded.length > 0 ? applyPointers(config.root, reconcile([], recorded), store) : { removed: 0, refused: [] };
+  const files = await applyPointers(config.root, [], store, { progress: (done, total) => report?.({ step: 'removing', done, total }) });
   return { foldersRemoved: held.length, filesRemoved: files.removed, refused: files.refused };
 }
 
 // keep: pointers to leave in place this time, by relPath, even if no plan wants them.
-export async function writePointers(store: Store, config: PointerConfig, ids: LibraryIds, plans: PointerPlan[], keep?: Set<string>): Promise<PointerOutcome> {
+export async function writePointers(store: Store, config: PointerConfig, ids: LibraryIds, plans: PointerPlan[], keep?: Set<string>, report?: Report): Promise<PointerOutcome> {
   try {
     const library = libraryFor(store, config);
-    const actions = reconcile(plans, store.pointers());
-    if (keep) actions.remove = actions.remove.filter((r) => !keep.has(r.relPath));
-    const applied = applyPointers(config.root, actions, store);
-    const refused = new Set(applied.refused.map((r) => r.relPath));
-    const changed = new Set([...actions.write, ...actions.rewrite, ...actions.remove].filter((a) => !refused.has(a.relPath)).map((a) => a.relPath.split('/')[0] as TopFolder));
+    const { changed, ...applied } = await applyPointers(config.root, plans, store, { keep, progress: (done, total) => report?.({ step: 'writing', done, total }) });
     const libraryOf: Record<TopFolder, string> = { Movies: ids.movieLibraryId, TV: ids.tvLibraryId };
-    const due = withScans(store.get('scanDue'), [...changed].map((top) => libraryOf[top]), 'files-changed');
+    const due = withScans(store.get('scanDue'), changed.map((top) => libraryOf[top]), 'files-changed');
     store.put({ scanDue: due });
     const scanned = Object.keys(due).length > 0;
     if (scanned) {
+      report?.({ step: 'scanning' });
       await library.scan(due);
       store.put({ scanDue: {} });
     }

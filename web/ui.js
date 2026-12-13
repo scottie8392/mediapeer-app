@@ -1,4 +1,5 @@
 // The pieces more than one screen uses: escaping and numbers, pills, posters, names, the disk picture, form parts.
+import { posterUrl } from './posters.js';
 
 export const MARK = '<svg class="mark" viewBox="0 0 34 22" aria-hidden="true"><circle cx="11" cy="11" r="10" fill="#ff7a59"/><circle cx="23" cy="11" r="10" fill="#ffc69a" style="mix-blend-mode:multiply"/><circle cx="23" cy="11" r="10" fill="none" stroke="#ff7a59" stroke-width="2"/></svg>';
 
@@ -17,8 +18,14 @@ export const pill = (tone, text, dot = false) => `<span class="pill ${tone}">${d
 export const kindName = (kind) => (kind === 'jellyfin' ? 'Jellyfin' : 'Emby');
 export const day = (iso) => new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
-export const posterUrl = (key) => `api/poster/${encodeURIComponent(key).replace(/%3A/gi, ':')}`;
-export const poster = (s, key) => (s.noPoster.has(key) ? '' : `<img src="${esc(posterUrl(key))}" data-key="${esc(key)}" alt="" loading="lazy" decoding="async">`);
+// A tile's poster (posters.js): the <img> once it loaded, else a mark the page watches to load it when on screen.
+export const poster = (s, key) => {
+  const state = s.posters.status(key);
+  if (state === 'none') return '';
+  return state === 'ok' ? posterImg(key) : posterMark(key);
+};
+export const posterMark = (key) => `<span class="pw" data-poster="${esc(key)}"></span>`;
+export const posterImg = (key) => `<img src="${esc(posterUrl(key))}" data-poster="${esc(key)}" alt="" decoding="async">`;
 
 export function serverLabel(s) {
   const server = s.view?.server;

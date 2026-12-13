@@ -23,7 +23,12 @@ export type FakeArr = {
 const VIDEO = /\.(mkv|mp4|avi|m4v|ts|mov)$/i;
 const pad = (n: number) => String(n).padStart(2, '0');
 
-export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, known: { movies?: KnownMovie[]; series?: KnownSeries[] }): Promise<FakeArr> {
+// mounts: as an app in its own container sees the box, its paths (keys) for folders here (values), such as
+// { '/data': '/mnt/user/media' }; then it sees nothing else, and its root folder is rootOnArr. Without mounts it sees
+// the box as it is.
+export type Sight = { mounts?: Record<string, string>; rootOnArr?: string };
+
+export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, known: { movies?: KnownMovie[]; series?: KnownSeries[] }, sight: Sight = {}): Promise<FakeArr> {
   const key = `${kind}-key-0123456789abcdef`;
   const titles: any[] = [];
   const episodes: any[] = [];
@@ -32,6 +37,12 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
   const requests: FakeArr['requests'] = [];
   let next = 1;
   mkdirSync(root, { recursive: true });
+  // A folder as this app sees it, here; undefined when it can't.
+  const local = (seen: string): string | undefined => {
+    if (!sight.mounts) return seen;
+    const [at, to] = Object.entries(sight.mounts).find(([at]) => seen === `${at}/` || seen.startsWith(`${at}/`)) ?? [];
+    return at === undefined ? undefined : `${to}${seen.slice(at.length)}`;
+  };
 
   const server = createServer((req, res) => {
     let data = '';
@@ -48,18 +59,23 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
       const id = Number(/\/(\d+)$/.exec(url.pathname)?.[1]);
 
       if (route === 'GET /api/v3/system/status') return send(200, { appName: kind === 'radarr' ? 'Radarr' : 'Sonarr', version: kind === 'radarr' ? '7.0.3.10918' : '4.0.20.3014' });
-      // As Radarr 7.0.3 answers (measured 2026-12-12): a path without a trailing slash lists its parent's folders.
+      // As Radarr 7.0.3 answers (measured 2026-12-12): a path without a trailing slash lists its parent's folders; with
+      // includeFiles=true the files too.
       if (route === 'GET /api/v3/filesystem') {
         const path = q('path') ?? '';
         const folder = path.endsWith('/') ? path : `${dirname(path)}/`;
+        const here = local(folder);
         try {
-          const directories = readdirSync(folder, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.')).map((d) => ({ type: 'folder', name: d.name, path: `${folder}${d.name}/` }));
-          return send(200, { parent: `${dirname(folder)}/`, directories, files: [] });
+          if (here === undefined) throw new Error('not seen');
+          const all = readdirSync(here, { withFileTypes: true }).filter((d) => !d.name.startsWith('.'));
+          const directories = all.filter((d) => d.isDirectory()).map((d) => ({ type: 'folder', name: d.name, path: `${folder}${d.name}/` }));
+          const files = q('includeFiles') === 'true' ? all.filter((d) => d.isFile()).map((d) => ({ type: 'file', name: d.name, path: `${folder}${d.name}`, extension: extname(d.name), size: 1 })) : [];
+          return send(200, { parent: `${dirname(folder)}/`, directories, files });
         } catch {
           return send(200, { parent: `${dirname(folder)}/`, directories: [], files: [] });
         }
       }
-      if (route === 'GET /api/v3/rootfolder') return send(200, [{ id: 1, path: root }]);
+      if (route === 'GET /api/v3/rootfolder') return send(200, [{ id: 1, path: sight.rootOnArr ?? root }]);
       if (route === 'GET /api/v3/qualityprofile') return send(200, [{ id: 1, name: 'Any' }, { id: 4, name: 'HD-1080p' }]);
       if (route === 'GET /api/v3/languageprofile') return send(404);
       if (route === 'GET /api/v3/command/' + id) return send(200, commands.find((c) => c.id === id));

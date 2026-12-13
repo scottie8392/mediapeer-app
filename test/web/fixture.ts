@@ -12,6 +12,7 @@ import type { Ask, CopyKind, Reason, SaveSettings } from '../../src/domain.ts';
 import { linkProblem } from '../../src/link.ts';
 import type { FriendLink } from '../../src/link.ts';
 import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
+import type { Job, JobKind, Progress } from '../../src/jobs.ts';
 import type { ArrState, FriendLibrary, KeptRow, LibMovie, LibShow, View } from '../../src/view.ts';
 
 const WEB = fileURLToPath(new URL('../../web/', import.meta.url));
@@ -139,6 +140,8 @@ function base(): View {
     kept: [],
     keptSeasons: {},
     asks: [],
+    jobs: {},
+    syncing: null,
   };
 }
 
@@ -226,6 +229,8 @@ const VIEWS: Record<string, () => View> = {
     friend: { state: 'paired', name: FRIEND, online: true },
     lastSync: { at: at(2), ok: true, problems: [] },
     titles: { writing: false, ...counts },
+    // A new setup: neither is set up yet, so setup's last step looks for both.
+    arr: { radarr: NOT_SET_UP, sonarr: NOT_SET_UP },
   }),
   full: () => ({
     ...base(),
@@ -266,6 +271,10 @@ const VIEWS: Record<string, () => View> = {
   'link-not-shared': () => VIEWS['ts-unreached']!(),
   'link-offline': () => VIEWS['ts-unreached']!(),
   'link-not-answering': () => VIEWS['ts-unreached']!(),
+  // Alex's library while Alex's MediaPeer fails each poster once: the page tries again.
+  'posters-flaky': () => VIEWS.full!(),
+  // On Home after setup: Check now finds Alex has not shared their MediaPeer.
+  'home-not-shared': () => VIEWS['ts-offline']!(),
   'first-visit': () => VIEWS.full!(),
   'logged-out': () => VIEWS.full!(),
   // Whether the media server sees MediaPeer's folder: still asking, not seen (Check again finds it), a check that
@@ -275,11 +284,21 @@ const VIEWS: Record<string, () => View> = {
   'folders-error': () => ({ ...base(), server: linked(), folders: { state: 'unchecked', error: 'Emby did not answer: connect ECONNREFUSED 172.17.0.1:8096' } }),
   'folders-no-share': () => ({ ...base(), server: linked('jellyfin'), folders: { state: 'no-share' } }),
   'folders-lost': () => ({ ...VIEWS.full!(), folders: NOT_SEEN }),
+  // Long work under way (src/jobs.ts), frozen at one step: Add writing and then asking the server to scan, Move,
+  // Take titles out, Sync now, and a sync MediaPeer started itself while it writes. The page's own presses run a job
+  // that moves on with time (JOBS).
+  adding: () => ({ ...VIEWS.paired!(), jobs: { add: job('add', { step: 'writing', done: 4210, total: TOTAL }) } }),
+  'adding-scan': () => ({ ...VIEWS.paired!(), titles: { ...VIEWS.paired!().titles, writing: true, movieLibraryId: 'lib-movies', tvLibraryId: 'lib-shows' }, jobs: { add: job('add', { step: 'scanning' }) } }),
+  moving: () => ({ ...VIEWS.full!(), titles: { ...VIEWS.full!().titles, movieLibraryId: 'lib-kids' }, jobs: { move: job('move', { step: 'scanning' }) } }),
+  unhooking: () => ({ ...VIEWS.full!(), titles: { ...VIEWS.full!().titles, writing: false }, jobs: { unhook: job('unhook', { step: 'removing', done: 12480, total: TOTAL }) } }),
+  'sync-asked': () => ({ ...VIEWS.asks!(), jobs: { sync: job('sync', { step: 'reading' }) }, syncing: { step: 'reading' } }),
+  'sync-writing': () => ({ ...VIEWS.full!(), syncing: { step: 'writing', done: 120, total: 310 } }),
 };
 
 // What POST /api/link/check answers in a state; any other state's link is up.
 export const LINKS: Record<string, FriendLink> = {
   'link-not-shared': { state: 'not-shared', acceptedYours: true },
+  'home-not-shared': { state: 'not-shared', acceptedYours: false },
   'link-offline': { state: 'offline', machine: 'mediapeer-alex', expired: false, lastSeen: at(60 * 20) },
   'link-not-answering': { state: 'not-answering', machine: 'mediapeer-alex' },
 };
@@ -290,7 +309,50 @@ export const STATES: Record<string, () => View> = Object.fromEntries(Object.entr
 
 // ---------- the server
 
-type Session = { view: View; library: FriendLibrary; posts: { path: string; contentType: string | undefined; body: unknown }[]; auth: 'setup' | 'login' | 'in'; login: { user: string; password: string } };
+// posters: the poster calls, as many at once at most, and the keys asked for (the posters-flaky state fails each once).
+type Session = { view: View; library: FriendLibrary; posts: { path: string; contentType: string | undefined; body: unknown }[]; auth: 'setup' | 'login' | 'in'; login: { user: string; password: string }; running?: Running; arrFixed?: boolean; posters: { calls: number; now: number; most: number; asked: Set<string> } };
+
+// ---------- jobs
+
+const TOTAL = counts.movies + counts.episodes;
+let jobIds = 100;
+function job(kind: JobKind, progress: Progress): Job {
+  return { id: ++jobIds, kind, state: 'running', startedAt: at(1), progress };
+}
+// A job the page started, with its steps in time: each step lasts its ms (times MP_FIXTURE_JOB_SCALE), a counted one
+// counting up to total; then the job ends and end changes the view as the real work would.
+type Running = { job: Job; started: number; steps: [Progress['step'], number][]; total: number; end: () => void };
+const SCALE = Number(process.env.MP_FIXTURE_JOB_SCALE ?? 1);
+const JOBS: Record<JobKind, [Progress['step'], number][]> = {
+  add: [['folders', 600], ['writing', 3000], ['scanning', 800]],
+  move: [['folders', 800], ['scanning', 1000]],
+  unhook: [['folders', 500], ['scanning', 700], ['removing', 2000]],
+  sync: [['reading', 1000], ['checking', 500]],
+};
+function startJob(session: Session, kind: JobKind, end: () => void): Reply {
+  const running = session.running;
+  if (running && running.job.kind === kind && running.job.state === 'running') return { status: 202, json: { job: running.job } };
+  const started = job(kind, { step: JOBS[kind][0]![0] });
+  session.running = { job: started, started: Date.now(), steps: JOBS[kind], total: TOTAL, end };
+  session.view.jobs = { ...session.view.jobs, [kind]: started };
+  return { status: 202, json: { job: started } };
+}
+function advance(session: Session) {
+  const r = session.running;
+  if (!r || r.job.state !== 'running') return;
+  let left = Date.now() - r.started;
+  for (const [step, ms] of r.steps) {
+    const span = ms * SCALE;
+    if (left < span) {
+      const counted = step === 'writing' || step === 'removing';
+      r.job.progress = counted ? { step, done: Math.floor((r.total * left) / span), total: r.total } : { step };
+      return;
+    }
+    left -= span;
+  }
+  r.end();
+  Object.assign(r.job, { state: 'done', endedAt: new Date().toISOString(), progress: r.job.progress });
+}
 type Reply = { status: number; json: unknown };
 
 const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.txt': 'text/plain' };
@@ -300,7 +362,6 @@ const ok = (json: unknown): Reply => ({ status: 200, json });
 // Login and Radarr/Sonarr routes, as docs/step4-screens.md has them. Radarr's key is "radarr-key" and Sonarr's
 // "sonarr-key"; a saves folder is visible once it is "/data/mediapeer".
 const ARR_FOUND: Record<string, string> = { radarr: 'http://radarr:7878', sonarr: '' };
-const SAVES = '/mnt/user/mediapeer/saves';
 function authPost(session: Session, path: string, b: Record<string, unknown>): Reply | undefined {
   const v = session.view;
   const which = b.which === 'sonarr' ? 'sonarr' : 'radarr';
@@ -329,12 +390,22 @@ function authPost(session: Session, path: string, b: Record<string, unknown>): R
       if (!/^https?:\/\/\S+$/.test(String(b.url)) || String(b.url).includes('nowhere')) return ok({ ok: false, error: 'Nothing answered at that address.' });
       if (String(b.url).includes(which === 'radarr' ? 'sonarr' : 'radarr')) return ok({ ok: false, error: `That address is ${which === 'radarr' ? 'Sonarr' : 'Radarr'}, not ${name}.` });
       if (b.key !== `${which}-key`) return ok({ ok: false, error: `${name} said the API key is wrong.` });
-      if (b.saveRootOnArr !== '/data/mediapeer') {
-        const path = typeof b.saveRootOnArr === 'string' ? b.saveRootOnArr : SAVES;
-        return ok({ ok: false, error: `${name} can't see MediaPeer's saves folder at ${path}.`, needs: 'saveRootOnArr', path });
+      // Not typed: MediaPeer finds the saves folder. Radarr was given the media share as /data; Sonarr only /tv, until
+      // the Docker fix the page shows (the next Test and save finds it). Typed: seen when under /data or /mediapeer.
+      let savesAt: string;
+      if (typeof b.saveRootOnArr === 'string') {
+        if (!/^\/(data\/)?mediapeer/.test(b.saveRootOnArr)) return ok({ ok: false, error: `${name} can't see MediaPeer's saves folder at ${b.saveRootOnArr}.`, needs: 'saveRootOnArr', path: b.saveRootOnArr });
+        savesAt = b.saveRootOnArr;
+      } else if (which === 'radarr') {
+        savesAt = '/data/mediapeer/saved';
+      } else if (!session.arrFixed) {
+        session.arrFixed = true;
+        return ok({ ok: false, error: `${name} can't see MediaPeer's saves folder.`, needs: 'saveRootOnArr', roots: ['/tv'], tried: ['/mediapeer', '/media/mediapeer'], inShare: true });
+      } else {
+        savesAt = '/mediapeer/saved';
       }
-      v.arr[which] = { state: 'set-up', url: String(b.url), version: which === 'radarr' ? '5.14.0' : '4.0.10' };
-      return ok({ ok: true });
+      v.arr[which] = { state: 'set-up', url: String(b.url), version: which === 'radarr' ? '5.14.0' : '4.0.10', savesAt };
+      return ok({ ok: true, arr: v.arr[which] });
     case 'arr/remove':
       v.arr[which] = NOT_SET_UP;
       return ok({});
@@ -342,7 +413,8 @@ function authPost(session: Session, path: string, b: Record<string, unknown>): R
   return undefined;
 }
 
-function post(session: Session, state: string, path: string, body: unknown): Reply {
+// later: the page sent "Prefer: respond-async", so long work answers 202 with a job that moves on with time.
+function post(session: Session, state: string, path: string, body: unknown, later = false): Reply {
   const v = session.view;
   const b = isRecord(body) ? body : {};
   if (session.auth !== 'in' && !['auth/setup', 'auth/login', 'auth/logout'].includes(path)) return { status: 401, json: { error: 'Log in first.', login: true } };
@@ -383,14 +455,26 @@ function post(session: Session, state: string, path: string, body: unknown): Rep
     case 'link/check':
       return v.friend.state === 'paired' || typeof b.code === 'string' ? ok(linkOf(state, v)) : fail(409, 'Not paired yet.');
     case 'sync':
+      if (later) {
+        return startJob(session, 'sync', () => {
+          if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
+          v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
+        });
+      }
       if (LINKS[state]) return ok({});
       if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
       v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
       return ok({});
     case 'write-mode':
+      if (later) return startJob(session, 'add', () => (v.titles = { ...v.titles, writing: true, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) }));
       v.titles = { ...v.titles, writing: true, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) };
       return ok({ writeMode: { state: 'writing' } });
     case 'unhook':
+      if (later) {
+        const was = v.titles;
+        v.titles = { ...was, writing: false };
+        return startJob(session, 'unhook', () => (v.titles = { writing: false, movies: was.movies, shows: was.shows, episodes: was.episodes }));
+      }
       v.titles = { writing: false, movies: v.titles.movies, shows: v.titles.shows, episodes: v.titles.episodes };
       return ok({ foldersRemoved: 2, filesRemoved: 1281, refused: [] });
     case 'saves': {
@@ -436,6 +520,7 @@ function post(session: Session, state: string, path: string, body: unknown): Rep
       for (const [field, type] of Object.entries(kinds)) {
         if (!LIBRARIES.some((l) => l.id === b[field] && l.collectionType === type)) return fail(400, `${String(b[field])} is not a ${type} library on your server.`);
       }
+      if (later) return startJob(session, 'move', () => (v.titles = { ...v.titles, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) }));
       v.titles = { ...v.titles, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) };
       return ok({ movieLibraryId: v.titles.movieLibraryId, tvLibraryId: v.titles.tvLibraryId });
     }
@@ -476,7 +561,10 @@ export function detailsFor(v: View): string {
 function get(session: Session, path: string): Reply {
   if (path === 'auth') return ok(session.auth === 'in' ? { state: 'in', user: session.login.user } : { state: session.auth });
   if (session.auth !== 'in') return { status: 401, json: { error: 'Log in first.', login: true } };
-  if (path === 'view') return ok(session.view);
+  if (path === 'view') {
+    advance(session);
+    return ok(session.view);
+  }
   if (path === 'library') return ok(session.library);
   if (path === 'libraries') return ok(LIBRARIES);
   if (path === 'users') return ok(USERS);
@@ -510,7 +598,7 @@ export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STA
     let s = sessions.get(state);
     if (!s) {
       const auth = state === 'first-visit' ? 'setup' : state === 'logged-out' ? 'login' : 'in';
-      sessions.set(state, (s = { view: STATES[state]!(), library: makeLibrary(), posts: [], auth, login: { user: 'Sam', password: 'correct horse' } }));
+      sessions.set(state, (s = { view: STATES[state]!(), library: makeLibrary(), posts: [], auth, login: { user: 'Sam', password: 'correct horse' }, posters: { calls: 0, now: 0, most: 0, asked: new Set() } }));
     }
     return s;
   };
@@ -530,8 +618,19 @@ export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STA
       } else if (path.startsWith('api/poster/')) {
         const key = decodeURIComponent(path.slice('api/poster/'.length));
         const t = [...session.library.movies, ...session.library.shows].find((x) => x.key === key);
+        const p = session.posters;
+        const first = !p.asked.has(key);
+        p.calls++;
+        p.asked.add(key);
+        p.most = Math.max(p.most, ++p.now);
+        // A friend's MediaPeer takes its time (MP_FIXTURE_POSTER_MS); in posters-flaky it fails each poster once.
+        await new Promise((r) => setTimeout(r, Number(process.env.MP_FIXTURE_POSTER_MS ?? 0)));
+        p.now--;
         if (!t || Number(key.split(':')[2]) % 7 === 3) return sendJson(res, fail(404, 'No poster.'));
+        if (state === 'posters-flaky' && first) return sendJson(res, fail(503, "Alex's MediaPeer did not answer."));
         res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' }).end(posterSvg(t.title, key));
+      } else if (path === '__posters') {
+        sendJson(res, ok({ calls: session.posters.calls, most: session.posters.most, asked: session.posters.asked.size }));
       } else if (path === '__posts') {
         sendJson(res, ok(session.posts));
       } else if (path.startsWith('api/') && req.method === 'POST') {
@@ -540,8 +639,12 @@ export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STA
         session.posts.push({ path: path.slice(4), contentType, body });
         if (!contentType?.startsWith('application/json')) return sendJson(res, fail(415, 'Send JSON.'));
         if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return sendJson(res, fail(403, 'Wrong origin.'));
-        await new Promise((r) => setTimeout(r, 150));
-        sendJson(res, post(session, state, path.slice(4), body));
+        // A check of the link takes seconds, so its steps show while it runs (MP_FIXTURE_LINK_MS).
+        const slow = ['pair/redeem', 'link/check'].includes(path.slice(4)) ? Number(process.env.MP_FIXTURE_LINK_MS ?? 150) : 150;
+        await new Promise((r) => setTimeout(r, slow));
+        const reply = post(session, state, path.slice(4), body, /respond-async/.test(String(req.headers.prefer ?? '')));
+        if (reply.status === 202) res.setHeader('preference-applied', 'respond-async');
+        sendJson(res, reply);
       } else if (path.startsWith('api/')) {
         sendJson(res, get(session, path.slice(4)));
       } else {

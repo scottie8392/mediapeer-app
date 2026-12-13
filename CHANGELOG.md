@@ -6,6 +6,26 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.8] - 2026-12-13
+
+### Changed
+
+- Adding your friend's titles is about 7 times faster on an Unraid share and about 50 times faster on a cache drive: MediaPeer records pointers in batches of 500 instead of one at a time, and makes 3 file calls per pointer instead of 10. 2,000 titles take about 15 seconds instead of about 2 minutes.
+- MediaPeer's page, the peer listener and playing titles keep answering while pointers are written and while a big library syncs. Before, a sync of 20,000 episodes held everything for up to 2 s at a time, and each refresh of the page for about 0.4 s on an Unraid share.
+- A sync reads your library while your friend's comes, instead of one after the other: about a second quicker for each sync when your friend's MediaPeer is far away.
+- The catalogs and the plan of the last sync are files in `snapshots` in MediaPeer's data folder, written in the background, instead of rows in `mediapeer.db`. The first start of this version moves them there.
+- **Add to my Emby**, **Move**, **Take titles out** and **Sync now** show what they are doing, with a count and a bar while titles are added or taken out, such as **Adding Sam's titles: 4,210 of 20,015**, then **Asking Emby to look at the new folder…**. Before, the button said **Adding…** for minutes. The work carries on if you leave or reload the page, and the page shows where it is when you come back. Pressing twice never runs it twice.
+- Connecting shows both Tailscale shares before the code, for whoever makes it and whoever types it in, and again on Home while you wait: share your MediaPeer with your friend, accept their invite, and both of you do both. Connect shows each check while it runs (finding the machine, reaching it, asking MediaPeer), and the one that failed with what to do, such as **Your friend hasn't shared their MediaPeer with you yet**.
+- The library pickers in setup's **Where should Sam's titles go?** and on Settings' **Where titles show** are one width and line up, on a computer and on a phone, where each sits under its label.
+- Setting up Radarr or Sonarr finds where each sees MediaPeer's saves folder, such as **Radarr sees MediaPeer's saves folder at /data/mediapeer/saved**, instead of asking you to type it. When one can't see it, the page shows its root folders and the Docker path to add. Radarr and Sonarr may see it at different paths.
+- A poster that does not load is tried again later (after 15 s, 1 min, 4 min, then every 15 min, and at once when your friend is back online) instead of staying blank until the page is reloaded. Posters load four at a time, only those on screen, so a long library no longer floods your friend's MediaPeer, and a redraw of the page no longer starts a loading poster over.
+
+### Added
+
+- A last setup step, **Keep Sam's titles safe**, while the titles are added: what happens if Sam deletes one (**Copy ahead** is picked for you), whose hearts and watching count, the drive space copies may take, and Radarr and Sonarr, found for you with **Use this one** and a box for the API key. Each part has **Set up later in Settings**; **Continue** finishes setup. Before, these waited unseen in Settings, and nothing was copied until you found them.
+- **Link to <friend>** with **Check now** on Home's Health card and on Sharing. When the last sync did not reach your friend, Home checks by itself and says why, such as **Sam hasn't shared their MediaPeer with you yet**, in place of a guess.
+- `Prefer: respond-async` on `POST /api/write-mode`, `/api/titles/move`, `/api/unhook` and `/api/sync`: the call answers at once with its job, and `GET /api/view` has `jobs` and `syncing`. See "Long work and its progress" in docs/reference.md.
+
 ## [0.5.0-beta.7] - 2026-12-12
 
 ### Changed
@@ -108,7 +128,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.7...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.8...HEAD
+[0.5.0-beta.8]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.7...v0.5.0-beta.8
 [0.5.0-beta.7]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.6...v0.5.0-beta.7
 [0.5.0-beta.6]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...v0.5.0-beta.6
 [0.5.0-beta.5]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...v0.5.0-beta.5

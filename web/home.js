@@ -1,7 +1,9 @@
 // Home.
 import { foldersFound, foldersRow, foldersTrouble } from './folders.js';
+import { progressBlock, running } from './jobs.js';
 import { isSaved, keptGroups, keptRow, showLine } from './kept.js';
-import { shareSteps, tailscaleRow, unreachableHelp } from './tailscale.js';
+import { friendCheck, linkRow } from './link.js';
+import { tailscaleRow, twoWayShare, unreachableHelp } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, until } from './ui.js';
 
 const ASK_DAYS = 7;
@@ -48,18 +50,20 @@ export function home(s) {
 function healthCard(s, problems) {
   const v = s.view;
   const sv = serverLabel(s);
-  const f = esc(friendName(v));
-  const online = v.friend.online;
+  // Sync now shows its sync step by step; a sync MediaPeer started itself shows its count only while it writes.
+  const asked = running(v, 'sync');
+  const syncing = asked?.progress ?? v.syncing;
+  const counting = asked || (syncing && (syncing.step === 'writing' || syncing.step === 'removing'));
   const rows = [
-    ['Link to ' + f, online === true ? pill('ok', 'Online') : online === false ? pill('bad', 'Offline') : pill('warn', 'Not checked yet')],
-    ['Last sync', v.lastSync ? `<span class="mut">${ago(v.lastSync.at, s.now)}</span>${v.lastSync.ok ? '' : pill('bad', 'Problems')}` : '<span class="mut">Not yet</span>'],
+    ['Last sync', syncing ? pill('warn', 'Syncing now') : v.lastSync ? `<span class="mut">${ago(v.lastSync.at, s.now)}</span>${v.lastSync.ok ? '' : pill('bad', 'Problems')}` : '<span class="mut">Not yet</span>'],
     [`Your ${sv}`, pill('ok', 'Linked')],
     foldersRow(s),
     ['Drive space', diskPill(v)],
     tailscaleRow(v),
   ].filter(Boolean);
-  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
-  return `<div class="card"><h2>Health</h2>${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${foldersTrouble(s)}${trouble}</div>`;
+  const now = counting ? progressBlock(s, 'sync', syncing) : '';
+  const trouble = problems.length && !asked ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${friendCheck(s)?.result ? '' : unreachableHelp(s)}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
+  return `<div class="card"><h2>Health</h2>${linkRow(s)}${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${now}${foldersTrouble(s)}${trouble}</div>`;
 }
 
 function diskPill(v) {
@@ -87,7 +91,7 @@ function waitingHome(s) {
     <div class="btns">${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"')}</div>`;
   const row = ([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`;
   const ts = tailscaleRow(v);
-  const inTailscale = v.tailscale.state === 'running' ? `<div class="card"><h2>Then in Tailscale</h2>${shareSteps(s)}</div>` : '';
+  const inTailscale = twoWayShare(s);
   return `<div class="scr"><h1>Home</h1><p class="sub">Setup is done. Waiting for your friend to join.</p>
   <div class="cols"><div><div class="card"><h2>Waiting for your friend</h2>${codeCard}</div>${inTailscale}</div>
   <div><div class="card"><h2>Health</h2>${row([`Your ${sv}`, pill('ok', 'Linked')])}${row(foldersRow(s))}${row(['Your friend', pill('warn', "Hasn't joined yet")])}${ts ? row(ts) : ''}${foldersTrouble(s)}</div></div></div></div>`;

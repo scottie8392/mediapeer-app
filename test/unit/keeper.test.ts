@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Reason, SaveRecord, SaveStatus } from '../../src/domain.ts';
 import { copyKind, deleteCopy, fileOf, planKeep } from '../../src/keeper.ts';
+import { removeLeftovers } from '../../src/pointers.ts';
 import type { FileFacts, KeepInput, KeepPlan } from '../../src/keeper.ts';
 import type { Care } from '../../src/protector.ts';
 
@@ -132,7 +133,7 @@ test("a copy's file is MediaPeer's only as a plain file inside the save folder, 
   }
 });
 
-test('the delete looks at the file last: one not MediaPeer\'s stays; MediaPeer\'s goes with the folders it leaves empty, never one holding another copy', () => {
+test('the delete looks at the file last: one not MediaPeer\'s stays; MediaPeer\'s goes with the folders it leaves empty, never one holding another copy', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mediapeer-keeper-'));
   try {
     const base = join(dir, 'saves');
@@ -145,17 +146,24 @@ test('the delete looks at the file last: one not MediaPeer\'s stays; MediaPeer\'
     writeFileSync(join(base, 'Movies/Up (2009)/Up (2009).nfo'), 'the server wrote this');
     const facts = (relPath: string) => lstatSync(join(base, relPath));
     const none = () => false;
+    // As the offload does it: the delete, then the server's files and the folders left empty.
+    const remove = async (relPath: string, mtimeMs: number, holds: (folder: string) => boolean) => {
+      const deleted = deleteCopy(base, relPath, 10, mtimeMs);
+      if (deleted !== 'not-ours') await removeLeftovers(base, join(base, relPath), holds);
+      return deleted;
+    };
 
     const { mtimeMs } = facts(up);
     appendFileSync(join(base, up), 'more');
-    assert.equal(deleteCopy(base, up, 10, mtimeMs, none), 'not-ours');
+    assert.equal(await remove(up, mtimeMs, none), 'not-ours');
     assert.equal(facts(up).size, 14, 'left as it is');
 
     const lost1 = facts(lost(1)).mtimeMs;
-    assert.equal(deleteCopy(base, lost(1), 10, lost1, (folder) => folder === 'TV/Lost (2004)/Season 01' || folder === 'TV/Lost (2004)'), 'deleted');
+    assert.equal(await remove(lost(1), lost1, (folder) => folder === 'TV/Lost (2004)/Season 01' || folder === 'TV/Lost (2004)'), 'deleted');
     assert.deepEqual([existsSync(join(base, lost(1))), existsSync(join(base, lost(2)))], [false, true], 'the season folder holds another copy');
-    assert.equal(deleteCopy(base, lost(1), 10, lost1, none), 'missing');
-    assert.equal(deleteCopy(base, lost(2), 10, facts(lost(2)).mtimeMs, none), 'deleted');
+    assert.equal(await remove(lost(1), lost1, none), 'missing');
+    assert.deepEqual([existsSync(join(base, lost(2)))], [true], 'a delete already done takes nothing else');
+    assert.equal(await remove(lost(2), facts(lost(2)).mtimeMs, none), 'deleted');
     assert.deepEqual([existsSync(join(base, 'TV/Lost (2004)')), existsSync(join(base, 'TV'))], [false, true], 'its empty folders go; TV stays');
   } finally {
     rmSync(dir, { recursive: true, force: true });

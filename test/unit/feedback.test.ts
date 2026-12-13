@@ -171,7 +171,7 @@ const CONFIG = ['nas-Brannock', 'http://nas-brannock.tail9a8b.ts.net:8788', '/mn
 
 function plant(store: Store) {
   store.put(STATE);
-  for (const p of pointers) store.recordPointer({ relPath: p.relPath, itemKey: p.itemKey, playUrl: p.playUrl, mtime: p.mtime, writtenAt: '2026-12-11T00:00:00.000Z' });
+  store.changePointers(pointers.map((p) => ({ relPath: p.relPath, record: { relPath: p.relPath, itemKey: p.itemKey, playUrl: p.playUrl, mtime: p.mtime, writtenAt: '2026-12-11T00:00:00.000Z' } })), []);
   for (const r of saves) store.saves.put(r);
   for (const a of asks) store.asks.put(a);
   store.carries.put(carry);

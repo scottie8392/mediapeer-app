@@ -41,9 +41,10 @@ export type Config = {
   feedbackRepo?: string;
 };
 
-export type Loop = Pick<SyncLoop, 'syncNow' | 'quickCheck' | 'serial' | 'kickSaver'>;
+export type Loop = Pick<SyncLoop, 'syncNow' | 'progress' | 'quickCheck' | 'serial' | 'kickSaver'>;
 export type Reply = { status: number; json?: unknown; file?: { data: Buffer; type: string }; headers?: Record<string, string> };
-type Request = { body: unknown; authorization: string | undefined; who: Who; remote: string | undefined };
+// prefer: the Prefer header; "respond-async" asks long work to answer at once (adminApp.ts, jobs.ts).
+type Request = { body: unknown; authorization: string | undefined; who: Who; remote: string | undefined; prefer: string | undefined };
 export type Handler = (req: Request) => Promise<Reply>;
 export type Streamer = (req: IncomingMessage, res: ServerResponse, path: string) => Promise<void>;
 
@@ -78,7 +79,9 @@ export function listen(routes: Record<string, Handler>, streamers: Record<string
     let reply: Reply;
     try {
       const handler = routes[`${req.method} ${path}`];
-      reply = handler ? await handler({ body: await readJson(req), authorization: req.headers.authorization, who: verdict, remote: req.socket.remoteAddress }) : { status: 404, json: { error: 'Not found.' } };
+      reply = handler
+        ? await handler({ body: await readJson(req), authorization: req.headers.authorization, who: verdict, remote: req.socket.remoteAddress, prefer: [req.headers.prefer].flat().join(',') || undefined })
+        : { status: 404, json: { error: 'Not found.' } };
     } catch (err) {
       reply = errorReply(err);
     }

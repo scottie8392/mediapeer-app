@@ -48,6 +48,8 @@ The other commands call the admin API of a running `mediapeer serve` at `MEDIAPE
 
 `POST /api/link/check` checks the link to your friend's MediaPeer in seconds, without a sync: send `{}` for the friend you are paired with, or `{"code": "..."}` for the MediaPeer that made a code. Its `state` is the first step that fails, in the order a call takes them: `not-signed-in` (this MediaPeer's own Tailscale is signed out), `not-shared` (the friend's machine is not among this machine's Tailscale peers; `acceptedYours` is true when they did accept your share), `offline` (Tailscale says it is offline or its key expired, and it does not answer a `tailscale ping`), `no-path` (Tailscale says it is online, but it does not answer a ping), `not-answering` (it answers a ping, but MediaPeer on it does not answer within 8 s), or `ok`. `machine` is its name in Tailscale. The Tailscale steps run only with MediaPeer's own Tailscale and a friend at a Tailscale address; otherwise only whether MediaPeer answers. `pair-redeem` (`POST /api/pair/redeem`) runs the same check first: a link that is not `ok` answers 502 at once, with `reason: "unreachable"`, what to do as `error`, and the check as `link`. Both MediaPeers start a sync as soon as they are paired.
 
+The page uses the check in four places. Connect shows its steps while it runs, and the step that failed with what to do. Setup's connection check runs it before Continue. Home's Health card and Sharing have **Link to <friend>** with **Check now**: it says whether the last sync reached the friend, or what the check found, step by step. Home runs the check once by itself when the last sync did not reach the friend, so it says why. A check's answer stands until a sync newer than it.
+
 ## What the `mediapeer` user sees
 
 Setup makes one hidden `mediapeer` user on your media server. It is not an administrator and cannot delete. Remote access is on: only MediaPeer knows its random password, and friends never reach the media server directly.
@@ -84,6 +86,29 @@ These rules keep MediaPeer to its own files:
 - Any other file stays, such as a subtitle you added, and so does the folder that holds it. MediaPeer deletes a folder only when nothing else is left in it.
 - It refuses any path that leaves its `Movies` or `TV` folder, and never follows a link.
 - Each pointer gets your friend's "date added" as its file date, again after every rewrite, so a thousand new pointers stay out of "Recently added".
+- A pointer is written to a hidden temporary file beside it, then takes its place, so a pointer is never half-written.
+- MediaPeer works in batches of 500 pointers. Before a batch, it notes in its database which pointers it is about to write or remove. After the batch, it records what it did and clears the note, in one step. If MediaPeer stops partway, as in a crash or a power cut, the next run first settles the note by what is on disk: a pointer that holds its link is recorded, one that is gone is forgotten and its server files go with it, and a leftover temporary file is deleted. Only then does it plan what to write.
+- Writing never holds up the page, the peer listener or a playing title: every file step waits for the disk without stopping MediaPeer's other work.
+
+## Long work and its progress
+
+Four calls can take minutes on a big library: `POST /api/write-mode` (Add), `POST /api/titles/move` (Move), `POST /api/unhook` (Take titles out) and `POST /api/sync` (Sync now). Each runs as a job. Called as before, the call answers when the work ends, as the `mediapeer` commands wait. Called with the header `Prefer: respond-async`, as the page calls it, it answers `202` at once with `{ "job": ... }` and the header `Preference-Applied: respond-async`, and the work goes on.
+
+- One job of each kind runs at a time. The same call while one runs joins it and answers the same job, so a second press never runs the work twice.
+- `GET /api/view` has `jobs`: the latest job of each kind since MediaPeer started, as `{ id, kind, state, startedAt, endedAt, progress, error }`. `state` is `running`, `done` or `failed`, with the failure's words in `error`. `progress` is `{ step, done, total }`, `step` one of `waiting` (behind other work), `folders` (adding MediaPeer's folders to libraries or taking them out), `reading` (the two catalogs), `writing` or `removing` (pointers, `done` of `total`), `scanning` (asking the media server to look) and `checking` (what people hearted and are watching).
+- `GET /api/view` also has `syncing`: where the full sync under way is, as the same `progress`, or `null`. It is there for any sync, also one MediaPeer started on its own.
+- The page reads its view every second while a job runs. It shows the job in place of its button: Add's count and bar sit at the top of setup's last step (**Keep <friend>'s titles safe**), which opens when Add is pressed and stays until its **Continue**, also after a reload (once Add has ended, in the same browser tab); Settings shows Move and Take titles out; Home's Health card shows Sync now, and the count of any sync while it writes pointers.
+
+## Keeping MediaPeer answering
+
+The page, the admin API, the peer listener and `/play` share one Node.js event loop with the syncs and the writing. Long work gives them a turn at least every 200 ms or so:
+
+- Pointers are written as described in "Writing pointers": each file step waits for the disk in the background.
+- A sync reads your server's catalog while your friend's comes, and gives way between its long steps: reading each catalog, planning, and recording.
+- The last catalogs read from both servers and the plan are kept in memory, and each is a file of its own in `MEDIAPEER_DATA/snapshots`, written in the background: to a temporary name, flushed to disk, then renamed to `<name>.<n>.json`, `n` counting up. At start, MediaPeer reads the highest `n` of each that reads and deletes the rest. A file is written only when what it holds changed. Before 0.5.0-beta.8 these were rows in `mediapeer.db`, and replacing the plan of 20,000 titles took about 2 s on an Unraid share, with nothing else answered meanwhile; the first start of beta 8 moves them to their files.
+- Every other value in `mediapeer.db` is read from the disk once, then served from memory. Only `mediapeer serve` opens the database.
+
+Measured with 1,000 movies and 20,000 episodes, the store and the folder on an Unraid share (`/mnt/user`), on 0.5.0-beta.7 and then this version: the longest time a sync held the event loop went from 0.8 to 2.3 s to about 0.2 s, and each `GET /api/view` the page makes every few seconds from about 0.4 s to under 0.06 s.
 
 ## Write only some pointers (test and advanced use)
 
@@ -111,6 +136,8 @@ When your server opens a pointer's link, your MediaPeer asks your friend's Media
 ## Saving copies
 
 A friend title is **protected** while anyone it counts for has hearted it, or is watching it: part-way through, or an episode of a show they played in the last 30 days. By default that is every administrator on your server. Hearting a show or a season protects all its episodes.
+
+Setup's last step, **Keep <friend>'s titles safe**, opens while Add runs and shows what Settings' **Keep safe** and **Drive space** show, with the same calls: the delete rule (`POST /api/settings {"save": {"mode"}}`), whose hearts and watching count (`{"protect": {"userIds"}}`, from `GET /api/users`), the limit for copies (`{"save": {"limitBytes"}}`), and Radarr and Sonarr, each looked for once with `POST /api/arr/find` and set up with `POST /api/arr/connect`. Each part can be put off until Settings. **Copy ahead** shows picked; **Continue** saves it (`{"save": {"mode": "save", "enabled": true}}`) unless **Ask me after** was picked or the part was put off, and nothing is copied until a choice is saved.
 
 Saved copies go in the save folder ([MediaPeer's folders](#mediapeers-folders)). Named outright, it must not be inside the pointer folder, nor the pointer folder inside it.
 
@@ -145,7 +172,9 @@ In either mode, when a title that was protected at the last sync is gone from yo
 
 ### Radarr and Sonarr
 
-Set them up on the admin page, under Settings: each "not set up" chip opens a form. "Find" tries the usual addresses (`http://radarr:7878`, `localhost`, `host.docker.internal`, and your media server's host; Sonarr the same on 8989). The API key is in Radarr or Sonarr under Settings, General. "Test and save" keeps them only when the key works, the address is that app, and it sees the save folder. When it sees the save folder at another path than MediaPeer does, the form asks for that path. Each sync uses what is set up then, with no restart. Removing one leaves the copies it has already taken where they are.
+Set them up on the admin page, under Settings: each "not set up" chip opens a form. "Find" tries the usual addresses (`http://radarr:7878`, `localhost`, `host.docker.internal`, and your media server's host; Sonarr the same on 8989). The API key is in Radarr or Sonarr under Settings, General. "Test and save" keeps them only when the key works, the address is that app, and it sees the save folder. Each sync uses what is set up then, with no restart. Removing one leaves the copies it has already taken where they are.
+
+MediaPeer finds where each app sees the save folder, the way it finds where the media server sees its folder. It writes a check file in its folder in the media share (or in the save folder, when that was named outright), reads the app's root folders (`GET /api/v3/rootfolder`), and asks the app to list `mediapeer` under each folder above them, longest first, down to `/`, then the folder where MediaPeer sees it (`GET /api/v3/filesystem?path=<folder>/&includeFiles=true`). The first listing that shows the file wins, and the file is deleted. All of these are GET calls. A Radarr whose root folder is `/data/movies` and that sees the media share as `/data` sees the save folder at `/data/mediapeer/saved`. That path is kept for that app only (`savesAt`, also in `GET /api/view`'s `arr`), so Radarr and Sonarr may see it at different paths. When an app sees it nowhere MediaPeer looked, Test and save answers 400 with `needs: "saveRootOnArr"`, the app's `roots` and the folders `tried`; the page shows them with the Docker path to add, and a box to type the path instead (`saveRootOnArr` in the body, checked as it is).
 
 `MEDIAPEER_RADARR_*`, `MEDIAPEER_SONARR_*` and `MEDIAPEER_SAVE_ROOT_ON_ARR` still work: at each start they fill in a server the page has not set up. One removed on the page comes back at the next start while its variables are still set.
 
@@ -158,7 +187,7 @@ With Radarr or Sonarr set up and `save.handoff` on, each saved copy is handed ov
 
 MediaPeer and Radarr/Sonarr must run as the same user (on Unraid, PUID 99 and PGID 100) so the hand-over can move files out of the save folder.
 
-Radarr and Sonarr must see the save folder, at the path the page asked for (or `MEDIAPEER_SAVE_ROOT_ON_ARR`) when they see it at another path than MediaPeer does. Their root folders should be folders of the libraries MediaPeer writes into, so one scan sees the file move.
+Radarr and Sonarr must see the save folder: at the path MediaPeer found or was given for each, else at `MEDIAPEER_SAVE_ROOT_ON_ARR`, else where MediaPeer sees it. Their root folders should be folders of the libraries MediaPeer writes into, so one scan sees the file move.
 
 `settings-set` takes the parts you want to change; it refuses anything else.
 
@@ -190,6 +219,8 @@ The admin page is at `http://<your box>:8789`, on your home network. Like Radarr
 
 The page's calls: `GET /api/auth` answers `{state: "setup" | "login" | "in", user?}`; `POST /api/auth/setup` and `POST /api/auth/login` take `{"user", "password"}`; `POST /api/auth/logout`; `POST /api/auth/password {"current", "password"}`. Without a session every other call answers 401 `{"error", "login": true}`.
 
+Posters: `GET /api/poster/<key>` relays a movie's or show's poster from your friend's MediaPeer (`/api/peer/image/<key>`, about 300 px wide, from the libraries shared with you), with `cache-control: max-age=86400`; 404 when the title has none, 503 when your friend's MediaPeer did not answer. The page loads them itself (`web/posters.js`): four at a time, only the tiles on screen, and draws a poster once it is in the browser's cache, so a redraw never starts one over. A 404 shows the title's name and is asked again after 30 minutes; any other failure is tried again after 15 s, 1 min, 4 min, then every 15 min, and at once when your friend comes back online.
+
 ## Link with an existing token (test and advanced use)
 
 `link-existing` links MediaPeer with a token for a user that already exists, such as a limited user your friend made for you on their Jellyfin. MediaPeer makes no user and gets no API key. It shares the libraries that user can see. A server linked this way can serve titles to a friend, but cannot have writing turned on. On Emby 4.10, put `user_id` in the token file, because Emby cannot say which user a bare token belongs to.
@@ -198,7 +229,7 @@ The page's calls: `GET /api/auth` answers `{state: "setup" | "login" | "in", use
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `MEDIAPEER_DATA` | `./data` | Folder for `mediapeer.db` (mode 600) |
+| `MEDIAPEER_DATA` | `./data` | Folder for `mediapeer.db` and `snapshots/` (mode 600) |
 | `MEDIAPEER_BIND` | `0.0.0.0` | Address of the peer listener |
 | `MEDIAPEER_PORT` | `8788` | Port of the peer listener |
 | `MEDIAPEER_ADMIN_BIND` | `0.0.0.0` | Address of the admin page and API: every address, so your home network reaches the login |

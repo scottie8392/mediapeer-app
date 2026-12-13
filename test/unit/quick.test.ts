@@ -33,7 +33,7 @@ function countWrites(store: Store): () => number {
       };
     }
   };
-  wrap(store, ['put', 'recordPointer', 'forgetPointer']);
+  wrap(store, ['put', 'changePointers']);
   for (const records of [store.saves, store.carries, store.asks]) wrap(records, ['put', 'drop']);
   return () => n;
 }

@@ -180,7 +180,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       const app = createPeerApp(
         store,
         { name: 'it', publicUrl: async () => 'http://127.0.0.1:9', peerPort: 9, playBase: () => 'http://127.0.0.1:9', folders: mediaFolders(store, { from: 'none' }) },
-        { syncNow: idle, quickCheck: async () => undefined, serial: (work) => work(), kickSaver: () => undefined },
+        { syncNow: idle, progress: () => undefined, quickCheck: async () => undefined, serial: (work) => work(), kickSaver: () => undefined },
       );
       await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
       try {

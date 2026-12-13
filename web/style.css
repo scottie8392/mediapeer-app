@@ -72,7 +72,7 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .post{display:flex;flex-direction:column;gap:8px}
 .art{aspect-ratio:2/3;border-radius:12px;position:relative;overflow:hidden;background:var(--pane2);box-shadow:0 8px 22px rgb(0 0 0 / .3);transition:transform .15s}
 .art:hover{transform:translateY(-3px)}
-.art img,.th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}
+.art img,.th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1}.pw{position:absolute;inset:0}
 .art .ph{position:absolute;inset:0;display:grid;place-items:center;padding:14px;text-align:center;font-weight:700;font-size:14px;color:var(--mut);background:linear-gradient(160deg,var(--pane2),var(--accs))}
 .art .pill{position:absolute;top:8px;left:8px;z-index:2;background:rgb(0 0 0 / .65);color:#fff}
 .post b{font-size:14px;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.5em}
@@ -82,6 +82,8 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .more-link{font-weight:700;font-size:14px}
 .q{width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:var(--pane2);color:var(--mut);font-weight:800;cursor:pointer;flex:none;padding:0}
 .row .grow>b+.mut{display:block}
+/* The library pickers, in setup and on Settings: one width, lined up at the right; under their label on a phone. */
+.row select.pick{flex:0 0 240px;width:240px;text-overflow:ellipsis}
 .row.set{min-height:48px}.row.set>.grow{flex:1 1 120px}.row.set .grow>b+.mut{display:inline}
 .tick{width:20px;text-align:center;color:var(--ok);font-weight:800;flex:none;line-height:1.4}
 .set .grow b,.name{display:inline-flex;align-items:center;gap:4px 8px;flex-wrap:wrap}
@@ -103,6 +105,7 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .chip-btn.off{color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}.chip-btn[aria-expanded=true] i{transform:rotate(90deg)}
 .arrform{margin:0 0 4px 32px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--pane2);gap:10px}.arrform .inp{background:var(--pane)}.arrform .lab{margin:2px 0 -6px}
 .arrform.okbox{border-color:var(--ok);background:var(--okbg)}
+.part .arrform{margin-left:0}
 .slim-form{gap:10px;padding:4px 0 8px}
 .auth{max-width:440px;margin-top:6vh;gap:14px}.auth .lab{margin:2px 0 -8px}
 .opts{display:flex;flex-wrap:wrap;gap:0 18px}.opt{display:inline-flex;align-items:center;gap:8px;min-height:36px;cursor:pointer;white-space:nowrap}
@@ -119,6 +122,8 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .fold{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--mut);white-space:nowrap}.fold i{font-style:normal;font-size:20px;transition:transform .15s}[aria-expanded=true] .fold i{transform:rotate(90deg)}
 .eps{margin:0 0 8px 52px;border-left:2px solid var(--line);padding-left:14px}.eps .row{min-height:44px}
 .bar{display:block;height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.job{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--pane2)}.job>span:first-child{font-weight:600}
+.bar.busy i{width:35%;animation:job-slide 1.4s ease-in-out infinite}@keyframes job-slide{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
 .badbox{border:1px solid var(--bad);background:var(--badbg);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
 .okbox{border:1px solid var(--ok);background:var(--okbg);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}
 .warnbox{border:1px solid var(--warn);background:var(--warnbg);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:8px}.warnbox b{color:var(--warn)}
@@ -143,4 +148,5 @@ dialog::backdrop{background:rgb(0 0 0 / .6);overflow:hidden;overscroll-behavior:
  .posters{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.toast{bottom:92px}.errbar{bottom:148px}
  .eps{margin-left:8px}.arrform{margin-left:0}
  .fb-phone{display:block;text-align:center;padding:0 16px 24px}
+ .row select.pick{flex:1 1 100%;width:100%}
 }

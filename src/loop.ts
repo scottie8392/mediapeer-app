@@ -2,6 +2,7 @@ import type { SyncResult } from './domain.ts';
 import type { Roots } from './folders.ts';
 import { markChanged } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
+import type { Progress, Report } from './jobs.ts';
 import { copyKind } from './keeper.ts';
 import { careClient } from './mediaserver.ts';
 import { countedUsers, fingerprint, readCare } from './protector.ts';
@@ -55,8 +56,10 @@ export async function careChanged(store: Store, pointers: PointerConfig | undefi
 // quickCheck: one quick check now, in the lane; undefined when it found nothing changed. force: a quick run whatever
 // changed, as after Stream instead. kickSaver: wakes the saver, which starts the first time saved copies have a
 // folder and copies outside the lane, so syncs never wait on a copy.
+// syncNow's report hears where the sync it waits on is; progress is where the full sync under way is, if one is.
 export type SyncLoop = {
-  syncNow(): Promise<SyncResult>;
+  syncNow(report?: Report): Promise<SyncResult>;
+  progress(): Progress | undefined;
   quickCheck(force?: boolean): Promise<SyncResult | undefined>;
   serial<T>(work: () => Promise<T>): Promise<T>;
   kickSaver(): void;
@@ -65,7 +68,8 @@ export type SyncLoop = {
 
 export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   const roots = opts.roots ?? ((): Roots => ({}));
-  let running: { result: Promise<SyncResult>; started: boolean } | undefined;
+  type Run = { result: Promise<SyncResult>; started: boolean; progress: Progress; listeners: Set<Report> };
+  let running: Run | undefined;
   let saver: Saver | undefined;
   let wake: NodeJS.Timeout | undefined;
   let stopped = false;
@@ -75,13 +79,23 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
     lane = next.catch(() => undefined);
     return next;
   };
-  const join = (): Promise<SyncResult> => {
-    if (running) return running.result;
+  const join = (report?: Report): Promise<SyncResult> => {
+    if (running) {
+      if (report) {
+        running.listeners.add(report);
+        report(running.progress);
+      }
+      return running.result;
+    }
     if (stopped) return Promise.reject(new Error('MediaPeer is stopping.'));
-    const run = { started: false } as { result: Promise<SyncResult>; started: boolean };
+    const run = { started: false, progress: { step: 'waiting' }, listeners: new Set(report ? [report] : []) } as Run;
+    const tell: Report = (progress) => {
+      run.progress = progress;
+      for (const listener of run.listeners) listener(progress);
+    };
     run.result = serial(() => {
       run.started = true;
-      return syncOnce(store, opts.playBase(), roots());
+      return syncOnce(store, opts.playBase(), roots(), 'full', tell);
     }).finally(() => {
       if (running === run) running = undefined;
       kickSaver();
@@ -94,9 +108,12 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   };
   // A sync that starts after this call, so it sees what just changed (a pairing, a setting, a landed copy): one still
   // waiting in the lane is joined; one under way is let finish and the next one started. Calls made meanwhile share it.
-  const syncNow = async (): Promise<SyncResult> => {
-    if (running?.started) await running.result.catch(() => undefined);
-    return join();
+  const syncNow = async (report?: Report): Promise<SyncResult> => {
+    if (running?.started) {
+      report?.({ step: 'waiting' });
+      await running.result.catch(() => undefined);
+    }
+    return join(report);
   };
   // Quick checks queue in the same lane as syncs, so one never runs beside a sync. One waiting already is joined. A
   // sync waiting in the lane does all a quick run would, so none is queued behind it. force: a quick run marked copies
@@ -142,6 +159,7 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   const quickTimer = opts.quickMs ? setInterval(() => void quickCheck().catch(() => undefined), opts.quickMs).unref() : undefined;
   return {
     syncNow,
+    progress: () => (running?.started ? { ...running.progress } : undefined),
     quickCheck,
     serial,
     kickSaver,

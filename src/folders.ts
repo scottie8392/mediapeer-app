@@ -25,6 +25,8 @@ export type FolderStatus = { state: 'found' } | Exclude<FolderCheck, { state: 'f
 // finds where the media server sees the share.
 export type Folders = {
   roots(): Roots;
+  // MediaPeer's folder in the media share, which holds both, when it has one: where it is, also before it is found.
+  share(): string | undefined;
   // One folder, or NotReady saying how to get it.
   need<K extends keyof Roots>(which: K): NonNullable<Roots[K]>;
   status(): FolderStatus;
@@ -112,6 +114,7 @@ export function mediaFolders(store: Store, source: FolderSource): Folders {
   return {
     roots,
     status,
+    share: () => (source.from === 'share' ? posix.join(source.mediaRoot, SHARE_FOLDER) : undefined),
     need(which) {
       const root = roots()[which];
       if (root) return root;

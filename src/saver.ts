@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import type { Peer, ProtectedTitle, SaveRecord, SaveSettings, SaveStatus } from './domain.ts';
 import { peerFetch } from './peerClient.ts';
 import { itemKeys, playPathOf } from './plan.ts';
-import { claimRoot, ensureFolders, insideRoot, TOP_FOLDERS } from './pointers.ts';
+import { claimRoot, ensureFoldersSync, insideRoot, TOP_FOLDERS } from './pointers.ts';
 import type { Store } from './store.ts';
 
 export type SaveConfig = { root: string; rootOnServer: string };
@@ -258,7 +258,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
       const problem = roomFor(record, answer.total, have, store.saves.all());
       if (problem) return setStatus(record.itemKey, { state: 'waiting-space', need: answer.total, why: problem });
 
-      ensureFolders(base, dest);
+      ensureFoldersSync(base, dest);
       setStatus(record.itemKey, { state: 'copying', bytes: have, total: answer.total });
       const bytes = await download(record.itemKey, res, part, have, answer.total, controller);
       if (bytes !== answer.total) {

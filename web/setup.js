@@ -1,19 +1,30 @@
 // The login screen and the setup wizard, and which phase of setup the page is in.
 import { FEEDBACK_LINK } from './feedback.js';
 import { foldersFound, foldersStep } from './folders.js';
+import { running, progressBlock } from './jobs.js';
+import { keepStep } from './keep.js';
 import { linkLines } from './link.js';
-import { ownTailscale, shareSteps, signedIn, signInStep } from './tailscale.js';
+import { signedIn, signInStep, twoWayShare } from './tailscale.js';
 import { arrOn, busyBtn, bytes, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
 
-const STEPS = 7;
+const STEPS = 8;
+export const READY = 6;
+// Setup's last step, from Add until Continue (wiz.keeping): what MediaPeer keeps (keep.js).
+export const KEEP = 7;
 const PHASE_STEPS = { server: [0, 2], pair: [3, 3], add: [4, 6], app: [0, 0] };
 
+// While Add runs, setup stays on, and its last step shows how far Add is; while Take titles out runs, the page stays on
+// Settings, which shows the same.
 export function phaseOf(view) {
   if (view.server.state === 'needs-server') return 'server';
   if (view.friend.state === 'unpaired') return 'pair';
-  if (view.friend.state === 'paired' && !view.titles.writing) return 'add';
+  if (view.friend.state === 'paired' && running(view, 'add')) return 'add';
+  if (view.friend.state === 'paired' && !view.titles.writing && !running(view, 'unhook')) return 'add';
   return 'app';
 }
+
+// Setup shows until its last step's Continue, also once the titles are added.
+export const inSetup = (s) => phaseOf(s.view) !== 'app' || s.wiz.keeping;
 
 export function stepIn(phase, step) {
   const [lo, hi] = PHASE_STEPS[phase];
@@ -39,10 +50,10 @@ export function authScreen(s) {
 // Once linked, nothing goes further until the media server sees MediaPeer's folder: pairing would lead to titles
 // that could never be added.
 export function wizard(s) {
-  const step = stepIn(phaseOf(s.view), s.wiz.step);
+  const step = s.wiz.keeping ? KEEP : running(s.view, 'add') ? READY : stepIn(phaseOf(s.view), s.wiz.step);
   const bars = `<div class="steps" aria-label="Step ${step + 1} of ${STEPS}">${Array.from({ length: STEPS }, (_, i) => `<span class="${i <= step ? 'on' : ''}"></span>`).join('')}</div>`;
   const blocked = step >= PHASE_STEPS.pair[0] && !foldersFound(s.view);
-  const body = blocked ? foldersStep(s) : [welcomeStep, serverStep, shareStep, pairStep, checksStep, whereStep, readyStep][step](s);
+  const body = blocked && step !== KEEP ? foldersStep(s) : [welcomeStep, serverStep, shareStep, pairStep, checksStep, whereStep, readyStep, keepStep][step](s);
   return `<div class="scr"><div class="wiz card${step === 1 ? ' wide' : ''}">${bars}${body}</div><p class="mut fb-wiz">Stuck, or something not working? ${FEEDBACK_LINK}</p></div>`;
 }
 
@@ -140,11 +151,14 @@ function pairStep(s) {
   const w = s.wiz;
   const role = (id, title, text) =>
     `<button type="button" class="card choice${w.role === id ? ' on' : ''}" data-a="role" data-role="${id}" aria-pressed="${w.role === id}"><b>${w.role === id ? '● ' : '○ '}${title}</b><span class="mut">${text}</span></button>`;
-  const join = `<form class="stack" data-form="redeem">${ownTailscale(s.view) ? shareSteps(s, true) : ''}<label class="lab" for="w-code">Your friend's code</label><input class="inp" id="w-code" data-w="code" value="${esc(w.code)}" autocomplete="off" spellcheck="false" placeholder="Paste the code here" required>
-  <div class="btns">${busyBtn(s, 'redeem', 'Connect', 'Connecting…', 'type="submit"')}</div></form>`;
+  // While Connect runs, the steps of the link check it starts with; when the link can't work, the step that failed.
+  const link = s.link?.key === 'code' ? `<div class="card">${linkLines(s, s.link, 'your friend')}</div>` : '';
+  const join = `<form class="stack" data-form="redeem"><label class="lab" for="w-code">Your friend's code</label><input class="inp" id="w-code" data-w="code" value="${esc(w.code)}" autocomplete="off" spellcheck="false" placeholder="Paste the code here" required>
+  ${link}<div class="btns">${busyBtn(s, 'redeem', s.link?.key === 'code' && !s.link.checking ? 'Try again' : 'Connect', 'Connecting…', 'type="submit"')}</div></form>`;
   const first = `<div class="card"><span class="mut">Make a code and text it to your friend. It works once and lasts 24 hours. Nothing is added to your ${serverLabel(s)} until they type it in and you say so.</span>
   <div>${busyBtn(s, 'make-code', 'Make my code', 'Making a code…', 'data-a="make-code"')}</div></div>`;
   return `<h1>Connect with a friend</h1><p class="sub">One of you makes a code, the other types it in. Whoever sets up first makes the code.</p>
+  ${twoWayShare(s)}
   ${role('join', 'My friend sent me a code', 'Type it in and connect now.')}
   ${role('first', "I'm first: make a code for my friend", 'Send it to them. Setup waits until they join.')}
   ${w.role === 'join' ? join : w.role === 'first' ? first : ''}`;
@@ -200,7 +214,7 @@ function whereStep(s) {
   const reading = `Reading ${f}'s library…`;
   const select = (id, field, type) => {
     const libs = s.libraries.filter((l) => l.collectionType === type);
-    return `<select id="${id}" data-w="${field}">${libs.map((l) => `<option value="${esc(l.id)}"${l.id === picked[field] ? ' selected' : ''}>Into my ${esc(l.name)}</option>`).join('')}</select>`;
+    return `<select class="pick" id="${id}" data-w="${field}">${libs.map((l) => `<option value="${esc(l.id)}"${l.id === picked[field] ? ' selected' : ''}>Into my ${esc(l.name)}</option>`).join('')}</select>`;
   };
   const missing = [!picked.movieLibraryId && 'Movies', !picked.tvLibraryId && 'TV'].filter(Boolean);
   const gap = missing.length
@@ -219,6 +233,11 @@ function readyStep(s) {
   const f = esc(friendName(v));
   const sv = serverLabel(s);
   const t = v.titles;
+  const adding = running(v, 'add');
+  if (adding) {
+    return `<h1>Adding ${f}'s titles</h1><p class="sub">They go into your ${sv} as they are added. You can leave this page: it carries on, and shows where it is when you come back.</p>
+  ${progressBlock(s, 'add', adding.progress)}`;
+  }
   const picked = pickedLibraries(s);
   const counted = countsIn(v);
   const stat = (label, n, more = '') => `<div class="card stat"><span class="mut">${label}</span><b>${counted ? fmt(n) : '…'}</b>${counted ? more : ''}</div>`;

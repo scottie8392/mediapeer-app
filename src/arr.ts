@@ -2,8 +2,8 @@ import { dirname } from 'node:path';
 import type { GetBack } from './asks.ts';
 
 // Radarr and Sonarr (v3 API). saveRootOnArr is MediaPeer's save folder as they see it. version: as the server said when
-// it was set up from the page.
-export type ArrServer = { url: string; key: string; version?: string };
+// it was set up from the page; savesAt: the save folder as this one sees it, found or checked then.
+export type ArrServer = { url: string; key: string; version?: string; savesAt?: string };
 export type ArrConfig = { radarr?: ArrServer; sonarr?: ArrServer; saveRootOnArr: string };
 export type ArrName = 'Radarr' | 'Sonarr';
 export type Which = 'radarr' | 'sonarr';
@@ -29,6 +29,8 @@ export function seedArr(stored: ArrSettings, fromEnv: ArrSettings): ArrSettings 
 
 export const arrFor = (itemKey: string): ArrName => (itemKey.startsWith('movie:') ? 'Radarr' : 'Sonarr');
 export const serverFor = (arr: ArrConfig | undefined, itemKey: string): ArrServer | undefined => (itemKey.startsWith('movie:') ? arr?.radarr : arr?.sonarr);
+// The save folder as the title's app sees it: as found when it was set up, else saveRootOnArr.
+export const savesOnArr = (arr: ArrConfig, itemKey: string): string => serverFor(arr, itemKey)?.savesAt || arr.saveRootOnArr;
 
 export class ArrRefused extends Error {}
 
@@ -227,7 +229,7 @@ export async function handOver(arr: ArrConfig, itemKey: string, savedPathOnArr: 
   const folder = dirname(savedPathOnArr);
 
   if (name === 'Radarr') {
-    const movie = await radarr(server, arr.saveRootOnArr, itemKey);
+    const movie = await radarr(server, savesOnArr(arr, itemKey), itemKey);
     const found = (await movie.find()) ?? (await movie.add(false));
     if (found.hasFile) return kept(movie.title);
     const [file] = ((await movie.call('GET', '/api/v3/manualimport', { folder, filterExistingFiles: false })) as any[]).filter((f) => f.path === savedPathOnArr);
@@ -241,7 +243,7 @@ export async function handOver(arr: ArrConfig, itemKey: string, savedPathOnArr: 
   }
 
   const key = parseKey(itemKey);
-  const show = await sonarr(server, arr.saveRootOnArr, itemKey);
+  const show = await sonarr(server, savesOnArr(arr, itemKey), itemKey);
   const series = (await show.find()) ?? (await show.add());
   // No seriesId here: Sonarr 4.0 then reads the series' own folder, which a show just added does not have yet (HTTP 500).
   const [file] = ((await show.call('GET', '/api/v3/manualimport', { folder, filterExistingFiles: false })) as any[]).filter((f) => f.path === savedPathOnArr);
@@ -276,7 +278,7 @@ export function getBackFrom(arr: ArrConfig | undefined): GetBack {
     if (!arr || !server) return { ok: false, error: `${name} is not set up, so MediaPeer cannot download it for you.` };
     try {
       if (name === 'Radarr') {
-        const movie = await radarr(server, arr.saveRootOnArr, itemKey);
+        const movie = await radarr(server, savesOnArr(arr, itemKey), itemKey);
         const found = await movie.find();
         if (!found) {
           await movie.add(true);
@@ -288,7 +290,7 @@ export function getBackFrom(arr: ArrConfig | undefined): GetBack {
         return { ok: true, note: 'Radarr is searching for it. Its size may differ from your friend\'s copy.' };
       }
       const key = parseKey(itemKey);
-      const show = await sonarr(server, arr.saveRootOnArr, itemKey);
+      const show = await sonarr(server, savesOnArr(arr, itemKey), itemKey);
       const series = (await show.find()) ?? (await show.add());
       const [episode] = await show.episodes(series.id, key.season!, [key.episode!]);
       if (episode.hasFile) return { ok: true, note: 'Sonarr already has it.' };

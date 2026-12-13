@@ -1,7 +1,7 @@
 import { lstatSync, realpathSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CopyKind, KeptBecause, Reason, SaveRecord, SaveStatus } from './domain.ts';
-import { checkFolders, insideRoot, MARKER, Refused, removeLeftovers } from './pointers.ts';
+import { checkFoldersSync, insideRoot, MARKER, Refused } from './pointers.ts';
 import { wantReasons } from './protector.ts';
 import type { Care } from './protector.ts';
 
@@ -44,7 +44,7 @@ export function saveFolder(root: string): string | undefined {
 export function fileOf(base: string, relPath: string): FileFacts {
   try {
     const file = insideRoot(base, relPath);
-    checkFolders(base, file);
+    checkFoldersSync(base, file);
     const stat = lstatSync(file);
     return stat.isFile() ? { state: 'file', size: stat.size, mtimeMs: stat.mtimeMs } : { state: 'other' };
   } catch (err) {
@@ -120,15 +120,13 @@ export function planKeep({ records, care, friend, file }: KeepInput): KeepPlan {
 
 export type Deleted = 'deleted' | 'missing' | 'not-ours';
 
-// Deletes a copy going back to streaming, then the server's files for it and the folders it leaves empty. A last
-// look first: it must still be the file MediaPeer wrote. holds: whether a folder (by its path under the save
-// folder) holds another of MediaPeer's copies.
-export function deleteCopy(base: string, relPath: string, bytes: number, mtimeMs: number, holds: (folder: string) => boolean): Deleted {
+// Deletes a copy going back to streaming. A last look first: it must still be the file MediaPeer wrote. Nothing is
+// awaited from the look to the delete. The caller records the delete, then takes the server's files for it and the
+// folders it leaves empty (removeLeftovers in pointers.ts).
+export function deleteCopy(base: string, relPath: string, bytes: number, mtimeMs: number): Deleted {
   const facts = fileOf(base, relPath);
   if (facts.state === 'missing') return 'missing';
   if (!sameFile(facts, bytes, mtimeMs)) return 'not-ours';
-  const file = insideRoot(base, relPath);
-  unlinkSync(file);
-  removeLeftovers(base, file, holds);
+  unlinkSync(insideRoot(base, relPath));
   return 'deleted';
 }

@@ -17,7 +17,7 @@ const NOW = Date.parse('2026-12-11T18:00:00Z');
 
 type Loaded = 'view' | 'libraries' | 'users' | 'library' | 'picker' | 'code' | 'link' | 'place' | 'open' | 'auth' | 'cred' | 'arrForm' | 'accessError' | 'busy' | 'error' | 'releasing' | 'releaseError' | 'feedback';
 type Feedback = Omit<ReturnType<typeof blankFeedback>, 'kind' | 'repo' | 'details' | 'detailsError'> & { kind: 'bug' | 'idea'; repo: string | null; details: string | null; detailsError: string | null };
-type ArrForm = { which: 'radarr' | 'sonarr'; phase: 'finding' | 'editing' | 'saved'; found: string[] | null; url: string; key: string; folder: string | null; error: string | null };
+type ArrForm = { which: 'radarr' | 'sonarr'; phase: 'finding' | 'editing' | 'saved'; found: string[] | null; url: string; key: string; folder: string | null; missing?: { roots: string[]; tried: string[]; inShare: boolean } | null; savesAt?: string | null; error: string | null };
 type PageState = Omit<ReturnType<typeof initialState>, Loaded> & {
   auth: { state: 'setup' | 'login' | 'in'; user?: string } | null;
   cred: { user: string; password: string; again: string; current: string; error: string | null; waitUntil: number };
@@ -246,7 +246,7 @@ describe("the friend's library", () => {
     const html = libraryResults(s);
     assert.match(html, /data-a="save" data-key="movie:tmdb:1">Save · 3.3 GB</);
     assert.match(html, /✓ Saved/);
-    assert.match(html, /src="api\/poster\/movie:tmdb:1"/);
+    assert.match(html, /<span class="pw" data-poster="movie:tmdb:1"><\/span>/, 'the poster loads once the tile is on screen (posters.js)');
   });
 
   test('a show saves whole or by season', () => {
@@ -442,7 +442,7 @@ describe('round 2: one set of words, the disk picture, Move, shows folded by sea
     assert.doesNotMatch(move({ movieLibraryId: 'lib-movies', tvLibraryId: 'lib-docs' }), /disabled/);
 
     const { s, html } = page(STATES.full!(), 'settings', (x) => (x.place = { movieLibraryId: 'lib-kids', tvLibraryId: 'lib-shows' }));
-    const options = (id: string) => text(new RegExp(`<select id="${id}"[^>]*>([\\s\\S]*?)</select>`).exec(html)![1]!).trim();
+    const options = (id: string) => text(new RegExp(`<select class="pick" id="${id}"[^>]*>([\\s\\S]*?)</select>`).exec(html)![1]!).trim();
     assert.equal(options('set-movies'), 'Movies Kids Movies');
     assert.equal(options('set-tv'), 'Shows Documentaries');
     assert.match(html, /<option value="lib-kids" selected>/);
@@ -717,7 +717,7 @@ describe('round 4: a login, Login and access, and Radarr/Sonarr set up from Sett
         s.arrForm = arrForm && { which: 'sonarr', phase: 'editing', found: null, url: '', key: '', folder: null, error: null, ...arrForm };
         change(s, view);
       });
-      const shown = /<(form|div) class="arrform[\s\S]*?<\/\1>/.exec(html)?.[0];
+      const shown = /<(form|div) class="arrform[\s\S]*?(<\/form>|Done<\/button><\/div><\/div>)/.exec(html)?.[0];
       return { html, form: shown, words: shown ? text(shown).trim() : '' };
     };
 
@@ -764,14 +764,31 @@ describe('round 4: a login, Login and access, and Radarr/Sonarr set up from Sett
       assert.equal(form({ found: [] }).form!.includes('r-folder'), false, 'not asked before it is needed');
     });
 
-    test('saved: says so, with Done', () => {
-      const { words } = form({ phase: 'saved' }, (_, v) => (v.arr.sonarr = { state: 'set-up', url: 'http://sonarr:8989', version: '4.0.10' }));
-      assert.equal(words, 'Sonarr is set up. MediaPeer uses it from the next sync. Done');
+    test('saved: says so, with where it sees the saves folder, and Done', () => {
+      const { words } = form({ phase: 'saved', savesAt: '/data/mediapeer/saved' }, (_, v) => (v.arr.sonarr = { state: 'set-up', url: 'http://sonarr:8989', version: '4.0.10', savesAt: '/data/mediapeer/saved' }));
+      assert.equal(words, "Sonarr is set up. ✓ Sonarr sees MediaPeer's saves folder at /data/mediapeer/saved MediaPeer uses it from the next sync. Done");
+      assert.equal(form({ phase: 'saved' }).words, 'Sonarr is set up. MediaPeer uses it from the next sync. Done', 'no saves folder to find');
+    });
+
+    test("not seen where MediaPeer looked: its root folders, the Docker path to add, and a box to type it instead, not required", () => {
+      const missing = { roots: ['/tv'], tried: ['/mediapeer', '/media/mediapeer'], inShare: true };
+      const { form: shown, words: said } = form({ found: [], url: 'http://sonarr:8989', key: 'abc', folder: '', missing, error: "Sonarr can't see MediaPeer's saves folder." });
+      const words = said.replace(/ ([,.:])/g, '$1');
+      assert.ok(
+        words.includes(
+          "API key In Sonarr: Settings → General → API Key Sonarr can't see MediaPeer's saves folder Sonarr only sees the folders its Docker settings give it. MediaPeer looked next to its root folders. Sonarr's root folders /tv To fix it on Unraid In the Docker tab, click Sonarr's icon, then Edit. Click Add another Path: Container Path /mediapeer, Host Path your media share followed by /mediapeer, such as /mnt/user/media/mediapeer. Click Apply. Press Test and save again. MediaPeer finds it. Or type where Sonarr sees MediaPeer's saves folder Leave it empty to let MediaPeer find it. Test and save",
+        ),
+        words,
+      );
+      assert.match(shown!, /id="r-folder" data-r="folder" value="" autocomplete="off" spellcheck="false" placeholder="\/mediapeer\/saved">/);
+      assert.ok(form({ found: [], folder: '', missing: { ...missing, inShare: false } }).words.replace(/ ([,.:])/g, '$1').includes('Host Path the folder MediaPeer saves copies in.'));
     });
 
     test('a set-up one: its address and version, Test and save to change it, and Remove', () => {
       const { form: shown, words } = form({ which: 'radarr', url: 'http://radarr:7878' });
       assert.equal(words, 'Radarr Address Set up: Radarr 5.14.0. API key In Radarr: Settings → General → API Key Test and save Remove Cancel');
+      const found = form({ which: 'radarr', url: 'http://radarr:7878' }, (_, v) => (v.arr.radarr = { ...v.arr.radarr, savesAt: '/data/mediapeer/saved' })).words;
+      assert.ok(found.includes("API Key ✓ Radarr sees MediaPeer's saves folder at /data/mediapeer/saved Test and save"), found);
       assert.match(shown!, /value="http:\/\/radarr:7878"/);
       assert.match(button(shown!, 'Remove')!, /data-a="arr-remove"/);
       assert.doesNotMatch(form({ found: [] }).words, /Remove/, 'nothing to remove before it is set up');
@@ -1221,16 +1238,32 @@ describe('MediaPeer with its own Tailscale machine', () => {
     assert.equal(pollEvery(STATES['ts-unpaired']!(), 'home'), 0);
   });
 
-  test('joining: accept the friend\'s share and share back, then paste the code', () => {
-    const html = page(STATES['ts-unpaired']!(), 'home', join).html;
-    assert.match(words(STATES['ts-unpaired']!(), 'home', join), /Open the invite link your friend texts you, and accept it\. Share yours back\. In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Changed Tailscale's access rules\? › Your friend's code/);
-    assert.ok(html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">`));
+  // Both ways, before the code: a machine shared in Tailscale answers but never calls out.
+  const BOTH = /First, in Tailscale In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Accept your friend's invite link when it comes\. Both of you do both\. Until each of you has accepted the other's, MediaPeer can't connect\. Changed Tailscale's access rules\? ›/;
+
+  test('the pair step: share both ways first, whichever of you makes the code, then paste it', () => {
+    const first = (s: PageState) => Object.assign(s.wiz, { role: 'first' });
+    for (const role of [join, first, () => {}]) assert.match(words(STATES['ts-unpaired']!(), 'home', role), new RegExp(`Whoever sets up first makes the code\\. ${BOTH.source} (● |○ )My friend sent me a code`));
+    assert.match(words(STATES['ts-unpaired']!(), 'home', join), /I'm first: make a code for my friend Send it to them\. Setup waits until they join\. Your friend's code Connect Stuck/);
+    assert.ok(page(STATES['ts-unpaired']!(), 'home', join).html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">`));
     assert.doesNotMatch(page(STATES.unpaired!(), 'home', join).html, /tsteps|Tailscale/, 'no Tailscale words without its own machine');
   });
 
-  test('a code is out: Home says to share in Tailscale, and Health says signed in', () => {
+  test('Connect shows the link check step by step, and the step that failed stays with what to do', () => {
+    const connecting = (result: FriendLink | null) => (s: PageState) => {
+      join(s);
+      s.link = { key: 'code', checking: result === null, result };
+      if (result === null) s.busy = 'redeem';
+    };
+    assert.match(words(STATES['ts-unpaired']!(), 'home', connecting(null)), /Your friend's code … Finding your friend's machine in Tailscale… … Reaching it… … Asking your friend's MediaPeer… Connecting… Stuck/);
+    const notShared = words(STATES['ts-unpaired']!(), 'home', connecting({ state: 'not-shared', acceptedYours: true }));
+    assert.match(notShared, /Your friend's code ! Your friend hasn't shared their MediaPeer with you yet Your friend shares it in Machines in Tailscale ↗ ?: on their MediaPeer machine, ⋯ → Share → Copy invite link, and texts you the link\. Open it and accept it\. Your friend did accept yours\. Try again Stuck/);
+    assert.match(words(STATES['ts-unpaired']!(), 'home', connecting({ state: 'offline', machine: 'mediapeer-alex', expired: false })), /✓ mediapeer-alex is shared with you ! mediapeer-alex is offline in Tailscale Your friend checks that their server and MediaPeer are on\. Try again Stuck/);
+  });
+
+  test('a code is out: Home says to share both ways in Tailscale, and Health says signed in', () => {
     const home = words(STATES['ts-waiting']!());
-    assert.match(home, /Then in Tailscale In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Open the invite link your friend texts you, and accept it\./);
+    assert.match(home, BOTH);
     assert.match(home, /Your friend Hasn't joined yet Tailscale Signed in/);
     assert.doesNotMatch(words(STATES.waiting!()), /Tailscale/);
   });
@@ -1403,6 +1436,35 @@ describe('setup: the connection check is a light check of the link, in seconds; 
   });
 });
 
+describe('the link to the friend on Home and on Sharing, with Check now', () => {
+  const words = (view: View, route = 'home', change?: (s: PageState) => void) => text(page(view, route, change).html).replace(/ ([,.])/g, '$1');
+  const offline = (): View => ({ ...STATES['ts-full']!(), friend: { state: 'paired', name: 'Alex', online: false }, lastSync: { at: '2026-12-12T17:00:00Z', ok: false, problems: ["Alex's MediaPeer: answered HTTP 502"] } });
+  const checked = (result: FriendLink | null) => (s: PageState) => void (s.link = { key: 'friend', checking: result === null, result });
+
+  test('Health and Sharing say whether the last sync reached the friend, with Check now beside it', () => {
+    assert.match(words(STATES['ts-full']!()), /Health Link to Alex Online Check now Last sync/);
+    assert.match(words(offline()), /Health Link to Alex Offline Check now Last sync/);
+    assert.match(words(STATES['ts-full']!(), 'sharing'), /What Alex can see from your server\. Link to Alex Online Check now Your libraries Alex sees/);
+    assert.match(page(offline(), 'sharing').html, /<button class="btn slim" data-a="link-check">Check now<\/button>/);
+  });
+
+  test('while it checks, each step waits; when a step fails, the plain reason and what to do, in place of the guess', () => {
+    const checking = page(offline(), 'home', checked(null)).html;
+    assert.match(text(checking), /Link to Alex Checking… Check now … Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…/);
+    assert.match(checking, /data-a="link-check" disabled>Check now/);
+    const notShared = words(offline(), 'home', checked({ state: 'not-shared', acceptedYours: false }));
+    assert.match(notShared, /Link to Alex Not reached Check now ! Alex hasn't shared their MediaPeer with you yet Alex shares it in Machines in Tailscale ↗ ?: on their MediaPeer machine/);
+    assert.match(notShared, /Alex's MediaPeer: answered HTTP 502 Sync now/, 'the general guess under the sync error gives way to the check');
+    assert.doesNotMatch(notShared, /Has Alex shared their MediaPeer with you/);
+    assert.match(words(offline()), /Has Alex shared their MediaPeer with you in Tailscale, and did you accept\?/, 'before a check, the guess stays');
+    assert.match(words(offline(), 'sharing', checked({ state: 'not-shared', acceptedYours: false })), /Link to Alex Not reached Check now ! Alex hasn't shared their MediaPeer with you yet/);
+  });
+
+  test('a check that found the link up says Online, with no steps', () => {
+    assert.match(words(offline(), 'home', checked({ state: 'ok', machine: 'mediapeer-alex' })), /Link to Alex Online Check now Last sync/);
+  });
+});
+
 describe("setup waits until the media server sees MediaPeer's folder", () => {
   const heading = (view: View, step = 0) => /<h1[^>]*>([^<]*)/.exec(renderMain(page(view, 'home', (s) => (s.wiz.step = step)).s))![1]!.replace(/&#39;/g, "'");
   const words = (view: View, route = 'home') => text(page(view, route).html).replace(/ ([,.])/g, '$1');
@@ -1477,5 +1539,152 @@ describe("setup waits until the media server sees MediaPeer's folder", () => {
     const view = { ...notSeen(), folders: { state: 'not-seen' as const, libraryPaths: [bad], tried: [bad] } };
     assert.doesNotMatch(page(view).html, /<img src=x/);
     assert.doesNotMatch(page({ ...STATES['folders-error']!(), folders: { state: 'unchecked' as const, error: bad } }).html, /<img src=x/);
+  });
+});
+
+describe('long work shows how far it is, in place of its button (src/jobs.ts)', () => {
+  test('Add: setup stays on its last step with the count and a bar, then says it asks the server to look', () => {
+    const view = STATES.adding!();
+    assert.equal(phaseOf(view), 'add');
+    const { html } = page(view);
+    assert.match(text(html), /Adding Alex's titles/);
+    assert.match(text(html), /Adding Alex's titles: 4,210 of 22,003/);
+    assert.match(html, /class="bar"><i style="width:19\.1%"/);
+    assert.doesNotMatch(html, /data-a="add"|data-a="back"/, 'no Add or Back while it runs');
+    assert.equal(pollEvery(view, 'home'), 1_000, 'read every second while it runs');
+
+    const scan = STATES['adding-scan']!();
+    assert.equal(phaseOf(scan), 'add', 'writing is on, but setup shows the job until it ends');
+    assert.match(text(page(scan).html), /Asking Jellyfin to look at the new folder…/);
+    assert.match(page(scan).html, /class="bar busy"/);
+  });
+
+  test('a reload mid-way shows the progress, not the Ready screen, whatever step the page was on', () => {
+    const { html } = page(STATES.adding!(), 'home', (s) => (s.wiz.step = 4));
+    assert.match(text(html), /Adding Alex's titles: 4,210/);
+    assert.doesNotMatch(text(html), /Ready to add|Checking the connection/);
+  });
+
+  test('Move: the pickers are greyed and the card says it asks the server to look at the new libraries', () => {
+    const { html } = page(STATES.moving!(), 'settings');
+    assert.match(text(html), /Asking Emby to look at the new libraries…/);
+    assert.match(html, /<select class="pick" id="set-movies" data-place="movieLibraryId" disabled>/);
+    assert.doesNotMatch(html, /data-a="move"|data-a="unhook-ask"/);
+  });
+
+  test('Take titles out: Settings stays up and counts the titles taken out', () => {
+    const view = STATES.unhooking!();
+    assert.equal(phaseOf(view), 'app');
+    const { html } = page(view, 'settings');
+    assert.match(text(html), /Taking Alex's titles out: 12,480 of 22,003/);
+    assert.doesNotMatch(html, /data-a="unhook"/);
+  });
+
+  test("Sync now: Home's Health card shows the sync step in place of the button; a sync MediaPeer started shows its count while it writes", () => {
+    const asked = page(STATES['sync-asked']!()).html;
+    assert.match(text(asked), /Last sync Syncing now/);
+    assert.match(text(asked), /Reading your library and Alex's…/);
+    assert.doesNotMatch(asked, /data-a="recheck"/);
+
+    const own = STATES['sync-writing']!();
+    assert.match(text(page(own).html), /Updating Alex's titles: 120 of 310/);
+    assert.equal(pollEvery(own, 'home'), 3_000);
+    assert.doesNotMatch(text(page({ ...own, syncing: { step: 'reading' } }).html), /Updating|Reading your library/, 'a routine sync shows only "Syncing now"');
+  });
+});
+
+describe("setup's last step: Keep Alex's titles safe (web/keep.js)", () => {
+  // From Add until Continue the page keeps the step up (wiz.keeping), also once the titles are in.
+  const keeping = (view: View, change: (s: PageState) => void = () => {}) =>
+    page(view, 'home', (s) => {
+      s.wiz.keeping = true;
+      change(s);
+    });
+  const added = (): View => ({ ...STATES.paired!(), titles: { ...STATES.paired!().titles, writing: true, movieLibraryId: 'lib-movies', tvLibraryId: 'lib-shows' } });
+
+  test("while Add runs: its progress on top, then each part as Settings has it, Copy ahead picked, people who run the server ticked", () => {
+    const { s, html } = keeping(STATES.adding!());
+    const words = text(html);
+    assert.match(html, /<h1>Keep Alex's titles safe<\/h1>/);
+    assert.match(html, /aria-label="Step 8 of 8"/);
+    assert.match(words, /Adding Alex's titles: 4,210 of 22,003/);
+    assert.match(words, /Choose what MediaPeer keeps for you while the titles are added\. You can change any of it later in Settings\./);
+    assert.match(words, /If Alex deletes one Set up later in Settings Copy ahead Recommended/);
+    assert.match(html, /id="keep-save" data-mode="save" checked/, 'Copy ahead is picked; Continue saves it');
+    assert.doesNotMatch(words, /Not chosen yet/);
+    assert.match(html, /data-who="a1" checked/);
+    assert.match(html, /data-who="b2">/, 'not an administrator: not ticked');
+    assert.match(words, /To start, the people who run your Jellyfin are ticked\./);
+    assert.match(html, /<option value="250000000000" selected>250 GB<\/option>/);
+    assert.match(words, /Your drive has 31\.4 TB empty\./);
+    assert.match(words, /Looking for Radarr… .*Looking for Sonarr…/);
+    assert.match(html, /data-a="keep-done"/);
+    assert.equal(renderTabs(s), '', 'no tabs until setup is done');
+    assert.match(renderSide(s), /<span>Setup<\/span>/);
+  });
+
+  test('once the titles are in, the step stays until Continue and says so', () => {
+    const view = added();
+    assert.equal(phaseOf(view), 'app');
+    const { s, html } = keeping(view);
+    assert.match(text(html), /✓ Alex's titles are in your Jellyfin\./);
+    assert.doesNotMatch(text(html), /Adding Alex's titles|while the titles are added/);
+    assert.equal(renderTabs(s), '');
+    assert.match(text(page(view).html), /Home Alex is online/, 'without the step, the app');
+  });
+
+  test('Radarr and Sonarr: what the look found, with Use this one and Skip; the form in place; set up, with where it sees the saves folder', () => {
+    const found = text(keeping(added(), (s) => (s.wiz.arrFound = { radarr: ['http://radarr:7878'], sonarr: [] })).html);
+    assert.match(found, /Radarr found at http:\/\/radarr:7878 Use this one Skip/);
+    assert.match(found, /Sonarr: not found on this server\. Type its address Skip/);
+
+    const form = keeping(added(), (s) => {
+      s.wiz.arrFound = { radarr: ['http://radarr:7878'], sonarr: [] };
+      s.arrForm = { which: 'radarr', phase: 'editing', found: ['http://radarr:7878'], url: 'http://radarr:7878', key: '', folder: null, missing: null, savesAt: null, error: null };
+    }).html;
+    assert.match(form, /<form class="arrform/);
+    assert.match(form, /id="r-key"/);
+    assert.doesNotMatch(text(form), /Radarr found at/);
+
+    const on = { ...added(), arr: { radarr: { ...RADARR, savesAt: '/data/mediapeer/saved' }, sonarr: NOT_SET_UP } };
+    assert.match(text(keeping(on, (s) => (s.wiz.arrFound = { sonarr: [] })).html), /✓ Radarr is set up\. ✓ Radarr sees MediaPeer's saves folder at \/data\/mediapeer\/saved/);
+  });
+
+  test('each part can wait for Settings, and comes back with Set up now; a skipped app says so', () => {
+    const { html } = keeping(STATES.adding!(), (s) => {
+      s.wiz.later = new Set(['keep', 'room', 'arr:sonarr']);
+      s.wiz.arrFound = { radarr: ['http://radarr:7878'], sonarr: [] };
+    });
+    const words = text(html);
+    assert.match(words, /If Alex deletes one Later, in Settings Set up now/);
+    assert.match(words, /Drive space for copies Later, in Settings Set up now/);
+    assert.doesNotMatch(html, /data-mode=|id="set-limit"/);
+    assert.match(html, /data-who="a1"/, 'the parts not put off stay');
+    assert.match(words, /Sonarr: skipped\. Set up now/);
+    assert.match(words, /Radarr found at/);
+  });
+
+  test('a choice already made shows as made; no folder for copies says so in place of the choice and the limit', () => {
+    const asked = { ...STATES.adding!() };
+    asked.saving = { ...asked.saving, settings: { ...asked.saving.settings, mode: 'ask' as const } };
+    const html = keeping(asked).html;
+    assert.match(html, /id="keep-ask" data-mode="ask" checked/);
+    assert.doesNotMatch(html, /id="keep-save" data-mode="save" checked/);
+
+    const none = { ...STATES.adding!() };
+    none.saving = { ...none.saving, folderSet: false };
+    const words = text(keeping(none).html);
+    assert.equal(words.match(/No folder for saved copies is set/g)?.length, 2);
+    assert.doesNotMatch(keeping(none).html, /data-mode=|id="set-limit"/);
+  });
+});
+
+describe('the library pickers', () => {
+  test('setup and Settings use one picker, so each pair has one width and lines up (style.css: .row select.pick)', () => {
+    const where = page(STATES.paired!(), 'home', (s) => (s.wiz.step = 5)).html;
+    const settings = page(STATES.full!(), 'settings').html;
+    for (const [html, ids] of [[where, ['w-movies', 'w-tv']], [settings, ['set-movies', 'set-tv']]] as const) {
+      for (const id of ids) assert.match(html, new RegExp(`<select class="pick" id="${id}"`), id);
+    }
   });
 });

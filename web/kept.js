@@ -157,14 +157,17 @@ export function why(s, id, name, words) {
 }
 
 // One choice, worded the same in Settings and on Kept safe. Copy ahead is mode save with copying on; Ask me after is mode ask.
-export function keepChoice(s) {
+// preselect: shown picked while nothing is chosen yet (setup's last step picks Copy ahead when it ends). Setup's last step
+// names the choice in its own heading (named false).
+export function keepChoice(s, preselect = null, named = true) {
   const v = s.view;
   const f = esc(friendName(v));
   const save = v.saving.settings;
-  const picked = save.mode === 'ask' ? 'ask' : save.enabled ? 'save' : null;
+  const picked = save.mode === 'ask' ? 'ask' : save.enabled ? 'save' : preselect;
   const option = (id, title, text) =>
     `<label class="pickopt${picked === id ? ' on' : ''}"><input type="radio" name="keep-mode" id="keep-${id}" data-mode="${id}"${picked === id ? ' checked' : ''}${s.busy ? ' disabled' : ''}><span class="grow"><b>${title}</b><span class="mut">${text}</span></span></label>`;
-  return `<div class="group" role="radiogroup" aria-labelledby="keep-mode-name"><b id="keep-mode-name">If ${f} deletes one</b>
+  const name = named ? `<b id="keep-mode-name">If ${f} deletes one</b>` : '';
+  return `<div class="group" role="radiogroup" ${named ? 'aria-labelledby="keep-mode-name"' : `aria-label="If ${f} deletes one"`}>${name}
   ${option('save', `Copy ahead ${pill('acc', 'Recommended')}`, `Copies a title to your server once it's hearted or started. If ${f} deletes it, you still have it.`)}
   ${option('ask', 'Ask me after', `Copies nothing. If ${f} deletes one, Home asks whether to download it again with Radarr or Sonarr.`)}
   ${picked ? '' : '<p class="mut">Not chosen yet: nothing is copied until you pick one.</p>'}</div>`;

@@ -37,7 +37,13 @@ function caller(base: string, token?: string) {
 }
 
 async function listen(server: Server, port: number, host = '127.0.0.1'): Promise<void> {
-  await new Promise<void>((resolve) => server.listen(port, host, resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
 }
 
 async function shut(server: Server): Promise<void> {
@@ -50,7 +56,19 @@ async function shut(server: Server): Promise<void> {
 // pointers and saves: folders named outright; mediaRoot: the media share MediaPeer finds them in, when neither is named.
 type Options = { pointers?: PointerConfig; saves?: SaveConfig; mediaRoot?: string; arr?: ArrSettings; statfs?: (path: string) => Disk; playBase?: string; dir?: string; handoverMs?: number; quickMs?: number; webDir?: string; findUrls?: string[]; arrFindUrls?: { radarr: string[]; sonarr: string[] }; adminBind?: string; tailscale?: Tailscale };
 
+// A port freePort found can be taken by another test's connection before it is listened on (its local port): then
+// the start is made again on other ports.
 export async function startMediaPeer(name: string, opts: Options = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await startOnce(name, opts);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EADDRINUSE' || attempt === 5) throw err;
+    }
+  }
+}
+
+async function startOnce(name: string, opts: Options) {
   const dir = opts.dir ?? mkdtempSync(join(tmpdir(), `mediapeer-${name}-`));
   const store = openStore(dir);
   if (opts.arr) store.put({ arr: opts.arr });
@@ -67,8 +85,16 @@ export async function startMediaPeer(name: string, opts: Options = {}) {
   const config = { name, publicUrl, peerPort: port, playBase, tailscale: opts.tailscale, cliToken, folders, statfs: opts.statfs, webDir: opts.webDir, findUrls: opts.findUrls ?? [], arrFindUrls: opts.arrFindUrls, quickSeconds: (opts.quickMs ?? 0) / 1000 };
   let peerServer = createPeerApp(store, config, loop);
   const adminServer = createAdminApp(store, config, loop);
-  await listen(peerServer, port);
-  await listen(adminServer, adminPort, opts.adminBind);
+  try {
+    await listen(peerServer, port);
+    await listen(adminServer, adminPort, opts.adminBind);
+  } catch (err) {
+    await loop.stop();
+    if (peerServer.listening) await shut(peerServer);
+    store.close();
+    if (!opts.dir) rmSync(dir, { recursive: true, force: true });
+    throw err;
+  }
   const call = caller(adminUrl, cliToken);
   return {
     url,

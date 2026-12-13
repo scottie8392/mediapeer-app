@@ -3,22 +3,27 @@ import { releaseDialog, releaseTarget } from './kept.js';
 import { libraryResults, seasonDialog, sortsFor } from './library.js';
 import { blankCred, initialState, needsPoll, PAGE, pollEvery, renderError, renderMain, renderSide, renderTabs, routeOf } from './render.js';
 import { placePicks } from './settings.js';
-import { phaseOf, pickedLibraries, stepIn } from './setup.js';
-import { ARR_NAMES, friendName, serverLabel } from './ui.js';
+import { running } from './jobs.js';
+import { phaseOf, pickedLibraries, READY, stepIn } from './setup.js';
+import { posterLoader } from './posters.js';
+import { ARR_NAMES, friendName, posterImg, posterMark, serverLabel } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const s = initialState();
+s.posters = posterLoader({ onChange: paintPoster });
 const loading = new Set();
 const failed = new Set();
 let pollTimer;
 let toastTimer;
 
 // A failed call throws its plain message, with the status, any Retry-After seconds and the answer itself.
-// A 401 {login: true} means no session: the page switches to the login form.
-async function api(path, body) {
+// A 401 {login: true} means no session: the page switches to the login form. later: long work answers at once with
+// its job (src/jobs.ts), which the view then follows.
+async function api(path, body, later = false) {
   let res;
+  const headers = { 'content-type': 'application/json', ...(later && { prefer: 'respond-async' }) };
   try {
-    res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    res = await fetch(path, body === undefined ? {} : { method: 'POST', headers, body: JSON.stringify(body) });
   } catch {
     throw new Error("Can't reach MediaPeer. Check that it is running, then try again.");
   }
@@ -72,6 +77,7 @@ function render() {
     if (caret) $(focusId).setSelectionRange?.(...caret);
   }
   watchMore();
+  watchPosters();
   load();
 }
 
@@ -79,6 +85,33 @@ function renderResults() {
   const el = $('lib-results');
   if (el) el.innerHTML = libraryResults(s);
   watchMore();
+  watchPosters();
+}
+
+// The posters on screen, or near it, are the ones loaded (posters.js); one that loads is drawn in place, with no redraw.
+let posterObserver;
+function watchPosters() {
+  posterObserver?.disconnect();
+  posterObserver = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) s.posters.want(e.target.dataset.poster);
+        else s.posters.unwant(e.target.dataset.poster);
+      }
+    },
+    { rootMargin: '300px' },
+  );
+  for (const el of document.querySelectorAll('span[data-poster]')) posterObserver.observe(el);
+}
+
+function paintPoster(key) {
+  const ok = s.posters.status(key) === 'ok';
+  for (const el of document.querySelectorAll('span[data-poster]')) {
+    if (el.dataset.poster !== key) continue;
+    posterObserver?.unobserve(el);
+    if (ok) el.insertAdjacentHTML('afterend', posterImg(key));
+    el.remove();
+  }
 }
 
 let moreObserver;
@@ -116,7 +149,7 @@ async function checkLink(key, body = {}) {
   render();
   try {
     const result = await api('api/link/check', body);
-    if (s.link?.key === key) s.link = { key, checking: false, result };
+    if (s.link?.key === key) s.link = { key, checking: false, result, at: Date.now() };
     if (key === 'friend' && result.state === 'ok') syncInBackground();
   } catch (e) {
     if (s.link?.key === key) s.link = { key, checking: false, result: null };
@@ -143,6 +176,13 @@ function load() {
   if (!s.view || s.auth?.state !== 'in') return;
   const phase = phaseOf(s.view);
   if (phase === 'add' && stepIn(phase, s.wiz.step) === 4 && s.link?.key !== 'friend') checkLink('friend');
+  // Setup's last step: whose hearts count needs the users; Radarr and Sonarr are looked for once.
+  if (s.wiz.keeping) {
+    once('users', 'api/users');
+    findArrs();
+  }
+  // Home says why the friend can't be reached, not only that the last sync could not: checked once a visit.
+  if (phase === 'app' && s.route === 'home' && s.view.friend.online === false && !s.link) checkLink('friend');
   if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
   if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
   if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
@@ -170,9 +210,14 @@ async function refresh() {
   clearTimeout(pollTimer);
   try {
     const wasOffline = s.view?.friend.online === false;
+    const first = !s.view;
     s.view = await api('api/view');
-    if (wasOffline && s.view.friend.online === true) s.noPoster.clear();
-    s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step);
+    if (wasOffline && s.view.friend.online === true) s.posters.retryNow();
+    jobsEnded(first);
+    // Setup's last step shows while Add runs, also when the page opens then, and stays until its Continue, also through a
+    // reload in this tab.
+    if (first && (running(s.view, 'add') || (sessionStorage.getItem(KEEPING) && s.view.titles.writing))) keeping(true);
+    s.wiz.step = running(s.view, 'add') ? READY : stepIn(phaseOf(s.view), s.wiz.step);
     s.route = routeOf(s.view, location.hash);
     if (s.route === 'library' && s.library && needsPoll(s.view)) s.library = await api('api/library');
     s.lost = null;
@@ -181,6 +226,35 @@ async function refresh() {
   }
   render();
   schedule();
+}
+
+// A job that ended since the last read: its failure is shown, and the page moves on as the work's own call used to.
+// Jobs that ended before this page opened are old news.
+function jobsEnded(first) {
+  for (const job of Object.values(s.view.jobs ?? {})) {
+    if (job.state === 'running' || s.seenJobs.has(job.id)) continue;
+    s.seenJobs.add(job.id);
+    if (first) continue;
+    if (job.state === 'failed') {
+      s.error = job.error || 'That did not finish. Try again.';
+      // A failed Add goes back to Ready, with Add to try again.
+      if (job.kind === 'add') keeping(false);
+    } else if (job.kind === 'add' && s.wiz.keeping) {
+      // Setup's last step stays until its Continue; it says the titles are in.
+    } else if (job.kind === 'add') {
+      s.welcome = true;
+      s.library = null;
+      history.pushState(null, '', '#library');
+    } else if (job.kind === 'move') {
+      s.place = null;
+      s.library = null;
+      toast(`Moved. Your ${serverLabel(s)} is scanning now; they show in the new libraries when it finishes.`);
+    } else if (job.kind === 'unhook') {
+      s.confirmUnhook = false;
+      s.library = null;
+      toast(`Taken out of your ${serverLabel(s)}. Saved copies stayed.`);
+    }
+  }
 }
 
 // The next read of the view, by what is on screen now; going to another screen sets it again.
@@ -240,6 +314,27 @@ function credCall(key, path, body, then) {
 function countDown() {
   render();
   if (s.cred.waitUntil > Date.now()) setTimeout(countDown, 1000);
+}
+
+// Setup's last step is up from Add until its Continue.
+const KEEPING = 'mediapeer-keeping';
+function keeping(on) {
+  s.wiz.keeping = on;
+  if (on) sessionStorage.setItem(KEEPING, '1');
+  else sessionStorage.removeItem(KEEPING);
+}
+
+// Setup's last step looks for Radarr and Sonarr by itself (POST /api/arr/find), each once, unless set up.
+const arrFinding = new Set();
+function findArrs() {
+  for (const which of Object.keys(ARR_NAMES)) {
+    if (s.view.arr[which].state === 'set-up' || which in s.wiz.arrFound || arrFinding.has(which)) continue;
+    arrFinding.add(which);
+    api('api/arr/find', { which })
+      .then(({ found }) => (s.wiz.arrFound[which] = found))
+      .catch(() => (s.wiz.arrFound[which] = []))
+      .finally(() => render());
+  }
 }
 
 async function findArr(which) {
@@ -348,10 +443,22 @@ const actions = {
   link: () => linkServer('link'),
   adopt: () => linkServer('adopt', s.wiz.adopt.id),
   'adopt-back': () => (s.wiz.adopt = null),
+  // Connect checks the link first (POST /api/pair/redeem): its steps show while it runs, and the one that failed stays.
   redeem: () =>
     run('redeem', async () => {
-      const { friend } = await api('api/pair/redeem', { code: s.wiz.code.trim() });
-      toast(`Connected with ${friend}.`);
+      s.link = { key: 'code', checking: true, result: null };
+      render();
+      try {
+        const { friend } = await api('api/pair/redeem', { code: s.wiz.code.trim() });
+        s.link = null;
+        toast(`Connected with ${friend}.`);
+      } catch (e) {
+        if (!e.json?.link) {
+          s.link = null;
+          throw e;
+        }
+        s.link = { key: 'code', checking: false, result: e.json.link };
+      }
       await refresh();
     }),
   'make-code': () =>
@@ -386,15 +493,39 @@ const actions = {
   'link-check': () => checkLink('friend'),
   recheck: () =>
     run('recheck', async () => {
-      await api('api/sync', {});
+      await api('api/sync', {}, true);
       await refresh();
     }),
   add: () =>
     run('add', async () => {
-      await api('api/write-mode', pickedLibraries(s));
-      s.welcome = true;
-      s.library = null;
-      history.pushState(null, '', '#library');
+      await api('api/write-mode', pickedLibraries(s), true);
+      keeping(true);
+      await refresh();
+    }),
+  // A part of setup's last step put off until Settings, or back; a Radarr or Sonarr skipped (arr:radarr).
+  later: (el) => {
+    const id = el.dataset.part;
+    if (!s.wiz.later.delete(id)) s.wiz.later.add(id);
+    if (id === 'arrs' || id === `arr:${s.arrForm?.which}`) s.arrForm = null;
+  },
+  // The address Find found, in the Radarr or Sonarr form, for its API key.
+  'arr-use': (el) => {
+    s.arrForm = { which: el.dataset.which, phase: 'editing', found: [el.dataset.url], url: el.dataset.url, key: '', folder: null, missing: null, savesAt: null, error: null };
+    requestAnimationFrame(() => $('r-key')?.focus());
+  },
+  // Continue: "If Sam deletes one" is Copy ahead unless it was picked or put off; then setup is done.
+  'keep-done': () =>
+    run('keep-done', async () => {
+      const v = s.view;
+      const chosen = v.saving.settings.mode === 'ask' || v.saving.settings.enabled;
+      if (!s.wiz.later.has('keep') && v.saving.folderSet && !chosen) await api('api/settings', { save: { mode: 'save', enabled: true } });
+      keeping(false);
+      s.arrForm = null;
+      if (!running(v, 'add')) {
+        s.welcome = true;
+        s.library = null;
+        history.pushState(null, '', '#library');
+      }
       await refresh();
     }),
   save: (el) =>
@@ -481,20 +612,15 @@ const actions = {
   fold: (el) => (s.open.has(el.dataset.key) ? s.open.delete(el.dataset.key) : s.open.add(el.dataset.key)),
   move: () =>
     run('move', async () => {
-      await api('api/titles/move', placePicks(s));
-      s.place = null;
-      s.library = null;
-      toast(`Moved. Your ${serverLabel(s)} is scanning now; they show in the new libraries when it finishes.`);
+      await api('api/titles/move', placePicks(s), true);
       await refresh();
     }),
   'unhook-ask': () => (s.confirmUnhook = true),
   'unhook-cancel': () => (s.confirmUnhook = false),
   unhook: () =>
     run('unhook', async () => {
-      await api('api/unhook', {});
+      await api('api/unhook', {}, true);
       s.confirmUnhook = false;
-      s.library = null;
-      toast(`Taken out of your ${serverLabel(s)}. Saved copies stayed.`);
       await refresh();
     }),
   more: showMore,
@@ -536,7 +662,7 @@ const actions = {
     if (s.arrForm?.which === which) return (s.arrForm = null);
     const state = s.view.arr[which];
     const on = state.state === 'set-up';
-    s.arrForm = { which, phase: on ? 'editing' : 'finding', found: null, url: on ? (state.url ?? '') : '', key: '', folder: null, error: null };
+    s.arrForm = { which, phase: on ? 'editing' : 'finding', found: null, url: on ? (state.url ?? '') : '', key: '', folder: null, missing: null, savesAt: null, error: null };
     if (!on) findArr(which);
   },
   'arr-close': () => (s.arrForm = null),
@@ -544,15 +670,18 @@ const actions = {
     run('arr-connect', async () => {
       const f = s.arrForm;
       f.error = null;
-      const body = { which: f.which, url: f.url.trim(), key: f.key.trim(), ...(f.folder !== null && { saveRootOnArr: f.folder.trim() }) };
-      // A failed check answers 400 {ok: false, error, needs?}.
+      // An empty folder lets MediaPeer find it again, as after the Docker fix.
+      const body = { which: f.which, url: f.url.trim(), key: f.key.trim(), ...(f.folder?.trim() && { saveRootOnArr: f.folder.trim() }) };
+      // A failed check answers 400 {ok: false, error, needs?, path? | roots, tried, inShare}.
       const res = await api('api/arr/connect', body).catch((e) => ({ ...e.json, ok: false, error: e.message }));
       if (res.ok !== false) {
         f.phase = 'saved';
         f.key = '';
+        f.savesAt = res.arr?.savesAt ?? null;
         return refresh();
       }
       // Once asked, the folder question stays: filled in with the folder MediaPeer checked, when the answer says.
+      f.missing = res.tried ? { roots: res.roots, tried: res.tried, inShare: res.inShare } : null;
       if (res.needs === 'saveRootOnArr') f.folder ??= res.path ?? '';
       f.error = res.error;
     }),
@@ -690,9 +819,13 @@ document.addEventListener('input', (e) => {
 document.addEventListener(
   'error',
   (e) => {
-    if (!(e.target instanceof HTMLImageElement) || !e.target.dataset.key) return;
-    s.noPoster.add(e.target.dataset.key);
+    if (!(e.target instanceof HTMLImageElement) || !e.target.dataset.poster) return;
+    // A loaded poster that failed after all: its name shows, and it is tried again later.
+    s.posters.failed(e.target.dataset.poster);
+    e.target.insertAdjacentHTML('afterend', posterMark(e.target.dataset.poster));
+    const mark = e.target.nextElementSibling;
     e.target.remove();
+    posterObserver?.observe(mark);
   },
   true,
 );

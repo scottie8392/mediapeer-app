@@ -66,7 +66,8 @@ export async function redeemCode(code: string, self: Self): Promise<Pairing> {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(request),
-      signal: AbortSignal.timeout(30_000),
+      // The link was checked just before (link.ts): a MediaPeer that answered then answers this within seconds.
+      signal: AbortSignal.timeout(20_000),
     });
   } catch (err) {
     throw unreachable((err as Error).message);

@@ -1,7 +1,8 @@
 // The login screen and the setup wizard, and which phase of setup the page is in.
 import { FEEDBACK_LINK } from './feedback.js';
 import { foldersFound, foldersStep } from './folders.js';
-import { ownTailscale, shareSteps, signedIn, signInStep, unreachableHelp } from './tailscale.js';
+import { linkLines } from './link.js';
+import { ownTailscale, shareSteps, signedIn, signInStep } from './tailscale.js';
 import { arrOn, busyBtn, bytes, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
 
 const STEPS = 7;
@@ -149,19 +150,24 @@ function pairStep(s) {
   ${w.role === 'join' ? join : w.role === 'first' ? first : ''}`;
 }
 
+// The friend's titles are counted by the first full sync with them, which runs in the background after pairing.
+export const countsIn = (view) => view.friend.state === 'paired' && view.friend.online === true;
+
+// A light check of the link (POST /api/link/check), in seconds: Continue needs only that. The full sync that counts
+// the friend's titles goes on in the background.
+export const linkUp = (s) => countsIn(s.view) || (s.link?.key === 'friend' && !s.link.checking && s.link.result?.state === 'ok');
+
 function checksStep(s) {
   const v = s.view;
-  const f = friendName(v);
-  const online = v.friend.online;
-  const problems = v.lastSync?.problems ?? [];
+  const f = esc(friendName(v));
   const t = v.titles;
-  const link =
-    online === true ? check('ok', `${esc(f)}'s MediaPeer answered`) : online === false ? check('bad', `<b>${esc(f)}'s MediaPeer did not answer</b>`) : check('wait', `Asking ${esc(f)}'s MediaPeer…`);
-  const shares = online === true && v.lastSync ? check('ok', `${esc(f)} shares ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : '';
-  const trouble = problems.length ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s)}</div>` : '';
-  return `<h1>Checking the connection</h1><p class="sub">Paired with <b>${esc(f)}</b>.</p>
-  <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}${check('ok', `Your ${serverLabel(s)} sees MediaPeer's folder`)}<b>Between you and ${esc(f)}</b>${link}${shares}${trouble}</div>
-  <div class="btns"><button class="btn pri" data-a="next"${online === true ? '' : ' disabled'}>Continue</button>${busyBtn(s, 'recheck', 'Check again', 'Checking…', 'data-a="recheck"', 'btn')}</div>`;
+  const link = s.link?.key === 'friend' ? s.link : null;
+  const up = linkUp(s);
+  const lines = countsIn(v) && !link?.checking ? check('ok', `${f}'s MediaPeer answered`) : linkLines(s, link, f);
+  const library = !up ? '' : countsIn(v) ? check('ok', `${f} shares ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : check('wait', `Reading ${f}'s library… You can go on meanwhile.`);
+  return `<h1>Checking the connection</h1><p class="sub">Paired with <b>${f}</b>.</p>
+  <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}${check('ok', `Your ${serverLabel(s)} sees MediaPeer's folder`)}<b>Between you and ${f}</b>${lines}${library}</div>
+  <div class="btns"><button class="btn pri" data-a="next"${up ? '' : ' disabled'}>Continue</button><button class="btn" data-a="link-check"${link?.checking ? ' disabled' : ''}>${link?.checking ? 'Checking…' : 'Check again'}</button></div>`;
 }
 
 const LIB_NAMES = { movies: [/^movies$/i, /movie|film/i], tvshows: [/^(tv shows|shows|tv)$/i, /show|tv|series/i] };
@@ -190,6 +196,8 @@ function whereStep(s) {
   const t = v.titles;
   if (!s.libraries) return `<h1>Where should ${f}'s titles go?</h1><p class="sub">Reading your ${sv} libraries…</p><div class="btns">${backBtn(s)}</div>`;
   const picked = pickedLibraries(s);
+  const counted = countsIn(v);
+  const reading = `Reading ${f}'s library…`;
   const select = (id, field, type) => {
     const libs = s.libraries.filter((l) => l.collectionType === type);
     return `<select id="${id}" data-w="${field}">${libs.map((l) => `<option value="${esc(l.id)}"${l.id === picked[field] ? ' selected' : ''}>Into my ${esc(l.name)}</option>`).join('')}</select>`;
@@ -200,8 +208,8 @@ function whereStep(s) {
     : '';
   return `<h1>Where should ${f}'s titles go?</h1><p class="sub">Mixed into your own libraries, on every TV and phone. They look like your own: nothing marks them.</p>
   <div class="card">
-  <div class="row"><label class="grow" for="w-movies"><b>${f}'s movies</b><br><span class="mut">${plural(t.movies, 'movie')} you don't have</span></label>${picked.movieLibraryId ? select('w-movies', 'movieLibraryId', 'movies') : ''}</div>
-  <div class="row"><label class="grow" for="w-tv"><b>${f}'s shows</b><br><span class="mut">${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')} you don't have</span></label>${picked.tvLibraryId ? select('w-tv', 'tvLibraryId', 'tvshows') : ''}</div>
+  <div class="row"><label class="grow" for="w-movies"><b>${f}'s movies</b><br><span class="mut">${counted ? `${plural(t.movies, 'movie')} you don't have` : reading}</span></label>${picked.movieLibraryId ? select('w-movies', 'movieLibraryId', 'movies') : ''}</div>
+  <div class="row"><label class="grow" for="w-tv"><b>${f}'s shows</b><br><span class="mut">${counted ? `${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')} you don't have` : reading}</span></label>${picked.tvLibraryId ? select('w-tv', 'tvLibraryId', 'tvshows') : ''}</div>
   </div>${gap}
   <div class="btns">${backBtn(s)}<button class="btn pri" data-a="next"${missing.length ? ' disabled' : ''}>Continue</button></div>`;
 }
@@ -212,9 +220,11 @@ function readyStep(s) {
   const sv = serverLabel(s);
   const t = v.titles;
   const picked = pickedLibraries(s);
+  const counted = countsIn(v);
+  const stat = (label, n, more = '') => `<div class="card stat"><span class="mut">${label}</span><b>${counted ? fmt(n) : '…'}</b>${counted ? more : ''}</div>`;
+  const reading = counted ? '' : check('wait', `Reading ${f}'s library… Adding is ready once it is read.`);
   return `<h1>Ready to add ${f}'s titles</h1><p class="sub">Only what you don't already have, so no duplicates. Nothing is copied to your disk: they stream from ${f}.</p>
-  <div class="grid"><div class="card stat"><span class="mut">Movies you don't have</span><b>${fmt(t.movies)}</b></div>
-  <div class="card stat"><span class="mut">Shows you don't have</span><b>${fmt(t.shows)}</b><span class="mut">${plural(t.episodes, 'episode')}</span></div></div>
+  <div class="grid">${stat("Movies you don't have", t.movies)}${stat("Shows you don't have", t.shows, `<span class="mut">${plural(t.episodes, 'episode')}</span>`)}</div>${reading}
   <p class="mut">They go into your <b>${esc(libName(s, picked.movieLibraryId))}</b> and <b>${esc(libName(s, picked.tvLibraryId))}</b>, mixed in like your own. They keep ${f}'s dates, so they don't flood "Recently added".</p>
-  <div class="btns">${backBtn(s)}${busyBtn(s, 'add', `Add to my ${sv}`, 'Adding…', 'data-a="add"')}</div>`;
+  <div class="btns">${backBtn(s)}${busyBtn(s, 'add', `Add to my ${sv}`, 'Adding…', `data-a="add"${counted ? '' : ' disabled'}`)}</div>`;
 }

@@ -78,7 +78,9 @@ Do this step together. You can be in different places and text each other.
 	```
 	It lets the people you share this machine with reach MediaPeer on it, and nothing else on your tailnet.
 
-Once you're connected, both pages show **Checking the connection**. You should see **"Sam's MediaPeer answered"** and how many movies and shows your friend has that you don't. Press **Continue**. If it says your friend's MediaPeer did not answer, see [Troubleshooting](#troubleshooting).
+If **Connect** says **Your friend hasn't shared their MediaPeer with you yet**, your friend's share in 2 is not done: they share their machine with you and you accept it. Then press **Connect** again.
+
+Once you're connected, both pages show **Checking the connection**. Within seconds you should see **"Sam's MediaPeer answered"**. Press **Continue**. Meanwhile MediaPeer reads your friend's library in the background: the next screens say **Reading Sam's library…** until it has counted the movies and shows your friend has that you don't, and **Add** waits for that count. If the check stops at a step, it says why and what to do. See [Troubleshooting](#troubleshooting).
 
 ### 5. Add your friend's titles
 
@@ -122,6 +124,10 @@ On the **Docker** tab, press **Check for Updates**. When MediaPeer shows **updat
 | **MediaPeer needs your media share** | Set **Media share** in the Docker form, as in step 2, and press **Apply**. |
 | **Use the mediapeer user you already have?** | See step 3. If an earlier MediaPeer made the user, press **Use this user**. |
 | The code doesn't work | A code works once and lasts 24 hours. Make a new one. |
+| **Your friend hasn't shared their MediaPeer with you yet**, or **Sam hasn't shared their MediaPeer with you yet** | Your friend does step 4.2: shares their `mediapeer-<name>` machine and texts you the invite link. Open it and press **Accept**. Then press **Connect** or **Check again**. |
+| **mediapeer-sam is offline in Tailscale**, or **is signed out of Tailscale** | Your friend's server or MediaPeer is off, or its Tailscale signed out. Your friend starts it, or signs in again on their page and does step 6. Then press **Check again**. |
+| **mediapeer-sam does not answer in Tailscale yet** | Tailscale knows the machine but can't get through to it yet. If it is on, press **Check again** in a minute. |
+| **MediaPeer on mediapeer-sam does not answer** | Your friend checks that MediaPeer is started. If your friend ever changed Tailscale's access rules, they add the rule from step 4. Then press **Check again**. |
 | **Sam's MediaPeer did not answer** | Check that both MediaPeers are started, that both of you accepted each other's share in step 4, and that both of you are signed in to Tailscale on the page. If either of you ever changed Tailscale's access rules, that person adds the rule from step 4. Then press **Check again**. |
 | **Link to Sam** says **Offline** on Home | Your friend's server or MediaPeer is off, or your friend's Tailscale signed out. Press **Sync now** once it's back. |
 | Your friend's titles show up but won't play | Your media server reaches MediaPeer at `http://<the address you opened the page at>:8788`. If you opened the page by another address, or changed port 8788, set **Play address** under **Show more settings** in the Docker form, such as `http://192.168.1.10:8788`. |

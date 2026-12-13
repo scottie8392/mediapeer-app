@@ -21,6 +21,7 @@ export function initialState() {
     libraries: null,
     users: null,
     code: null,
+    link: null,
     wiz: { step: 0, finding: false, found: null, pick: 0, manual: false, kind: 'emby', url: '', user: '', password: '', setupLibraries: null, share: [], adopt: null, role: null, code: '', movieLibraryId: '', tvLibraryId: '' },
     filters: { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'new' },
     shown: PAGE,
@@ -62,6 +63,8 @@ export function needsPoll(view) {
   if (!view) return false;
   if (view.friend.state === 'waiting' || !signedIn(view) || foldersChecking(view)) return true;
   if (view.friend.state === 'paired' && (view.friend.online === null || !view.lastSync)) return true;
+  // Setup goes on while the first sync with the friend reads their library; the counts show once it is done.
+  if (phaseOf(view) === 'add' && view.friend.online !== true) return true;
   return view.kept.some((r) => r.copy.state === 'queued' || r.copy.state === 'copying');
 }
 

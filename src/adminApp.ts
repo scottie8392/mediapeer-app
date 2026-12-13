@@ -18,7 +18,8 @@ import { hook, move, NotReady, unhook } from './hookup.ts';
 import { BadRequest, listen, send } from './http.ts';
 import type { Config, Handler, Loop, Reply, Streamer } from './http.ts';
 import { authenticate, careClient, findServers, mediapeerApiKey, readOnlyClient, SERVER_URLS, setupClient } from './mediaserver.ts';
-import { issueCode, PairingError, redeemCode } from './pairing.ts';
+import { checkLink, linkProblem } from './link.ts';
+import { decodeCode, issueCode, PairingError, redeemCode } from './pairing.ts';
 import { releaseCopies } from './release.ts';
 import { posterFromFriend } from './resolver.ts';
 import { diskOf, manualSave } from './saver.ts';
@@ -34,10 +35,6 @@ import type { TailscaleView } from './view.ts';
 const DEFAULT_WEB_DIR = new URL('../web/', import.meta.url).pathname;
 
 const LOOPBACK_ONE = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
-
-// A share opens the friend's machine only as far as their tailnet's access rules allow (tailscale.com/kb/1084/sharing).
-export const NOT_SHARED =
-  "Could not reach your friend's MediaPeer. Has your friend shared their MediaPeer with you in Tailscale, and did you accept? If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under \"Changed Tailscale's access rules?\". Each of you checks your own.";
 
 // The libraries a friend can be shown: movies, TV, and mixed ones (no type).
 const SHAREABLE = new Set([undefined, 'movies', 'tvshows', 'mixed']);
@@ -148,18 +145,27 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return { status: 200, json: { code, expiresAt: pairing.state === 'code-issued' ? pairing.expiresAt : undefined } };
     },
 
+    // The link to the code's MediaPeer is checked first (link.ts): one that cannot work answers 502 at once, with the
+    // reason as error and the check as link.
     'POST /api/pair/redeem': async ({ body }) => {
       if (store.get('pairing').state === 'paired') throw new PairingError('already-paired');
       if (!isRecord(body) || typeof body.code !== 'string') throw new BadRequest('Send the code as {"code": "..."}.');
-      const pairing = await redeemCode(body.code, { name: config.name, url: await config.publicUrl() }).catch((err) => {
-        if (!(err instanceof PairingError && err.reason === 'unreachable' && config.tailscale)) throw err;
-        // The page says what to do; the log keeps what went wrong on the way.
-        console.error(err.message);
-        throw new PairingError('unreachable', NOT_SHARED);
-      });
+      const link = await checkLink(decodeCode(body.code).url, config.tailscale);
+      if (link.state !== 'ok') return { status: 502, json: { error: linkProblem(link), reason: 'unreachable', link } };
+      const pairing = await redeemCode(body.code, { name: config.name, url: await config.publicUrl() });
       store.put({ pairing });
       syncLater();
       return { status: 200, json: { state: 'paired', friend: pairing.state === 'paired' ? pairing.peer.name : undefined } };
+    },
+
+    // The link to the friend's MediaPeer, or with a code to the code's, step by step (link.ts).
+    'POST /api/link/check': async ({ body }) => {
+      const code = isRecord(body) ? body.code : undefined;
+      if (code !== undefined && typeof code !== 'string') throw new BadRequest('Send {} for the friend you are paired with, or {"code": "..."} for a code.');
+      const pairing = store.get('pairing');
+      const url = code !== undefined ? decodeCode(code).url : pairing.state === 'paired' ? pairing.peer.url : undefined;
+      if (!url) throw new NotReady('Not paired yet. Send {"code": "..."} to check the link to the MediaPeer that made the code.');
+      return { status: 200, json: await checkLink(url, config.tailscale) };
     },
 
     'POST /api/sync': async () => ({ status: 200, json: await loop.syncNow() }),

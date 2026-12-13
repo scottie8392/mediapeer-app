@@ -9,7 +9,8 @@ import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '../../src/domain.ts';
 import type { Ask, CopyKind, Reason, SaveSettings } from '../../src/domain.ts';
-import { NOT_SHARED } from '../../src/adminApp.ts';
+import { linkProblem } from '../../src/link.ts';
+import type { FriendLink } from '../../src/link.ts';
 import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
 import type { ArrState, FriendLibrary, KeptRow, LibMovie, LibShow, View } from '../../src/view.ts';
 
@@ -259,6 +260,12 @@ const VIEWS: Record<string, () => View> = {
   // The friend's MediaPeer did not answer through Tailscale: on Home after setup, and at the connection check.
   'ts-offline': () => ({ ...VIEWS['ts-full']!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(3), ok: false, problems: [UNREACHED] } }),
   'ts-unreached': () => ({ ...VIEWS.paired!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(1), ok: false, problems: [UNREACHED] }, tailscale: TS_RUNNING }),
+  // Just paired, through Tailscale: the first sync is still reading the friend's library. The link-* states: the
+  // connection check finds the link down at one step (LINKS).
+  'ts-checking': () => ({ ...VIEWS.checking!(), tailscale: TS_RUNNING }),
+  'link-not-shared': () => VIEWS['ts-unreached']!(),
+  'link-offline': () => VIEWS['ts-unreached']!(),
+  'link-not-answering': () => VIEWS['ts-unreached']!(),
   'first-visit': () => VIEWS.full!(),
   'logged-out': () => VIEWS.full!(),
   // Whether the media server sees MediaPeer's folder: still asking, not seen (Check again finds it), a check that
@@ -269,6 +276,14 @@ const VIEWS: Record<string, () => View> = {
   'folders-no-share': () => ({ ...base(), server: linked('jellyfin'), folders: { state: 'no-share' } }),
   'folders-lost': () => ({ ...VIEWS.full!(), folders: NOT_SEEN }),
 };
+
+// What POST /api/link/check answers in a state; any other state's link is up.
+export const LINKS: Record<string, FriendLink> = {
+  'link-not-shared': { state: 'not-shared', acceptedYours: true },
+  'link-offline': { state: 'offline', machine: 'mediapeer-alex', expired: false, lastSeen: at(60 * 20) },
+  'link-not-answering': { state: 'not-answering', machine: 'mediapeer-alex' },
+};
+const linkOf = (state: string, v: View): FriendLink => LINKS[state] ?? (v.tailscale.state === 'running' ? { state: 'ok', machine: 'mediapeer-alex' } : { state: 'ok' });
 
 // Every call makes a fresh view, so a test that changes one leaks nothing into the next.
 export const STATES: Record<string, () => View> = Object.fromEntries(Object.entries(VIEWS).map(([name, make]) => [name, () => structuredClone(make())]));
@@ -357,12 +372,18 @@ function post(session: Session, state: string, path: string, body: unknown): Rep
       return ok({ code: 'MPA4-7KQ2-9XDB-3RTN-8QWA-LM2C', expiresAt: v.friend.expiresAt });
     case 'pair/redeem':
       if (String(b.code).toLowerCase().includes('bad')) return fail(400, 'That code has a typo. Check it and try again.');
-      if (String(b.code).toLowerCase().includes('nobody')) return fail(502, NOT_SHARED);
+      if (String(b.code).toLowerCase().includes('nobody')) {
+        const link: FriendLink = { state: 'not-shared', acceptedYours: false };
+        return { status: 502, json: { error: linkProblem(link), reason: 'unreachable', link } };
+      }
       v.friend = { state: 'paired', name: FRIEND, online: true };
       v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
       v.titles = { writing: false, ...counts };
       return ok({ state: 'paired', friend: FRIEND });
+    case 'link/check':
+      return v.friend.state === 'paired' || typeof b.code === 'string' ? ok(linkOf(state, v)) : fail(409, 'Not paired yet.');
     case 'sync':
+      if (LINKS[state]) return ok({});
       if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
       v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
       return ok({});

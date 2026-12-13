@@ -7,9 +7,10 @@ import { networkInterfaces } from 'node:os';
 import { decodeCode, issueCode } from '../../src/pairing.ts';
 import { proxyFetch } from '../../src/peerClient.ts';
 import { playBaseOf } from '../../src/serve.ts';
-import { machineName, stateOf } from '../../src/tailscale.ts';
-import type { Tailscale, TailscaleState } from '../../src/tailscale.ts';
+import { machineName, peerAt, stateOf } from '../../src/tailscale.ts';
+import type { PeerSeen, Tailscale } from '../../src/tailscale.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
+import { fakeTailscale } from '../fakes/tailscale.ts';
 import type { Reply } from '../fakes/mediaPeer.ts';
 
 // MediaPeer's own Tailscale node (docs/container.md), without tailscaled: what its status means, the proxy every
@@ -29,6 +30,33 @@ test('tailscale status --json reads as the state the page shows', () => {
   assert.deepEqual(stateOf({ BackendState: 'Running', Self: { TailscaleIPs: [] } }), { state: 'starting' }, 'no address yet');
   assert.equal(stateOf({ BackendState: 'NeedsMachineAuth' }).state, 'error');
   assert.equal(stateOf('not json').state, 'error');
+});
+
+const ALEX = '100.64.0.7';
+const SAM = '100.64.0.9';
+const samSeen = (more: Partial<Extract<PeerSeen, { seen: 'yes' }>> = {}): PeerSeen => ({ seen: 'yes', name: 'mediapeer-sam', online: true, expired: false, ...more });
+
+// One status --json as tailscale 1.106.5 prints it (fields checked on a Headscale node), trimmed to what matters.
+const status = (peer: Record<string, unknown>) => ({
+  BackendState: 'Running',
+  Self: { HostName: 'mediapeer-alex', DNSName: 'mediapeer-alex.example.ts.net.', TailscaleIPs: [ALEX] },
+  Peer: {
+    'nodekey:aa': { HostName: 'laptop', DNSName: 'laptop.example.ts.net.', TailscaleIPs: ['100.64.0.3', 'fd7a:115c:a1e0::3'], Online: true, LastSeen: '0001-01-01T00:00:00Z' },
+    'nodekey:bb': { HostName: 'mediapeer-sam', DNSName: 'mediapeer-sam.example.ts.net.', TailscaleIPs: [SAM, 'fd7a:115c:a1e0::9'], Online: true, LastSeen: '0001-01-01T00:00:00Z', ...peer },
+  },
+});
+
+test("tailscale status --json reads as what this machine knows of the friend's", () => {
+  assert.deepEqual(peerAt(status({}), SAM), { seen: 'yes', name: 'mediapeer-sam', online: true, expired: false });
+  assert.deepEqual(peerAt(status({}), 'fd7a:115c:a1e0::9'), peerAt(status({}), SAM), 'by any of its addresses');
+  assert.deepEqual(peerAt(status({ DNSName: 'mediapeer-sam-1.example.ts.net.' }), SAM), samSeen({ name: 'mediapeer-sam-1' }), 'the name Tailscale shows, which can differ from the host name');
+  assert.deepEqual(peerAt(status({ DNSName: '' }), SAM), samSeen(), 'without a DNS name, the host name');
+  assert.deepEqual(peerAt(status({ Online: false, LastSeen: '2026-12-12T03:00:00Z' }), SAM), samSeen({ online: false, lastSeen: '2026-12-12T03:00:00Z' }));
+  assert.deepEqual(peerAt(status({ Online: true, Expired: true }), SAM), samSeen({ expired: true }));
+  assert.deepEqual(peerAt(status({ ShareeNode: true }), SAM), { seen: 'sharee' }, 'there only because Sam accepted a share of this machine');
+  assert.deepEqual(peerAt(status({}), '100.64.0.99'), { seen: 'no' });
+  assert.deepEqual(peerAt({ BackendState: 'Running', Self: {} }, SAM), { seen: 'no' }, 'no peers at all');
+  assert.deepEqual(peerAt('not json', SAM), { seen: 'no' });
 });
 
 test('the machine name is mediapeer-<name>, in letters a machine name allows', () => {
@@ -83,29 +111,6 @@ test('a call through the proxy names the full address, keeps its method, headers
     await proxy.close();
   }
 });
-
-// A Tailscale node without tailscaled: its state is whatever the test sets.
-function fakeTailscale(initial: TailscaleState) {
-  let now = initial;
-  const calls: string[] = [];
-  const node: Tailscale & { set(s: TailscaleState): void; calls: string[] } = {
-    proxy: { host: '127.0.0.2', port: 9 },
-    calls,
-    set: (s) => void (now = s),
-    state: async () => now,
-    login: async () => {
-      calls.push('login');
-      if (now.state === 'needs-login') now = { state: 'needs-login', loginUrl: 'https://login.tailscale.com/a/abc123' };
-      return now;
-    },
-    logout: async () => {
-      calls.push('logout');
-      return (now = { state: 'needs-login' });
-    },
-    stop: async () => undefined,
-  };
-  return node;
-}
 
 // A request to the admin listener at this address, with the Host header a browser would send for it unless told
 // another. Answers the status, the JSON and the session cookie it set.
@@ -177,7 +182,7 @@ async function fetchAdmin(peer: Awaited<ReturnType<typeof startMediaPeer>>, meth
   return { status: res.status, body: text.startsWith('{') ? JSON.parse(text) : text, headers: res.headers };
 }
 
-test('the pairing code waits for the sign-in, then carries the node address; a code that reaches nobody says to share in Tailscale, and to check the friend\'s access rules', async () => {
+test('the pairing code waits for the sign-in, then carries the node address', async () => {
   const node = fakeTailscale({ state: 'needs-login' });
   const alex = await startMediaPeer('Alex', { tailscale: node, adminBind: '127.0.0.2' });
   try {
@@ -188,24 +193,8 @@ test('the pairing code waits for the sign-in, then carries the node address; a c
     const issued = await fetchAdmin(alex, 'POST', '/api/pair/code');
     assert.equal(issued.status, 200);
     assert.equal(decodeCode(issued.body.code).url, `http://100.64.0.7:${new URL(alex.url).port}`);
-
-    // A code whose MediaPeer nobody answers at (a closed port on this box, so nothing leaves it).
-    const nobody = issueCode({ state: 'unpaired' }, 'http://127.0.0.1:9', new Date()).code;
-    const refused = await fetchAdmin(alex, 'POST', '/api/pair/redeem', { code: nobody });
-    assert.deepEqual([refused.status, refused.body.reason], [502, 'unreachable']);
-    assert.match(refused.body.error, /shared their MediaPeer with you in Tailscale/);
-    assert.match(refused.body.error, /If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under "Changed Tailscale's access rules\?"\. Each of you checks your own\./);
-    assert.equal(alex.store.get('pairing').state, 'code-issued');
   } finally {
     await alex.close();
-  }
-  const plain = await startMediaPeer('Sam');
-  try {
-    const refused = await plain.call('POST', '/api/pair/redeem', { code: issueCode({ state: 'unpaired' }, 'http://127.0.0.1:9', new Date()).code });
-    assert.deepEqual([refused.status, refused.body.reason], [502, 'unreachable']);
-    assert.doesNotMatch(refused.body.error, /Tailscale/, 'without its own node the message does not send them to Tailscale');
-  } finally {
-    await plain.close();
   }
 });
 

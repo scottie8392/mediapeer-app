@@ -51,6 +51,7 @@ select,.inp{min-height:44px;font-size:16px;border:1px solid var(--line);border-r
 .choice{text-align:left;cursor:pointer;gap:4px}.choice b{font-size:16px}.choice.on{border-color:var(--acc);background:var(--accs)}
 .check{display:flex;align-items:center;gap:12px;min-height:48px}.ic{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:14px;flex:none}
 .ic.wait{background:var(--pane2);color:var(--mut)}.ic.ok{background:var(--okbg);color:var(--ok)}.ic.bad{background:var(--badbg);color:var(--bad)}
+.fix{color:var(--mut);font-size:14px;margin:-6px 0 6px 38px}
 code{font-family:ui-monospace,Menlo,monospace;font-size:13.5px;background:var(--pane2);border:1px solid var(--line);border-radius:8px;padding:2px 7px;overflow-wrap:anywhere}
 .big{font:700 22px/1.4 ui-monospace,Menlo,monospace;letter-spacing:2px;text-align:center;padding:14px;background:var(--pane2);border-radius:12px;overflow-wrap:anywhere;user-select:all}
 .card.room{padding:14px}.room>.more-link{align-self:flex-start}

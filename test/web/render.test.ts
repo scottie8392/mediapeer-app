@@ -10,11 +10,12 @@ import { placePicks } from '../../web/settings.js';
 import { phaseOf } from '../../web/setup.js';
 import { detailsFor, episodes, FRIEND, keptMovie, LIBRARIES, makeLibrary, NOT_SET_UP, RADARR, STATES, TS_LINK, TS_RUNNING, withRoom } from './fixture.ts';
 import { ACCESS_CONTROLS, MACHINES } from '../../web/tailscale.js';
-import { NOT_SHARED } from '../../src/adminApp.ts';
+import { linkProblem } from '../../src/link.ts';
+import type { FriendLink } from '../../src/link.ts';
 
 const NOW = Date.parse('2026-12-11T18:00:00Z');
 
-type Loaded = 'view' | 'libraries' | 'users' | 'library' | 'picker' | 'code' | 'place' | 'open' | 'auth' | 'cred' | 'arrForm' | 'accessError' | 'busy' | 'error' | 'releasing' | 'releaseError' | 'feedback';
+type Loaded = 'view' | 'libraries' | 'users' | 'library' | 'picker' | 'code' | 'link' | 'place' | 'open' | 'auth' | 'cred' | 'arrForm' | 'accessError' | 'busy' | 'error' | 'releasing' | 'releaseError' | 'feedback';
 type Feedback = Omit<ReturnType<typeof blankFeedback>, 'kind' | 'repo' | 'details' | 'detailsError'> & { kind: 'bug' | 'idea'; repo: string | null; details: string | null; detailsError: string | null };
 type ArrForm = { which: 'radarr' | 'sonarr'; phase: 'finding' | 'editing' | 'saved'; found: string[] | null; url: string; key: string; folder: string | null; error: string | null };
 type PageState = Omit<ReturnType<typeof initialState>, Loaded> & {
@@ -30,6 +31,7 @@ type PageState = Omit<ReturnType<typeof initialState>, Loaded> & {
   library: FriendLibrary;
   picker: string | null;
   code: { code: string; expiresAt: string } | null;
+  link: { key: string; checking: boolean; result: FriendLink | null } | null;
   place: { movieLibraryId?: string; tvLibraryId?: string } | null;
   open: Set<string>;
   releasing: string | null;
@@ -1297,10 +1299,9 @@ describe('MediaPeer with its own Tailscale machine', () => {
     }
   });
 
-  test("a friend who did not answer through Tailscale: Home and the connection check say what to check, the friend's access rules too", () => {
+  test("a friend who did not answer through Tailscale: Home says what to check, the friend's access rules too", () => {
     const help = "Has Alex shared their MediaPeer with you in Tailscale, and did you accept? If Alex changed Tailscale's access rules, they add the rule their MediaPeer page shows under \"Changed Tailscale's access rules?\". Each of you checks your own.";
     assert.ok(words(STATES['ts-offline']!()).includes(`Alex's MediaPeer: answered HTTP 502 ${help} Sync now`), 'Home: under the problem, in Health');
-    assert.ok(words(STATES['ts-unreached']!()).includes(`Alex's MediaPeer did not answer Alex's MediaPeer: answered HTTP 502 ${help}`), 'setup: at the connection check');
     const ownTrouble = { ...STATES['ts-full']!(), lastSync: { at: '2026-12-11T17:58:00Z', ok: false, problems: ['Emby did not answer.'] } };
     assert.doesNotMatch(words(ownTrouble), /access rules/, 'not while the friend answers, whatever else went wrong');
     assert.doesNotMatch(words(STATES.asks!()), /access rules/, 'not without its own machine');
@@ -1310,7 +1311,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
   test('a code nobody answers through Tailscale: the message names the item the friend opens on their page', () => {
     const item = /<span class="fold">([^<]*) <i/.exec(page(STATES['ts-full']!(), 'sharing').html)![1]!.replace(/&#39;/g, "'");
     assert.equal(item, "Changed Tailscale's access rules?");
-    assert.ok(NOT_SHARED.includes(`If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${item}". Each of you checks your own.`));
+    assert.ok(linkProblem({ state: 'not-answering', machine: 'mediapeer-sam' }).endsWith(`If your friend changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${item}".`));
   });
 
   test('Home after setup: a Tailscale row in Health, pointing to Sharing once signed out', () => {
@@ -1336,6 +1337,69 @@ describe('MediaPeer with its own Tailscale machine', () => {
     ] as const) {
       assert.doesNotMatch(page(view, route, (s) => (join(s), rules(s))).html, /<img src=x/);
     }
+  });
+});
+
+describe('setup: the connection check is a light check of the link, in seconds; the first sync reads the library meanwhile', () => {
+  const words = (view: View, change?: (s: PageState) => void) => text(page(view, 'home', change).html).replace(/ ([,.:])/g, '$1');
+  const checked = (result: FriendLink | null, checking = false) => (s: PageState) => void (s.link = { key: 'friend', checking, result });
+  const between = (view: View, change?: (s: PageState) => void) => /Between you and Alex (.*?) Continue/.exec(words(view, change))?.[1];
+  const buttons = (view: View, change?: (s: PageState) => void) => /<div class="btns">(<button class="btn pri" data-a="next"[^]*?)<\/div>$/.exec(page(view, 'home', change).html.trim().replace(/<\/div><p class="mut fb-wiz">.*$/, ''))?.[1];
+  const up = { state: 'ok', machine: 'mediapeer-alex' } as const;
+
+  test('while it checks: each step it is on, Continue waits, and Check again shows it is checking', () => {
+    assert.equal(between(STATES['ts-checking']!(), checked(null, true)), "… Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…");
+    assert.equal(between(STATES.checking!(), checked(null, true)), "… Asking Alex's MediaPeer…", 'without its own Tailscale, only MediaPeer is asked');
+    assert.equal(between(STATES['ts-checking']!()), "… Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…", 'before the first check too');
+    assert.equal(buttons(STATES['ts-checking']!(), checked(null, true)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check" disabled>Checking…</button>');
+  });
+
+  test('the link is up: Continue at once, while the library is still being read', () => {
+    assert.equal(between(STATES['ts-checking']!(), checked(up)), "✓ mediapeer-alex is shared with you ✓ Reached mediapeer-alex in Tailscale ✓ Alex's MediaPeer answered … Reading Alex's library… You can go on meanwhile.");
+    assert.equal(between(STATES.checking!(), checked({ state: 'ok' })), "✓ Alex's MediaPeer answered … Reading Alex's library… You can go on meanwhile.");
+    assert.equal(buttons(STATES['ts-checking']!(), checked(up)), '<button class="btn pri" data-a="next">Continue</button><button class="btn" data-a="link-check">Check again</button>');
+    assert.equal(needsPoll(STATES['ts-checking']!()), true, 'the page reads the view until the counts are in');
+    assert.equal(needsPoll(STATES['ts-unreached']!()), true, 'also after a sync that did not reach the friend');
+  });
+
+  test('once the first sync has read the library, the counts show, and Continue needs no check', () => {
+    assert.equal(between(STATES.paired!()), "✓ Alex's MediaPeer answered ✓ Alex shares 1,008 movies and 273 shows you don't have (20,995 episodes)");
+    assert.match(buttons(STATES.paired!())!, /^<button class="btn pri" data-a="next">Continue<\/button>/);
+  });
+
+  test('the link is down: the step it stopped at, why, and what to do; Continue waits and Check again is there', () => {
+    const cases: [FriendLink, string][] = [
+      [{ state: 'not-shared', acceptedYours: false }, "! Alex hasn't shared their MediaPeer with you yet Alex shares it in Machines in Tailscale ↗: on their MediaPeer machine, ⋯ → Share → Copy invite link, and texts you the link. Open it and accept it."],
+      [{ state: 'not-shared', acceptedYours: true }, "! Alex hasn't shared their MediaPeer with you yet Alex shares it in Machines in Tailscale ↗: on their MediaPeer machine, ⋯ → Share → Copy invite link, and texts you the link. Open it and accept it. Alex did accept yours."],
+      [{ state: 'offline', machine: 'mediapeer-alex', expired: false, lastSeen: '2026-12-10T21:00:00Z' }, '✓ mediapeer-alex is shared with you ! mediapeer-alex is offline in Tailscale Last online Dec 10. Alex checks that their server and MediaPeer are on.'],
+      [{ state: 'offline', machine: 'mediapeer-alex', expired: true }, '✓ mediapeer-alex is shared with you ! mediapeer-alex is signed out of Tailscale Its key expired. Alex signs in again on their MediaPeer page.'],
+      [{ state: 'no-path', machine: 'mediapeer-alex' }, '✓ mediapeer-alex is shared with you ! mediapeer-alex does not answer in Tailscale yet If it is on, check again in a minute.'],
+      [{ state: 'not-answering', machine: 'mediapeer-alex' }, `✓ mediapeer-alex is shared with you ✓ Reached mediapeer-alex in Tailscale ! MediaPeer on mediapeer-alex does not answer Alex checks that MediaPeer is running. If Alex changed Tailscale's access rules, they add the rule their MediaPeer page shows under "Changed Tailscale's access rules?".`],
+      [{ state: 'not-answering' }, "! Alex's MediaPeer did not answer Check that it is running and that this box can reach its address."],
+      [{ state: 'not-signed-in' }, '! MediaPeer is signed out of Tailscale Sign in with Tailscale'],
+    ];
+    for (const [link, said] of cases) {
+      const view = link.state === 'not-answering' && !link.machine ? STATES.checking!() : STATES['ts-unreached']!();
+      assert.equal(between(view, checked(link)), said, link.state);
+      assert.equal(buttons(view, checked(link)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check">Check again</button>', link.state);
+    }
+    assert.ok(page(STATES['ts-unreached']!(), 'home', checked(cases[0]![0])).html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">Machines in Tailscale ↗</a>`));
+    assert.doesNotMatch(words(STATES['ts-unreached']!(), checked(cases[0]![0])), /HTTP 502/, "the sync's error is not repeated: the check says why");
+  });
+
+  test('a machine name with HTML in it shows as text', () => {
+    assert.doesNotMatch(page(STATES['ts-unreached']!(), 'home', checked({ state: 'no-path', machine: '<img src=x onerror=alert(1)>' })).html, /<img src=x/);
+  });
+
+  test("where the titles go and Ready say the library is still being read; Add waits for the counts", () => {
+    const at = (step: number) => (s: PageState) => void (s.wiz.step = step);
+    assert.match(words(STATES['ts-checking']!(), at(5)), /Alex's movies Reading Alex's library… Into my Movies .* Alex's shows Reading Alex's library… Into my Shows/);
+    const ready = page(STATES['ts-checking']!(), 'home', at(6)).html;
+    assert.match(text(ready), /Movies you don't have … Shows you don't have … … Reading Alex's library… Adding is ready once it is read\./);
+    assert.match(ready, /<button class="btn pri" data-a="add" disabled>Add to my Jellyfin<\/button>/);
+    const counted = page(STATES.paired!(), 'home', at(6)).html;
+    assert.match(text(counted), /Movies you don't have 1,008 Shows you don't have 273 20,995 episodes/);
+    assert.match(counted, /<button class="btn pri" data-a="add">Add to my Jellyfin<\/button>/);
   });
 });
 

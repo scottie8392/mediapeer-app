@@ -46,6 +46,8 @@ The other commands call the admin API of a running `mediapeer serve` at `MEDIAPE
 
 `libraries` and `setup` also take `--admin-user NAME --admin-password-file F` instead of `--admin-key-file`. A token file holds the raw token, or JSON with `token` and `user_id`.
 
+`POST /api/link/check` checks the link to your friend's MediaPeer in seconds, without a sync: send `{}` for the friend you are paired with, or `{"code": "..."}` for the MediaPeer that made a code. Its `state` is the first step that fails, in the order a call takes them: `not-signed-in` (this MediaPeer's own Tailscale is signed out), `not-shared` (the friend's machine is not among this machine's Tailscale peers; `acceptedYours` is true when they did accept your share), `offline` (Tailscale says it is offline or its key expired, and it does not answer a `tailscale ping`), `no-path` (Tailscale says it is online, but it does not answer a ping), `not-answering` (it answers a ping, but MediaPeer on it does not answer within 8 s), or `ok`. `machine` is its name in Tailscale. The Tailscale steps run only with MediaPeer's own Tailscale and a friend at a Tailscale address; otherwise only whether MediaPeer answers. `pair-redeem` (`POST /api/pair/redeem`) runs the same check first: a link that is not `ok` answers 502 at once, with `reason: "unreachable"`, what to do as `error`, and the check as `link`. Both MediaPeers start a sync as soon as they are paired.
+
 ## What the `mediapeer` user sees
 
 Setup makes one hidden `mediapeer` user on your media server. It is not an administrator and cannot delete. Remote access is on: only MediaPeer knows its random password, and friends never reach the media server directly.

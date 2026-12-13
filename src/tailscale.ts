@@ -19,9 +19,17 @@ export type TailscaleState =
 // tests use. proxyPort: the outbound proxy's port on 127.0.0.2.
 export type TailscaleSettings = { dataDir: string; hostname: string; binDir?: string; authKey?: string; loginServer?: string; proxyPort: number };
 
+// The machine at one Tailscale address, as this node sees it. 'sharee': there only because its owner accepted a
+// share of this machine, so it can call this one but this one cannot call it (ShareeNode in ipnstate.PeerStatus).
+// name: the machine's name in Tailscale, the first part of its DNS name, else its host name.
+export type PeerSeen = { seen: 'no' } | { seen: 'sharee' } | { seen: 'yes'; name: string; online: boolean; expired: boolean; lastSeen?: string };
+
 export type Tailscale = {
   proxy: { host: string; port: number };
   state(): Promise<TailscaleState>;
+  peer(ip: string): Promise<PeerSeen>;
+  // A disco ping, one try: whether the machine at ip answers at the Tailscale layer, through a relay or directly.
+  ping(ip: string): Promise<boolean>;
   // Starts a sign-in and answers once the link to open is there, or the node is already signed in.
   login(): Promise<TailscaleState>;
   logout(): Promise<TailscaleState>;
@@ -59,6 +67,22 @@ export function stateOf(status: unknown): TailscaleState {
       return { state: 'starting' };
   }
 }
+
+// The peer of `tailscale status --json` that has this address (Peer[*].TailscaleIPs).
+export function peerAt(status: unknown, ip: string): PeerSeen {
+  const peers = isRecord(status) && isRecord(status.Peer) ? Object.values(status.Peer) : [];
+  const peer = peers.find((p) => isRecord(p) && Array.isArray(p.TailscaleIPs) && p.TailscaleIPs.includes(ip));
+  if (!isRecord(peer)) return { seen: 'no' };
+  if (peer.ShareeNode === true) return { seen: 'sharee' };
+  const dns = typeof peer.DNSName === 'string' ? peer.DNSName.split('.')[0] : '';
+  const name = dns || (typeof peer.HostName === 'string' && peer.HostName) || ip;
+  // LastSeen is Go's zero time while the machine is online.
+  const lastSeen = typeof peer.LastSeen === 'string' && Date.parse(peer.LastSeen) > 0 ? peer.LastSeen : undefined;
+  return { seen: 'yes', name, online: peer.Online === true, expired: peer.Expired === true, ...(lastSeen && { lastSeen }) };
+}
+
+// Through a relay the first pong comes within a second or so; a machine that is off never answers.
+const PING_TIMEOUT = '5s';
 
 type Daemon = { phase: 'up'; child: ChildProcess; since: number } | { phase: 'waiting'; error: string; timer: NodeJS.Timeout } | { phase: 'stopped' };
 
@@ -141,6 +165,9 @@ export function startTailscale(settings: TailscaleSettings): Tailscale {
   return {
     proxy,
     state,
+    peer: async (ip) => peerAt(JSON.parse((await cli(['status', '--json'])).stdout), ip),
+    // --until-direct=false: a pong through a relay is an answer too (by default one try that is not direct fails).
+    ping: (ip) => cli(['ping', '--c=1', '--until-direct=false', `--timeout=${PING_TIMEOUT}`, ip], 10_000).then(() => true, () => false),
     async login() {
       const now = await state();
       if (now.state !== 'needs-login') return now;

@@ -6,6 +6,18 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.7] - 2026-12-12
+
+### Changed
+
+- Setup's **Checking the connection** takes seconds: it checks that your friend's MediaPeer answers, and **Continue** works as soon as it does. Before, it waited for a whole sync of your friend's library, which can take minutes. That sync now runs in the background: the next screens say **Reading Sam's library…** until it has counted your friend's titles, and **Add** waits for the count.
+- When the check fails, it says at which step and what to do: your friend's machine is not shared with you, it is offline in Tailscale, Tailscale can't get through to it yet, or MediaPeer on it does not answer.
+- **Connect** checks the link to your friend's MediaPeer first, and stops at once when the link can't work, saying why. For example: **Your friend hasn't shared their MediaPeer with you yet.** Before, it could wait and then show a general message.
+
+### Added
+
+- `POST /api/link/check`: the link check, for the paired friend or for a code. See docs/reference.md.
+
 ## [0.5.0-beta.6] - 2026-12-12
 
 ### Changed
@@ -96,7 +108,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.6...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.7...HEAD
+[0.5.0-beta.7]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.6...v0.5.0-beta.7
 [0.5.0-beta.6]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...v0.5.0-beta.6
 [0.5.0-beta.5]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.4...v0.5.0-beta.5
 [0.5.0-beta.4]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.3...v0.5.0-beta.4

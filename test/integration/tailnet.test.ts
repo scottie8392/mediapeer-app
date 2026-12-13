@@ -5,7 +5,7 @@ import type { ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { decodeCode } from '../../src/pairing.ts';
+import { decodeCode, issueCode } from '../../src/pairing.ts';
 import { proxyFetch } from '../../src/peerClient.ts';
 import { freePort } from '../fakes/mediaPeer.ts';
 import { LIBS, rawMovie, startFakeMediaServer } from '../fakes/mediaServer.ts';
@@ -182,6 +182,16 @@ describe('MediaPeer with its own Tailscale node, on a local Headscale', { skip: 
     const samLinked = await sam.call('POST', '/api/setup/server', { kind: 'jellyfin', url: samJellyfin.url, adminUser: samJellyfin.admin.name, adminPassword: samJellyfin.admin.password, sharedLibraryIds: [LIBS.movies.itemId] });
     assert.equal(samLinked.status, 200, JSON.stringify(samLinked.body));
 
+    // A code for an address no machine in Sam's Tailscale has, as when Alex's MediaPeer is not shared with Sam: refused
+    // at once, with the reason, read from Sam's own tailscaled.
+    const nowhere = issueCode({ state: 'unpaired' }, `http://100.64.0.250:${alex.port}`, new Date()).code;
+    const refusedAt = Date.now();
+    const refused = await sam.call('POST', '/api/pair/redeem', { code: nowhere });
+    t.diagnostic(`a code for a machine not shared was refused in ${Date.now() - refusedAt} ms`);
+    assert.ok(Date.now() - refusedAt < 5000, `${Date.now() - refusedAt} ms`);
+    assert.deepEqual([refused.status, refused.body.reason, refused.body.link], [502, 'unreachable', { state: 'not-shared', acceptedYours: false }]);
+    assert.match(refused.body.error, /^Your friend hasn't shared their MediaPeer with you yet\./);
+
     const code = (await alex.call('POST', '/api/pair/code')).body.code;
     assert.equal(decodeCode(code).url, `http://${alexNode.address}:${alex.port}`);
     // With no relay to start through, the first connection waits for a direct path (docs/container.md): 10 to 36 s
@@ -194,6 +204,9 @@ describe('MediaPeer with its own Tailscale node, on a local Headscale', { skip: 
     }, 240_000);
     t.diagnostic(`paired ${Math.round((Date.now() - asked) / 1000)} s after both were signed in`);
     assert.deepEqual(paired, { state: 'paired', friend: 'Alex2' });
+    const checkedAt = Date.now();
+    assert.deepEqual((await sam.call('POST', '/api/link/check', {})).body, { state: 'ok', machine: 'mediapeer-alex2' }, 'the light check, on the paired friend');
+    t.diagnostic(`the light check took ${Date.now() - checkedAt} ms`);
 
     const synced = async (peer: Serve) => until(`${peer.name} to sync with the friend`, async () => {
       const res = await peer.call('POST', '/api/sync');

@@ -109,9 +109,40 @@ async function once(key, path) {
   render();
 }
 
+// A light check of the link to the friend (src/link.ts), in seconds. key: what it is for ('friend' once paired).
+async function checkLink(key, body = {}) {
+  if (s.link?.key === key && s.link.checking) return;
+  s.link = { key, checking: true, result: null };
+  render();
+  try {
+    const result = await api('api/link/check', body);
+    if (s.link?.key === key) s.link = { key, checking: false, result };
+    if (key === 'friend' && result.state === 'ok') syncInBackground();
+  } catch (e) {
+    if (s.link?.key === key) s.link = { key, checking: false, result: null };
+    s.error = e.message;
+  }
+  render();
+}
+
+// The link is up but the last sync did not reach the friend: a new one reads their library, while the page goes on.
+// A sync started at pairing is still under way while the view says null, so none is started then.
+let syncing = false;
+function syncInBackground() {
+  if (syncing || s.view?.friend.online !== false) return;
+  syncing = true;
+  api('api/sync', {})
+    .catch(() => undefined)
+    .finally(() => {
+      syncing = false;
+      refresh();
+    });
+}
+
 function load() {
   if (!s.view || s.auth?.state !== 'in') return;
   const phase = phaseOf(s.view);
+  if (phase === 'add' && stepIn(phase, s.wiz.step) === 4 && s.link?.key !== 'friend') checkLink('friend');
   if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
   if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
   if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
@@ -352,6 +383,7 @@ const actions = {
       await refresh();
       if (failed && s.view?.folders.state === 'found') throw failed;
     }),
+  'link-check': () => checkLink('friend'),
   recheck: () =>
     run('recheck', async () => {
       await api('api/sync', {});

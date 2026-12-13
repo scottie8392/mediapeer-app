@@ -5,7 +5,7 @@ import { busyBtn, cap, check, esc, friendName, pill } from './ui.js';
 
 export const MACHINES = 'https://console.tailscale.com/admin/machines';
 export const ACCESS_CONTROLS = 'https://console.tailscale.com/admin/acls';
-const RULES_ITEM = "Changed Tailscale's access rules?";
+export const RULES_ITEM = "Changed Tailscale's access rules?";
 
 export const ownTailscale = (view) => view.tailscale.state !== 'off';
 export const signedIn = (view) => view.tailscale.state === 'off' || view.tailscale.state === 'running';

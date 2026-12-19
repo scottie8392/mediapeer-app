@@ -194,7 +194,7 @@ One to three members keep the group's login (its Google and Tailscale account) o
 
 ### Moving a pair into a group
 
-Friends who connected by a code before groups keep everything. When one of you starts a group, the other's **Home** says **Alex invited you to a group**; press **Join the group**. Nothing in your libraries changes: the same titles, hearts and watch progress. You don't touch Tailscale; only the one who starts the group makes its accounts. Your own Tailscale account is not used or changed. Its old `mediapeer-<your name>` machine stays listed there, signed out: you may delete it in [Machines in Tailscale](https://console.tailscale.com/admin/machines).
+Friends who connected by a code before groups keep everything. When one of you starts a group (on **Sharing**, the **Group** card, **Start a group**), the other's **Home** says **Alex invited you to a group**; press **Join the group**. Nothing in your libraries changes: the same titles, hearts and watch progress. You don't touch Tailscale; only the one who starts the group makes its accounts. Your own Tailscale account is not used or changed. Its old `mediapeer-<your name>` machine stays listed there, signed out: you may delete it in [Machines in Tailscale](https://console.tailscale.com/admin/machines).
 
 ## Update
 
@@ -294,6 +294,17 @@ Outside a group, your friends' MediaPeers show you as offline until each of them
 - The page has its own login. MediaPeer never stores your Emby or Jellyfin password.
 
 [SECURITY.md](SECURITY.md) explains how to report a security problem privately.
+
+## How MediaPeer is made
+
+MediaPeer's code is written by an AI, Anthropic's Claude. A person directs it, decides what MediaPeer does, and tries every release on his own server first.
+
+Every release has to pass about 575 automatic tests before it goes out, including two that guard what matters most to you:
+
+- One installs MediaPeer on a throwaway server, joins a friend, saves copies, leaves and uninstalls. It fails if any of your own files, library folders, hearts or watch progress changed.
+- One fails if any button on MediaPeer's page keeps you waiting more than 5 seconds, or if a wait doesn't show progress.
+
+Changes that touch your files or your server also get a separate review by another AI session that tries to break them. The code is open (AGPL-3.0), so anyone can read it or have it reviewed.
 
 ## More
 

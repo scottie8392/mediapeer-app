@@ -35,8 +35,31 @@ export function serverLabel(s) {
   return kindName(w.manual || !found ? w.kind : found.kind);
 }
 
-// A name is shown capitalized, whatever case the friend's MediaPeer reports it in.
-export const friendName = (view) => (view?.friend.state === 'paired' ? cap(view.friend.name) : 'your friend');
+// The friends, in the order they were connected (GET /api/view). A name is shown capitalized, whatever case the friend's
+// MediaPeer reports it in.
+export const friendsOf = (view) => view?.friends ?? [];
+export const several = (view) => friendsOf(view).length > 1;
+export const nameOf = (friend) => cap(friend.name);
+// The friends as one sentence names them: the one friend, "your friends" for several, "your friend" before the first.
+export function friendName(view) {
+  const [one, ...more] = friendsOf(view);
+  return !one ? 'your friend' : more.length ? 'your friends' : nameOf(one);
+}
+// The same as an owner: "Alex's", "your friends'", "your friend's"; and as HTML, the name escaped and the ' as typed.
+export const whose = (view) => `${friendName(view)}'${several(view) ? '' : 's'}`;
+export const whoseHtml = (view) => `${esc(friendName(view))}'${several(view) ? '' : 's'}`;
+// "If Alex deletes one", "If your friends delete one".
+export const friendDeletes = (view) => `${friendName(view)} ${several(view) ? 'delete' : 'deletes'}`;
+// "Alex", "Alex and Sam", "Alex, Sam and Riley".
+export const andList = (names) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
+
+// How long a copy has left at its speed.
+export function timeLeft(seconds) {
+  const min = Math.ceil(seconds / 60);
+  if (min <= 1) return 'under a minute left';
+  if (min < 60) return `${min} min left`;
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''} left`;
+}
 
 export function until(iso, now) {
   const min = Math.ceil((Date.parse(iso) - now) / 60_000);
@@ -61,17 +84,34 @@ export function canSave(v, limitShown = false) {
 export const ARR_NAMES = { radarr: 'Radarr', sonarr: 'Sonarr' };
 export const arrOn = (v, id) => v.arr[id].state === 'set-up';
 
+// One friend by name; several as how many the last sync reached, such as "2 of 3 friends online".
 export function friendPill(view, short = false) {
-  const f = view.friend;
-  if (f.state === 'waiting') return pill('warn', 'Waiting for your friend', true);
-  if (f.state !== 'paired') return '';
-  if (f.online === true) return pill('ok', short ? `${cap(f.name)} online` : `${cap(f.name)} is online`, true);
-  if (f.online === false) return pill('bad', short ? `${cap(f.name)} offline` : `${cap(f.name)} is offline`, true);
-  return pill('warn', `Checking ${cap(f.name)}…`, true);
+  const friends = friendsOf(view);
+  if (!friends.length) return view.invite ? pill('warn', 'Waiting for your friend', true) : '';
+  if (friends.length === 1) {
+    const [f] = friends;
+    if (f.online === true) return pill('ok', short ? `${nameOf(f)} online` : `${nameOf(f)} is online`, true);
+    if (f.online === false) return pill('bad', short ? `${nameOf(f)} offline` : `${nameOf(f)} is offline`, true);
+    return pill('warn', `Checking ${nameOf(f)}…`, true);
+  }
+  const online = friends.filter((f) => f.online === true).length;
+  if (friends.every((f) => f.online === null)) return pill('warn', 'Checking friends…', true);
+  if (online === friends.length) return pill('ok', `${fmt(online)} friends online`, true);
+  return pill(online ? 'warn' : 'bad', `${fmt(online)} of ${fmt(friends.length)} friends online`, true);
 }
 
-export const busyBtn = (s, key, label, busyLabel, attrs = '', cls = 'btn pri') =>
-  `<button class="${cls}" ${attrs}${s.busy ? ' disabled' : ''}>${esc(s.busy === key ? busyLabel : label)}</button>`;
+// Seconds as a wait shows them: 12 s, 1 min 05 s.
+export function clockText(ms) {
+  const sec = Math.floor(ms / 1000);
+  return sec < 60 ? `${sec} s` : `${Math.floor(sec / 60)} min ${String(sec % 60).padStart(2, '0')} s`;
+}
+
+// A button that says what it is doing while its press runs, and from the first second how long (app.js redraws each
+// second while a press runs).
+export const busyBtn = (s, key, label, busyLabel, attrs = '', cls = 'btn pri') => {
+  const ms = s.busy === key && s.busySince ? s.now - s.busySince : 0;
+  return `<button class="${cls}" ${attrs}${s.busy ? ' disabled' : ''}>${esc(s.busy === key ? busyLabel : label)}${ms >= 1000 ? ` <span class="clock">${clockText(ms)}</span>` : ''}</button>`;
+};
 
 export const check = (tone, text, icon = { ok: '✓', bad: '!', wait: '…' }[tone]) => `<div class="check"><span class="ic ${tone}">${icon}</span><span class="grow">${text}</span></div>`;
 

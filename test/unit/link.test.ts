@@ -25,7 +25,7 @@ const onTailnet = (name: string, address: string) => startMediaPeer(name, { tail
 
 const samSeen = (more: Partial<Extract<PeerSeen, { seen: 'yes' }>> = {}): PeerSeen => ({ seen: 'yes', name: 'mediapeer-sam', online: true, expired: false, ...more });
 
-test('each step of the link, in the order a call takes them; a later step is not tried once one fails', async () => {
+test('each step of the link; the call and the ping go at once, and the ping explains a call that fails', async () => {
   // A MediaPeer that answers, on this box, reached at Sam's tailnet address through the stand-in proxy.
   const sam = await startMediaPeer('Sam');
   const samPort = Number(new URL(sam.url).port);
@@ -42,9 +42,9 @@ test('each step of the link, in the order a call takes them; a later step is not
       ['signed out', await check({ [SAM]: samSeen() }, [SAM], url, { state: 'needs-login' }), { state: 'not-signed-in' }, []],
       ['not shared', await check({}), { state: 'not-shared', acceptedYours: false }, [`peer ${SAM}`]],
       ['shared one way only', await check({ [SAM]: { seen: 'sharee' } }), { state: 'not-shared', acceptedYours: true }, [`peer ${SAM}`]],
-      ['offline', await check({ [SAM]: samSeen({ online: false, lastSeen: '2026-12-12T03:00:00Z' }) }), { state: 'offline', machine: 'mediapeer-sam', expired: false, lastSeen: '2026-12-12T03:00:00Z' }, [`peer ${SAM}`, `ping ${SAM}`]],
-      ['key expired', await check({ [SAM]: samSeen({ expired: true }) }), { state: 'offline', machine: 'mediapeer-sam', expired: true }, [`peer ${SAM}`, `ping ${SAM}`]],
-      ['online but no ping', await check({ [SAM]: samSeen() }), { state: 'no-path', machine: 'mediapeer-sam' }, [`peer ${SAM}`, `ping ${SAM}`]],
+      ['offline', await check({ [SAM]: samSeen({ online: false, lastSeen: '2026-12-12T03:00:00Z' }) }, [], `http://${SAM}:9999`), { state: 'offline', machine: 'mediapeer-sam', expired: false, lastSeen: '2026-12-12T03:00:00Z' }, [`peer ${SAM}`, `ping ${SAM}`]],
+      ['key expired', await check({ [SAM]: samSeen({ expired: true }) }, [], `http://${SAM}:9999`), { state: 'offline', machine: 'mediapeer-sam', expired: true }, [`peer ${SAM}`, `ping ${SAM}`]],
+      ['online but no ping', await check({ [SAM]: samSeen() }, [], `http://${SAM}:9999`), { state: 'no-path', machine: 'mediapeer-sam' }, [`peer ${SAM}`, `ping ${SAM}`]],
       ['pings, nothing on the port', await check({ [SAM]: samSeen() }, [SAM], `http://${SAM}:9999`), { state: 'not-answering', machine: 'mediapeer-sam' }, [`peer ${SAM}`, `ping ${SAM}`]],
       ['offline by Tailscale, but it answers', await check({ [SAM]: samSeen({ online: false }) }, [SAM]), { state: 'ok', machine: 'mediapeer-sam' }, [`peer ${SAM}`, `ping ${SAM}`]],
       ['all the way', await check({ [SAM]: samSeen() }, [SAM]), { state: 'ok', machine: 'mediapeer-sam' }, [`peer ${SAM}`, `ping ${SAM}`]],
@@ -53,7 +53,6 @@ test('each step of the link, in the order a call takes them; a later step is not
       assert.deepEqual(got.link, link, name);
       assert.deepEqual(got.calls, calls, `${name}: what was asked of Tailscale`);
     }
-    assert.deepEqual(proxy.seen, [`${SAM}:9999`, `${SAM}:8788`, `${SAM}:8788`], 'MediaPeer itself is called only once its machine answers a ping');
     proxy.seen.length = 0;
 
     const lan = await checkLink(sam.url, fakeTailscale(running));
@@ -71,7 +70,7 @@ test('Connect with a code whose machine is not shared is refused at once, with t
   const node = fakeTailscale(running, { peers: { [SAM]: { seen: 'sharee' } } });
   const alex = await startMediaPeer('Alex', { tailscale: node, adminBind: '127.0.0.2' });
   try {
-    const code = issueCode({ state: 'unpaired' }, `http://${SAM}:8788`, new Date()).code;
+    const code = issueCode(`http://${SAM}:8788`, new Date()).code;
     const asked = Date.now();
     const refused = await admin(alex, '/api/pair/redeem', { code });
     assert.ok(Date.now() - asked < 1000, `answered in ${Date.now() - asked} ms`);
@@ -79,7 +78,7 @@ test('Connect with a code whose machine is not shared is refused at once, with t
     assert.match(refused.body.error, /^Your friend hasn't shared their MediaPeer with you yet\./);
     assert.deepEqual(proxy.seen, [], 'no call left this box');
     assert.deepEqual(node.calls, [`peer ${SAM}`], 'no ping either');
-    assert.equal(alex.store.get('pairing').state, 'unpaired');
+    assert.deepEqual(alex.store.get('friends'), []);
 
     const typo = await admin(alex, '/api/pair/redeem', { code: code.slice(0, -1) + (code.endsWith('A') ? 'B' : 'A') });
     assert.deepEqual([typo.status, typo.body.reason], [400, 'bad-code'], 'a typo is said before any check');
@@ -97,21 +96,24 @@ test('with the link up, Connect pairs through the proxy, and the check works for
   const alexNode = fakeTailscale(running, { peers: { [SAM]: samSeen() }, pings: new Set([SAM]) });
   const alex = await startMediaPeer('Alex', { tailscale: alexNode, adminBind: '127.0.0.2' });
   const port = (peer: { url: string }) => Number(new URL(peer.url).port);
-  const proxy = await fakeTailnetProxy({ [`${SAM}:${port(sam)}`]: port(sam), [`${ALEX}:${port(alex)}`]: port(alex) });
+  const routes: Record<string, number> = { [`${SAM}:${port(sam)}`]: port(sam), [`${ALEX}:${port(alex)}`]: port(alex) };
+  const proxy = await fakeTailnetProxy(routes);
   callFriendsThrough(proxy.via);
   try {
     const { code } = (await admin(sam, '/api/pair/code')).body;
     const paired = await admin(alex, '/api/pair/redeem', { code });
-    assert.deepEqual([paired.status, paired.body], [200, { state: 'paired', friend: 'Sam' }]);
-    assert.equal(sam.store.get('pairing').state, 'paired');
+    assert.deepEqual([paired.status, paired.body], [200, { state: 'paired', friend: 'Sam', id: alex.store.get('friends')[0]!.id }]);
+    assert.deepEqual(sam.store.get('friends').map((f) => f.name), ['Alex']);
     // Sam, who made the code, reads Alex's library right away too (Alex's first sync asks Sam's catalog, which starts
     // Sam's): here Alex has no media server yet, so it answers 503.
     const samAsked = () => JSON.stringify(sam.store.get('lastSync')?.friend ?? {});
     for (const end = Date.now() + 5000; !samAsked().includes('503') && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
     assert.match(samAsked(), /"error":"Alex's MediaPeer: answered HTTP 503"/, 'a sync started at pairing, and reached Alex');
     assert.deepEqual((await admin(alex, '/api/link/check')).body, { state: 'ok', machine: 'mediapeer-sam' });
+    // Sam goes offline: Tailscale says so, the ping fails, and nothing reaches Sam's MediaPeer.
     alexNode.peers[SAM] = samSeen({ online: false });
     alexNode.pings.clear();
+    routes[`${SAM}:${port(sam)}`] = 9;
     assert.deepEqual((await admin(alex, '/api/link/check')).body, { state: 'offline', machine: 'mediapeer-sam', expired: false });
   } finally {
     await alex.close();

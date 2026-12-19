@@ -2,9 +2,52 @@
 
 This file lists the changes in each version of MediaPeer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.4`. The `latest` image is the newest version. This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
+Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.4`. The `beta` image is the newest version, and the `latest` image is the newest stable one (README, "Update channels"). This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
 
 ## [Unreleased]
+
+## [0.5.0-beta.9] - 2026-12-19
+
+### Added
+
+- Groups. Friends share as a group instead of in pairs: one person starts it, everyone else pastes an invite and presses **Join the group**, and reaches every member. Joiners sign in to nothing. The group has its own Tailscale network and its own login, so it keeps working when anyone leaves. Any member can invite or remove a member, and everyone sees who did. One to three group admins keep the group's login on their own server. Friends connected by a code move into a group with nothing in their libraries changing. README, "Join your friends" and "More friends".
+
+### Changed
+
+- No press on the page leaves you waiting. **Join the group** shows the group at once, its members coming online one by one while MediaPeer reaches them; **Start the group** shows it once the token is checked, while MediaPeer invites your friends (all at once) and moves into the group's network; **Connect** with a friend's code shows each try at reaching them. Every wait names what MediaPeer is doing and counts its seconds, and a button still at work counts them too. A join or a connection that fails says why and what to do, under the invite or the code.
+- Joining a group reaches the inviter sooner: each try lasts 3 seconds at first, half a second apart, so a first connection lost while Tailscale sets up the way is tried again at once instead of waiting on its own retries.
+- Sync now pressed while another sync runs shows that sync's steps instead of "Waiting", and passing the group's news on counts the members told.
+- Two update channels. `latest`, the Unraid template's default, is now the stable channel: a new version reaches it once it has run on the maintainers' own servers, not on the day it is released. The new `beta` image gets each version on the day it comes out. Each version keeps its own tag, such as `0.5.0-beta.8`, to stay on it or to go back to it. README, "Update channels", says how to switch.
+
+- A sync reads every friend's library at once, each with its own answer: one friend offline never holds up the others.
+- A title several friends have is one pointer. It plays, shows its poster and is copied from the next friend that has it when one is offline or deleted it, and keeps its place in your library, with hearts and watch position, while any friend has it.
+- A play no longer waits up to a minute for a friend that went offline since the last sync: when the first friend has not answered within 5 seconds, the next one is asked too, and the first to answer plays.
+- A snapshot being written when MediaPeer stopped is no longer lost: it is written as MediaPeer stops.
+- Connect with several friends: each code works once for 24 hours, and making one no longer cancels the last. Connecting again from a friend's MediaPeer updates that friend, titles kept. Your own code is refused. `GET /api/friends`, `GET /api/friends/<id>/removal` and `POST /api/friends/remove` (a job) list, count and remove friends; the CLI has `friends` and `remove-friend --friend ID`. A friend who removed you is named as such in the sync's errors.
+- **Sharing** has a **Friends** card: each friend with the titles only they give, their link with **Check now**, and **Remove…**, which first says what leaves your server, what stays (titles another friend also has, your saved copies, your own files) and what Home will ask about, then removes them with its progress. **Connect another friend** makes or types in a code, with the Tailscale shares for the new friend; their titles join at the next sync, with no duplicates. With several friends, **What your friends can see** is one list for all of them.
+- **Library** with several friends is "Your friends' library": one grid of every friend's titles, each once, a **From** filter (**All**, **Alex**, **Riley**), and the friends that have each title on its tile ("From Alex and Riley"). Saving a show's episodes says which friends the copies come from.
+- After the last friend is removed, connecting again says the new friend's titles go into the libraries you picked before, at the next sync, instead of promising nothing is added until you say so.
+- The page with several friends: Home's Health has a **Link to** row with **Check now** for each friend, and the friend pill says how many are online, such as "1 of 2 friends online". Home, the library, Kept safe, Settings and Tailscale's steps speak of "your friends", and **Get it back?** says none of them has the title any more. With one friend the page reads as before. `GET /api/view` no longer has `friend`: read `friends` and `invite`.
+- `GET /api/library` lists every friend's titles, each with the friends it comes from (`from`), and `GET /api/friends` counts the titles only each friend gives as movies, shows and episodes. A copy kept because no friend has its title any more says "your friends no longer have it" with several friends. Send feedback's details give each friend's server and how many friends the last sync reached, still with no names.
+- Keep safe counts every friend: a copy goes back to streaming when any friend has the title now, and is kept for good, or "Get it back?" asked, only when no friend has it. **Stream instead** and the quick check ask each friend in turn.
+- MediaPeer reads the size of each movie and episode file on your server: from Emby with the rest of each title, from Jellyfin up to 2,000 titles a sync until all are known. A friend's MediaPeer that runs this version sends them, so their movies show their size on **Save** and can be sorted by **Smallest file**.
+- MediaPeer keeps a list of friends instead of one friend. The first start of this version makes your friend the first in the list, with nothing else changed: the same connection, titles, copies and questions, and no pointer written again. Going back to 0.5.0-beta.8 keeps you connected with your first friend; beta 8 reads their library again at its first sync.
+- The README, the Unraid template and the reference describe MediaPeer as a Docker app for a group of friends, with an Unraid template included, instead of an Unraid app for two friends.
+- When your media server can't see MediaPeer's folder, or MediaPeer has no media share, the page's help also says where that is in `docker-compose.yml`, after Unraid's steps.
+
+### Added
+
+- **Kept safe** says what every episode of a kept show is. Each season's chip says it in words, such as **Season 1 · 14 episodes · 13 saved · 1 watched**, instead of **Season 1 · 13/14**, which read as something wrong when the missing one had simply been watched and gone back to streaming. **See episodes** lists every episode by season, the ones not kept as **Watched, streams from Sam**, **Streams from Sam**, **In your library** or **Missing**. `GET /api/view` has them as `otherEpisodes`, in place of `keptSeasons`.
+- **Recently removed** on **Kept safe**: the copies that went back to streaming in the last 30 days, each with why (watched, 30 days without playing, Stream instead, or un-hearted), a show's episodes folded into one row or on the show's own card. `GET /api/view` has them as `removed`. Going back to 0.5.0-beta.8 is unaffected: it does not read the new table.
+- **Fill with Sonarr** on **Kept safe**: an episode that no server has, between two that someone has, can be asked of Sonarr from its row, the same way as a yes to **Get it back?**. The row then says Sonarr is looking, or why it could not, with **Try again**; without Sonarr, it says to set Sonarr up. **Settings**, **Fill gaps with Sonarr** (off to start) has each full sync ask by itself for up to 20 such episodes of the shows someone hearts or is watching. `POST /api/fill` asks for one; the setting is `save.fillGaps`.
+- Progress bars for copies. On **Kept safe**, each copy under way shows how much has arrived, its speed and the time left; a show's card adds up its episodes being copied, and Home's **Saved for you** adds up every copy. The bars move every 3 seconds, and are still there after a reload. `GET /api/view` has each copy's `bytesPerSec` and the totals as `copyRun`.
+- `docker-compose.yml`, to run MediaPeer on a Docker host other than Unraid, with the Unraid template's settings and comments on what to change. README, "Other Docker hosts (Synology, TrueNAS, any Linux)", says how to install with it, how to find `PUID` and `PGID`, and what to do where the guide names Unraid's screens. Before each image is published, it is started from this file.
+- README: "Update channels", how to go back to the version before, and "Known rough edges" under Troubleshooting.
+- **Settings**, **Drive space**: **Held twice** says how many titles your group holds two or more copies of, the space the extra copies take, and about how much of yours keeping one copy of each would free, with **Show the biggest** listing up to 20 and who holds each. It only counts and deletes nothing. `GET /api/duplicates` answers the same.
+
+### Fixed
+
+- A title started just as its copy went back to streaming is saved again at the next quick check. Before, when the play began before MediaPeer had moved the copy's hearts and watch positions onto the pointer, the watching copy waited for the next full sync, 15 minutes by default.
 
 ## [0.5.0-beta.8] - 2026-12-13
 
@@ -128,7 +171,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.8...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.9...HEAD
+[0.5.0-beta.9]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.8...v0.5.0-beta.9
 [0.5.0-beta.8]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.7...v0.5.0-beta.8
 [0.5.0-beta.7]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.6...v0.5.0-beta.7
 [0.5.0-beta.6]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.5...v0.5.0-beta.6

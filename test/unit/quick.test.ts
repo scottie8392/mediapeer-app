@@ -6,11 +6,11 @@ import { join } from 'node:path';
 import type { ServerKind, SyncResult } from '../../src/domain.ts';
 import type { Store } from '../../src/store.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import { LIBS, rawMovie, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem } from '../fakes/mediaServer.ts';
 
-// The quick check (docs/step4-screens.md, round 5), through the real sync loop
+// The quick check (docs/screens.md), through the real sync loop
 // against a fake friend and a fake Emby or Jellyfin. Each test names the rule it holds.
 
 const ON_SERVER = '/data/mediapeer';
@@ -48,7 +48,7 @@ async function scenario(kind: ServerKind, opts: { quickMs?: number } = {}) {
   const alex = await startMediaPeer('Alex', { pointers, saves, dir: join(dir, 'data'), quickMs: opts.quickMs });
   const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const owner = own.owner.Id;
   const item = (path: string): FakeItem => {
@@ -158,6 +158,41 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.equal(t.record(), undefined);
       assert.deepEqual(t.friend.asks, [[UP_KEY], [UP_KEY]], 'asked again at removal time');
       assert.equal(t.friend.catalogReads(), reads);
+    } finally {
+      await t.close();
+    }
+  });
+
+  test(`${kind}: someone starts the pointer as it comes back, before the copy's hearts and positions reach it: the next quick check carries them over and saves the watching copy`, async () => {
+    const t = await scenario(kind);
+    try {
+      const copy = await t.hearted();
+      const owner = t.own.owner.Id;
+      t.heart(copy.Id, false);
+      assert.deepEqual((await t.alex.loop.quickCheck())?.keep, { removing: 1, forever: 0 });
+      // The run that removes the copy lists the server's items, then writes the pointer and asks for a scan. The server
+      // scans the pointer in (Jellyfin 12.4 with the heart its old item had), and someone starts it before that run
+      // reads the hearts and watching: the copy's data, un-hearted, has not reached the pointer yet.
+      let started = false;
+      t.own.beforeAnswer = (request) => {
+        if (request.method !== 'POST' || !request.path.endsWith('/Refresh')) return;
+        if (!started) {
+          started = true;
+          t.own.items.push(t.pointer);
+          t.own.setUserData(owner, t.pointer.Id, { IsFavorite: kind === 'jellyfin', PlaybackPositionTicks: 5_000_000, LastPlayedDate: new Date().toISOString() });
+        }
+        if (!existsSync(t.copyFile) && t.own.items.includes(copy)) t.own.items.splice(t.own.items.indexOf(copy), 1);
+      };
+      await eventually(async () => (started && !existsSync(t.copyFile) && t.hasPointer() ? true : undefined), 5_000);
+      await t.alex.loop.serial(async () => undefined);
+      assert.equal(t.alex.store.carries.all().length, 1, "the copy's data waits for the pointer");
+
+      const acted = await t.alex.loop.quickCheck();
+      assert.deepEqual(acted?.carry, { ok: true, taken: 0, carried: 1, waiting: 0 }, JSON.stringify(acted));
+      assert.ok(acted.protect?.ok && acted.protect.queued === 1, JSON.stringify(acted.protect));
+      assert.deepEqual(t.record()?.reasons, ['watching']);
+      const data = t.own.userDataOf(owner, t.pointer.Id);
+      assert.deepEqual([data.IsFavorite, data.PlaybackPositionTicks], [false, 5_000_000], 'the un-heart came over, the position stayed');
     } finally {
       await t.close();
     }

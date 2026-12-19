@@ -1,10 +1,11 @@
 // Home.
 import { foldersFound, foldersRow, foldersTrouble } from './folders.js';
+import { groupCard, groupNews } from './group.js';
 import { progressBlock, running } from './jobs.js';
-import { isSaved, keptGroups, keptRow, showLine } from './kept.js';
+import { isSaved, keptGroups, keptRow, runLine, showLine } from './kept.js';
 import { friendCheck, linkRow } from './link.js';
 import { tailscaleRow, twoWayShare, unreachableHelp } from './tailscale.js';
-import { ARR_NAMES, arrOn, busyBtn, bytes, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, until } from './ui.js';
+import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
 
 const ASK_DAYS = 7;
 const REASON = { hearted: 'Hearted', watching: 'Being watched' };
@@ -19,7 +20,7 @@ function ago(iso, now) {
 
 export function home(s) {
   const v = s.view;
-  if (v.friend.state === 'waiting') return waitingHome(s);
+  if (!v.friends.length) return v.group ? groupHome(s) : waitingHome(s);
   const f = esc(friendName(v));
   const sv = serverLabel(s);
   const t = v.titles;
@@ -30,17 +31,19 @@ export function home(s) {
   const sub = problems.length || !foldersFound(v)
     ? 'Something needs a look: see Health below.'
     : asks.length
-      ? `${f} removed ${asks.length === 1 ? 'a title' : `${asks.length} titles`} you cared about. Answer below.`
-      : `${f}'s titles are in your ${sv}. Nothing to do.`;
+      ? several(v)
+        ? `${asks.length === 1 ? 'A title' : `${asks.length} titles`} you cared about left your friends' libraries. Answer below.`
+        : `${f} removed ${asks.length === 1 ? 'a title' : `${asks.length} titles`} you cared about. Answer below.`
+      : `${cap(whoseHtml(v))} titles are in your ${sv}. Nothing to do.`;
   return `<div class="scr"><div class="head"><h1>Home</h1>${friendPill(v)}</div><p class="sub">${sub}</p>
-  ${asks.length ? asksCard(s, asks) : ''}
+  ${groupNews(s)}${asks.length ? asksCard(s, asks) : ''}
   <div class="grid">
    <div class="card stat"><span class="mut">In your ${sv} from ${f}</span><b>${fmt(t.movies)}</b><span class="mut">movies · ${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')}</span></div>
    <div class="card stat"><span class="mut">Kept safe</span><b>${fmt(v.kept.length)}</b><span class="mut">hearted, being watched or saved</span></div>
    <div class="card stat"><span class="mut">Saved for you</span><b>${fmt(saved.length)}</b><span class="mut">${savedLine(v, saved)}</span></div>
   </div>
   <div class="cols"><div>${healthCard(s, problems)}</div>
-  <div><div class="card"><h2>Saved for you</h2>${
+  <div><div class="card"><h2>Saved for you</h2>${v.copyRun ? runLine(v.copyRun.all, 'title') : ''}${
     copies.length
       ? copies.slice(0, 6).map((g) => (g.episodes ? showLine(s, g) : keptRow(s, g))).join('') + (copies.length > 6 ? `<a class="more-link" href="#kept">All ${fmt(copies.length)} in Kept safe</a>` : '')
       : `<p class="mut">Nothing yet. Titles you save, or titles you care about that MediaPeer copies, show up here.</p>`
@@ -61,9 +64,9 @@ function healthCard(s, problems) {
     ['Drive space', diskPill(v)],
     tailscaleRow(v),
   ].filter(Boolean);
-  const now = counting ? progressBlock(s, 'sync', syncing) : '';
-  const trouble = problems.length && !asked ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${friendCheck(s)?.result ? '' : unreachableHelp(s)}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
-  return `<div class="card"><h2>Health</h2>${linkRow(s)}${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${now}${foldersTrouble(s)}${trouble}</div>`;
+  const now = counting ? progressBlock(s, 'sync', syncing, asked) : '';
+  const trouble = problems.length && !asked ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s, v.friends.filter((friend) => friend.online === false && !friendCheck(s, friend.id)?.result))}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
+  return `<div class="card"><h2>Health</h2>${v.friends.map((friend) => linkRow(s, friend)).join('')}${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${now}${foldersTrouble(s)}${trouble}</div>`;
 }
 
 function diskPill(v) {
@@ -78,17 +81,17 @@ function diskPill(v) {
   return pill(tone, `Can still save ${bytes(Math.max(roomBytes, 0))}`);
 }
 
+// The group's first member, before anyone joins: the invite is the one thing to do.
+function groupHome(s) {
+  const coming = s.view.group.arriving;
+  const sub = coming?.kind === 'join' ? "Your friends' titles show here as their MediaPeers come online." : coming ? 'Your group is almost ready.' : 'Your group is ready. Invite a friend: their titles show here once they join.';
+  return `<div class="scr"><h1>Home</h1><p class="sub">${sub}</p>${groupCard(s)}</div>`;
+}
+
 function waitingHome(s) {
   const v = s.view;
   const sv = serverLabel(s);
-  const left = until(v.friend.expiresAt, s.now);
-  const code = s.code?.code;
-  const codeCard = code
-    ? `<p class="mut">Text your friend this code. When they type it in, you'll get the connection checks and choose where the titles go. Nothing is added to your ${sv} before that.</p>
-    <div class="big">${esc(code)}</div><span class="mut">Works once · ${left ? `expires ${left}` : 'expired'}</span>
-    <div class="btns"><button class="btn" data-a="copy-code">Copy code</button>${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"', 'btn')}</div>`
-    : `<p class="mut">${left ? `Your code works once and expires ${left}. ` : 'Your code has expired. '}A code is shown only when it is made: if you no longer have it, make a new one.</p>
-    <div class="btns">${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"')}</div>`;
+  const codeCard = codeOut(s, `Text your friend this code. ${afterCode(s)}`);
   const row = ([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`;
   const ts = tailscaleRow(v);
   const inTailscale = twoWayShare(s);
@@ -100,6 +103,9 @@ function waitingHome(s) {
 function asksCard(s, asks) {
   const v = s.view;
   const f = esc(friendName(v));
+  const it = asks.length === 1 ? 'this' : 'these';
+  // A friend's size; with several, any friend's.
+  const at = several(v) ? "a friend's" : whoseHtml(v);
   const rows = asks
     .map((a) => {
       const id = a.itemKey.startsWith('movie:') ? 'radarr' : 'sonarr';
@@ -110,14 +116,34 @@ function asksCard(s, asks) {
       const status =
         a.state === 'failed'
           ? `Could not get it back: ${esc(a.error)}`
-          : `${canGet ? `Yes asks ${arr} to download it${a.sizeBytes ? ` (${bytes(a.sizeBytes)} at ${f}'s; a new download may differ)` : ''}.` : `${arr} is not set up, so MediaPeer can't download it again.`} If you don't answer, it lets go in ${plural(daysLeft, 'day')}.`;
+          : `${canGet ? `Yes asks ${arr} to download it${a.sizeBytes ? ` (${bytes(a.sizeBytes)} at ${at}; a new download may differ)` : ''}.` : `${arr} is not set up, so MediaPeer can't download it again.`} If you don't answer, it lets go in ${plural(daysLeft, 'day')}.`;
       const key = esc(a.itemKey);
       const yes = canGet ? busyBtn(s, `ask:${a.itemKey}:yes`, a.state === 'failed' ? 'Try again' : 'Get it back', 'Asking…', `data-a="ask" data-key="${key}" data-answer="yes"`) : '';
       const no = busyBtn(s, `ask:${a.itemKey}:no`, canGet ? 'No thanks' : 'OK', 'Saving…', `data-a="ask" data-key="${key}" data-answer="no"`, 'btn');
       return `<div class="row"><span class="grow"><b>${esc(a.title)}</b><br><span class="mut">${esc(why)} · ${status}</span></span><span class="btns">${yes}${no}</span></div>`;
     })
     .join('');
-  return `<div class="card ask"><h2>Get it back?</h2><p class="mut">${f} no longer has ${asks.length === 1 ? 'this' : 'these'}, and you have no copy.</p>${rows}</div>`;
+  return `<div class="card ask"><h2>Get it back?</h2><p class="mut">${several(v) ? `None of your friends has ${it} any more` : `${f} no longer has ${it}`}, and you have no copy.</p>${rows}</div>`;
+}
+
+// What happens once the friend types in the code. After the last friend was removed, the titles of the next go into
+// the libraries picked before, at its first sync, with no Add.
+export const afterCode = (s) =>
+  s.view.titles.writing
+    ? `When they type it in, their titles go into the ${serverLabel(s)} libraries you picked before, at the next sync.`
+    : `When they type it in, you'll get the connection checks and choose where the titles go. Nothing is added to your ${serverLabel(s)} before that.`;
+
+// The code out (view.invite): the code itself while this page has it, with what happens when it is typed in (intro), or
+// a new one to make. Home while waiting for the first friend, and Connect another friend on Sharing.
+export function codeOut(s, intro) {
+  const left = until(s.view.invite.expiresAt, s.now);
+  const code = s.code?.code;
+  return code
+    ? `<p class="mut">${intro}</p>
+    <div class="big">${esc(code)}</div><span class="mut">Works once · ${left ? `expires ${left}` : 'expired'}</span>
+    <div class="btns"><button class="btn" data-a="copy-code">Copy code</button>${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"', 'btn')}</div>`
+    : `<p class="mut">${left ? `Your code works once and expires ${left}. ` : 'Your code has expired. '}A code is shown only when it is made: if you no longer have it, make a new one.</p>
+    <div class="btns">${busyBtn(s, 'make-code', 'Make a new code', 'Making a code…', 'data-a="make-code"')}</div>`;
 }
 
 // Home's Saved for you line, in the drive picture's terms: copies in MediaPeer's folder count against the limit;

@@ -63,6 +63,7 @@ export type Episode = {
   title?: string;
   dateAdded: string;
   isDisc: boolean;
+  sizeBytes?: number;
   container?: string;
 };
 
@@ -79,7 +80,12 @@ export type Catalog = {
   shows?: Show[];
 };
 
-export type PointerPlan = { relPath: string; itemKey: string; playUrl: string; mtime: string; item: Item };
+// A friend that has a pointer's title, with the item key that friend's server knows it by: two servers can know one
+// movie by different ids, such as one by TMDb and one by IMDb only.
+export type Source = { friend: FriendId; key: string };
+
+// sources: every friend that has the title, in the order they were connected. item is the first one's.
+export type PointerPlan = { relPath: string; itemKey: string; playUrl: string; mtime: string; item: Item; sources: Source[] };
 
 export type PointerRecord = { relPath: string; itemKey: string; playUrl: string; mtime: string; writtenAt: string };
 
@@ -128,12 +134,19 @@ export type Setup =
   | { state: 'needs-server' }
   | { state: 'linked'; kind: ServerKind; url: string; serviceUser: ServiceUser; sharedLibraryIds: string[]; apiKey?: string };
 
-export type Peer = { name: string; url: string; outboundToken: string; inboundTokenHash: string };
+// A friend this MediaPeer is connected with (docs/several-friends.md). id: 8 lowercase hex characters, made at pairing.
+// outboundToken: what this MediaPeer shows the friend's; inboundTokenHash: the hash of the token the friend shows.
+// member: the friend's member id when they are in this MediaPeer's group (group.ts): the group then keeps the friend's
+// name and address, and takes the friend away when they leave or are removed.
+export type FriendId = string & { readonly brand: 'FriendId' };
+export type MemberId = string & { readonly brand: 'MemberId' };
+export type Friend = { id: FriendId; name: string; url: string; outboundToken: string; inboundTokenHash: string; pairedAt: string; member?: MemberId };
 
-export type Pairing =
-  | { state: 'unpaired' }
-  | { state: 'code-issued'; secretHash: string; expiresAt: string }
-  | { state: 'paired'; peer: Peer };
+const FRIEND_ID = /^[0-9a-f]{8}$/;
+export const parseFriendId = (v: unknown): FriendId | undefined => (typeof v === 'string' && FRIEND_ID.test(v) ? (v as FriendId) : undefined);
+
+// A code made and not used yet: the hash of its secret, and when it stops working.
+export type Invite = { secretHash: string; expiresAt: string };
 
 export type Outcome = { ok: true } | { ok: false; error: string };
 
@@ -149,8 +162,9 @@ export type ProtectSettings = { hearted: boolean; watching: boolean; userIds?: s
 // When something you care about is leaving: 'save' copies it ahead, while enabled ("Copy right away") is on; 'ask'
 // copies nothing ahead. Either way a protected title that leaves with no copy of yours gets an Ask.
 // limitBytes null is Unlimited; the free-space floor (a share of the disk) holds either way.
-// handoff: a saved copy goes to Radarr or Sonarr, when that one is set up.
-export type SaveSettings = { enabled: boolean; mode: 'save' | 'ask'; limitBytes: number | null; freeFloor: number; handoff: boolean };
+// handoff: a saved copy goes to Radarr or Sonarr, when that one is set up. fillGaps: MediaPeer asks Sonarr by itself
+// for an episode no server has, of a show someone hearts or is watching (docs/screens.md).
+export type SaveSettings = { enabled: boolean; mode: 'save' | 'ask'; limitBytes: number | null; freeFloor: number; handoff: boolean; fillGaps: boolean };
 
 // mtimeMs: the file's modified time when MediaPeer wrote it, to tell later that it is still that file. Absent on a
 // copy saved before 2026-12-12 until a sync finds its file at the recorded size.
@@ -161,8 +175,9 @@ export type SaveStatus =
   | { state: 'failed'; error: string; attempts: number; retryAt: string }
   | { state: 'saved'; bytes: number; savedAt: string; mtimeMs?: number; handoff?: HandoffNote }
   // Going back to streaming from the friend: the pointer is put back, the users' data kept, then the file deleted.
-  // It lasts until the next sync, or longer only when a step could not run yet.
-  | { state: 'removing'; bytes: number; savedAt: string; mtimeMs: number }
+  // It lasts until the next sync, or longer only when a step could not run yet. why: what let it go, for Recently
+  // removed; absent on one an earlier version marked.
+  | { state: 'removing'; bytes: number; savedAt: string; mtimeMs: number; why?: RemovedWhy }
   // Radarr or Sonarr took the file into the user's own folder; path is where it is now, as they see it.
   | { state: 'handed-over'; bytes: number; savedAt: string; handedAt: string; arr: 'Radarr' | 'Sonarr'; path: string };
 
@@ -170,7 +185,7 @@ export type SaveStatus =
 // hand-over failed and is tried again at retryAt.
 export type HandoffNote = { state: 'kept'; why: string } | { state: 'failed'; error: string; attempts: number; retryAt: string };
 
-// What a saved copy is for (docs/step4-screens.md, round 3): kept for good, kept while hearted, or kept until watched.
+// What a saved copy is for (docs/screens.md): kept for good, kept while hearted, or kept until watched.
 export type CopyKind = 'forever' | 'hearted' | 'watching';
 
 // Why a copy MediaPeer would have removed is kept for good instead: the friend no longer had the title, or the file
@@ -179,12 +194,28 @@ export type KeptBecause = 'friend-lost' | 'file-changed';
 
 // relPath is under the save root, with the friend file's real extension. by 'manual': you saved it, so it is kept
 // for good, as is one with keptBecause. reasons: what keeps a protected copy now. copyKind(record) is its kind.
-export type SaveRecord = { itemKey: string; relPath: string; reasons: Reason[]; by: 'protected' | 'manual'; keptBecause?: KeptBecause; createdAt: string; status: SaveStatus };
+// partFrom: the friend a part file of the copy came from. It resumes only from them: another friend's file differs.
+export type SaveRecord = { itemKey: string; relPath: string; reasons: Reason[]; by: 'protected' | 'manual'; keptBecause?: KeptBecause; createdAt: string; status: SaveStatus; partFrom?: FriendId };
 
 // A pointer someone in the house cares about. relPath is the pointer's.
 export type ProtectedTitle = { itemKey: string; relPath: string; reasons: Reason[] };
 
-// A copy let go with Stream instead (docs/step4-screens.md, round 6): its title is not copied again for watching until someone
+// Why a copy went back to streaming (docs/screens.md): it was played (watched), nobody played it for
+// WATCHING_DAYS (unplayed), it was let go with Stream instead, or its heart was taken away (unhearted).
+export type RemovedWhy = 'watched' | 'unplayed' | 'stream-instead' | 'unhearted';
+
+// A copy that went back to streaming, for Kept safe's Recently removed: kept REMOVED_DAYS, the latest one of each title.
+export type Removed = { itemKey: string; relPath: string; why: RemovedWhy; removedAt: string };
+export const REMOVED_DAYS = 30;
+
+// An episode no server has, of a show on Kept safe, that MediaPeer asked Sonarr to find (docs/screens.md, round
+// 7): by Fill with Sonarr, or by itself with fillGaps on. asked: Sonarr took it, in its words; failed: why it could not.
+// One per episode; it goes once the episode is no longer missing, or after FILL_DAYS, when it may be asked again.
+export type FillAnswer = { askedAt: string } & ({ state: 'asked'; note: string } | { state: 'failed'; error: string });
+export type Fill = { itemKey: string } & FillAnswer;
+export const FILL_DAYS = 7;
+
+// A copy let go with Stream instead (docs/screens.md): its title is not copied again for watching until someone
 // hearts it or plays it past position, the furthest any counted user had got (ticks), as it was then.
 export type Release = { itemKey: string; releasedAt: string; position: number };
 
@@ -221,14 +252,19 @@ export type HandoffOutcome = { handed: number; kept: number; failed: number };
 // the pointer written, the users' data read).
 export type OffloadOutcome = { removed: number; waiting: number };
 
+// Missing episodes a full sync asked Sonarr for by itself (fills.ts): how many it took, and how many it could not.
+export type FillOutcome = { asked: number; failed: number };
+
 // What a sync decided about copies already made: due to go (marked removing), and kept for good from now on.
 export type KeepOutcome = { removing: number; forever: number };
 
-// tookMs: how long the sync took.
+// tookMs: how long the sync took. friends: each friend's answer, by id; friend: the first friend's, or why there is
+// none (0.5.0-beta.8 reads only friend, so going back to it still shows the first friend's).
 export type SyncResult = {
   at: string;
   tookMs?: number;
   own: Outcome;
+  friends: Record<FriendId, Outcome>;
   friend: Outcome;
   asked?: number;
   carry?: CarryOutcome;
@@ -237,4 +273,5 @@ export type SyncResult = {
   offload?: OffloadOutcome;
   protect?: ProtectOutcome;
   keep?: KeepOutcome;
+  fill?: FillOutcome;
 };

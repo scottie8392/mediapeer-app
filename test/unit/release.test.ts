@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ServerKind, SyncResult } from '../../src/domain.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import { LIBS, rawMovie, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem, FakeUserData } from '../fakes/mediaServer.ts';
 
-// Closing the loop (docs/step4-screens.md, round 6): Stream instead, and half-watched copies that expire. Through the real
+// Closing the loop (docs/screens.md): Stream instead, and half-watched copies that expire. Through the real
 // sync loop against a fake friend and a fake Emby or Jellyfin. All round 3 removal rules hold for both.
 
 const ON_SERVER = '/data/mediapeer';
@@ -32,7 +32,7 @@ async function scenario(kind: ServerKind) {
   const alex = await startMediaPeer('Alex', { pointers, saves, dir: join(dir, 'data') });
   const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const owner = own.owner.Id;
   const item = (path: string): FakeItem => {
@@ -97,6 +97,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.deepEqual([answer.status, answer.body], [200, { releasing: [KEY] }]);
       await eventually(async () => (!existsSync(t.copyFile) && t.hasPointer() ? true : undefined));
       assert.deepEqual([t.record(), t.friend.asks.at(-1)], [undefined, [KEY]], 'asked the friend at removal time');
+      assert.deepEqual(t.alex.store.removed.all().map((r) => [r.itemKey, r.why]), [[KEY, 'stream-instead']]);
 
       const back = t.scannedBack(copy);
       const streams = t.friend.streams.length;
@@ -180,6 +181,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.deepEqual(decided.keep, { removing: 1, forever: 0 });
       assert.deepEqual((await t.nextSync(decided.at)).offload, { removed: 1, waiting: 0 });
       assert.deepEqual([existsSync(t.copyFile), t.hasPointer(), t.record()], [false, true, undefined]);
+      assert.deepEqual(t.alex.store.removed.all().map((r) => [r.itemKey, r.why]), [[KEY, 'unplayed']]);
     } finally {
       await t.close();
     }

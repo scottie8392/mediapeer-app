@@ -11,25 +11,30 @@ import { answerAsk } from './asks.ts';
 import { gate, startThrottle, viaTailscale } from './auth.ts';
 import type { Who } from './auth.ts';
 import { authRoutes } from './authRoutes.ts';
-import { isRecord, KIND_NAME } from './domain.ts';
-import type { Ask, Pairing } from './domain.ts';
+import { isRecord, KIND_NAME, parseFriendId } from './domain.ts';
+import type { Ask, Friend, MemberId } from './domain.ts';
+import { duplicates } from './duplicates.ts';
 import { FEEDBACK_REPO, feedbackDetails } from './feedback.ts';
+import { fillGap } from './fills.ts';
+import { removeFriend, removalOf } from './friends.ts';
+import * as groups from './groupRun.ts';
 import { hook, move, NotReady, unhook } from './hookup.ts';
 import { startJobs } from './jobs.ts';
 import type { JobKind, Report } from './jobs.ts';
-import { BadRequest, listen, send } from './http.ts';
+import { BadRequest, listen, NotFound, send } from './http.ts';
 import type { Config, Handler, Loop, Reply, Streamer } from './http.ts';
 import { authenticate, careClient, findServers, mediapeerApiKey, readOnlyClient, SERVER_URLS, setupClient } from './mediaserver.ts';
 import { checkLink, linkProblem } from './link.ts';
-import { decodeCode, issueCode, PairingError, redeemCode } from './pairing.ts';
+import { decodeCode, isOwnCode, issueCode, liveInvites, PairingError, redeemCode, withFriend } from './pairing.ts';
 import { releaseCopies } from './release.ts';
 import { posterFromFriend } from './resolver.ts';
 import { diskOf, manualSave } from './saver.ts';
 import type { Disk } from './saver.ts';
 import { linkServiceUser, SERVICE_USER_NAME, shareLibraries } from './serviceUser.ts';
+import { friendCatalogs } from './store.ts';
 import type { Store } from './store.ts';
 import type { Tailscale, TailscaleState } from './tailscale.ts';
-import { buildLibrary, buildView, shownPointers } from './view.ts';
+import { buildLibrary, buildView, friendOnline, friendViews, shownPointers } from './view.ts';
 import type { TailscaleView } from './view.ts';
 
 // The admin listener: the web page, the JSON API it calls, and the login gate in front of both.
@@ -51,6 +56,21 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
     const { job, result } = jobs.start(kind, work);
     if (/(^|[\s,;])respond-async\b/i.test(prefer ?? '')) return { status: 202, json: { job }, headers: { 'preference-applied': 'respond-async' } };
     return { status: 200, json: answer(await result) };
+  };
+  const friendOf = (id: string): Friend => {
+    const friend = store.get('friends').find((f) => f.id === parseFriendId(id));
+    if (!friend) throw new NotFound('No friend with that id. GET /api/friends lists them.');
+    return friend;
+  };
+  let removing: Friend | undefined;
+  const groupDeps = { store, config, loop };
+  // An invite pasted ({code}), or the one a friend connected by code offered ({from: <friend id>}).
+  const inviteOf = (body: unknown): string => {
+    const { code, from } = isRecord(body) ? body : {};
+    if (typeof code === 'string') return code;
+    const offer = store.get('groupOffers').find((o) => o.from === from);
+    if (offer) return offer.code;
+    throw new BadRequest('Send the invite as {"code": "MPG1-..."}, or {"from": "<friend id>"} for one a friend offered.');
   };
   const adminClient = (login: ServerLogin) => setupClientFor(login, config.serviceUserName ?? SERVICE_USER_NAME);
   const { folders } = config;
@@ -149,33 +169,60 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return { status: 200, json: users.map(({ id, name, policy }) => ({ id, name, admin: policy.admin })) };
     },
 
+    // A code for one more friend. Codes made before stay valid until used or expired.
     'POST /api/pair/code': async () => {
-      const { code, pairing } = issueCode(store.get('pairing'), await config.publicUrl(), new Date());
-      store.put({ pairing });
-      return { status: 200, json: { code, expiresAt: pairing.state === 'code-issued' ? pairing.expiresAt : undefined } };
+      const now = new Date();
+      const { code, invite } = issueCode(await config.publicUrl(), now);
+      store.put({ invites: [...liveInvites(store.get('invites'), now), invite] });
+      return { status: 200, json: { code, expiresAt: invite.expiresAt } };
     },
 
-    // The link to the code's MediaPeer is checked first (link.ts): one that cannot work answers 502 at once, with the
-    // reason as error and the check as link.
-    'POST /api/pair/redeem': async ({ body }) => {
-      if (store.get('pairing').state === 'paired') throw new PairingError('already-paired');
+    // Connects with the code's MediaPeer: a new friend, or one already connected at that address, updated with the same
+    // id. The link to it is checked first (link.ts): one that cannot work answers 502 at once, with the reason as
+    // error and the check as link.
+    'POST /api/pair/redeem': async ({ body, prefer }) => {
       if (!isRecord(body) || typeof body.code !== 'string') throw new BadRequest('Send the code as {"code": "..."}.');
-      const link = await checkLink(decodeCode(body.code).url, config.tailscale);
-      if (link.state !== 'ok') return { status: 502, json: { error: linkProblem(link), reason: 'unreachable', link } };
-      const pairing = await redeemCode(body.code, { name: config.name, url: await config.publicUrl() });
-      store.put({ pairing });
-      syncLater();
-      return { status: 200, json: { state: 'paired', friend: pairing.state === 'paired' ? pairing.peer.name : undefined } };
+      const code = body.code;
+      const { url, secret } = decodeCode(code);
+      if (isOwnCode(store.get('invites'), secret) || url === (await config.publicUrl())) throw new PairingError('own-code', 'That code is your own. Send it to your friend.');
+      // Reaching the friend can take seconds the first time: the page follows it as the pair job.
+      const connect = async (report: Report) => {
+        const link = await checkLink(url, config.tailscale, report);
+        if (link.state !== 'ok') throw new PairingError('unreachable', linkProblem(link), link);
+        const friends = withFriend(store.get('friends'), await redeemCode(code, { name: config.name, url: await config.publicUrl() }));
+        store.put({ friends });
+        syncLater();
+        const friend = friends.find((f) => f.url === url)!;
+        return { state: 'paired', friend: friend.name, id: friend.id };
+      };
+      return longWork(prefer, 'pair', connect, (paired) => paired);
     },
 
-    // The link to the friend's MediaPeer, or with a code to the code's, step by step (link.ts).
+    // The link to a friend's MediaPeer ({friend}, or {} for the first friend), or to a code's ({code}), step by step
+    // (link.ts).
     'POST /api/link/check': async ({ body }) => {
-      const code = isRecord(body) ? body.code : undefined;
-      if (code !== undefined && typeof code !== 'string') throw new BadRequest('Send {} for the friend you are paired with, or {"code": "..."} for a code.');
-      const pairing = store.get('pairing');
-      const url = code !== undefined ? decodeCode(code).url : pairing.state === 'paired' ? pairing.peer.url : undefined;
+      const { code, friend } = isRecord(body) ? body : {};
+      if ((code !== undefined && typeof code !== 'string') || (friend !== undefined && typeof friend !== 'string')) {
+        throw new BadRequest('Send {"friend": "<id>"} for a friend, {} for the first friend, or {"code": "..."} for a code.');
+      }
+      const url = code !== undefined ? decodeCode(code).url : friend !== undefined ? friendOf(friend).url : store.get('friends')[0]?.url;
       if (!url) throw new NotReady('Not paired yet. Send {"code": "..."} to check the link to the MediaPeer that made the code.');
       return { status: 200, json: await checkLink(url, config.tailscale) };
+    },
+
+    'GET /api/friends': async () => ({ status: 200, json: { friends: friendViews(store.get('friends'), store.get('lastSync'), shownPointers(store.get('dryRun'), store.get('writeMode'))) } }),
+
+    // What removing the friend takes away, for its confirm (friends.ts).
+    'GET /api/friends/<id>/removal': async ({ params }) => ({ status: 200, json: removalOf(store, friendOf(params.id).id) }),
+
+    // Removes a friend as a job in the sync's lane. One removal at a time: asking for the same friend joins it.
+    'POST /api/friends/remove': async ({ body, prefer }) => {
+      if (!isRecord(body) || typeof body.friend !== 'string') throw new BadRequest('Send the friend to remove as {"friend": "<id>"}; GET /api/friends lists them.');
+      const friend = friendOf(body.friend);
+      if (removing && removing.id !== friend.id) throw new NotReady(`Removing ${removing.name} is under way. Try again when it is done.`);
+      removing = friend;
+      const work = (report: Report) => removeFriend(store, loop, friend.id, report).finally(() => (removing = undefined));
+      return longWork(prefer, 'remove', work, (sync) => ({ removed: friend.id, sync }));
     },
 
     'POST /api/sync': async ({ prefer }) => longWork(prefer, 'sync', (report) => loop.syncNow(report), (result) => result),
@@ -215,7 +262,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
     'GET /api/saves': async () => ({ status: 200, json: { protected: store.get('protectedTitles'), saves: store.saves.all() } }),
 
-    // Stream instead (docs/step4-screens.md, round 6): a movie or an episode, or every copy of a show or one of its seasons.
+    // Stream instead (docs/screens.md): a movie or an episode, or every copy of a show or one of its seasons.
     'POST /api/saves/release': async ({ body }) => {
       const target = parseReleaseTarget(body);
       const keys = 'itemKey' in target ? [target.itemKey] : store.saves.all().flatMap((r) => (r.itemKey.startsWith(episodePrefix(target)) ? [r.itemKey] : []));
@@ -254,6 +301,16 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return ask ? { status: 200, json: ask } : { status: 404, json: { error: 'No question about that title.' } };
     },
 
+    // Fill with Sonarr on a missing episode's row (fills.ts): what Sonarr said, kept on the row.
+    'POST /api/fill': async ({ body }) => {
+      if (!isRecord(body) || typeof body.itemKey !== 'string' || !/^episode:(tvdb|tmdb|imdb):[^:]+:\d+:\d+$/.test(body.itemKey) || Object.keys(body).length !== 1) {
+        throw new BadRequest('Send {"itemKey": "episode:tvdb:<id>:<season>:<episode>"}.');
+      }
+      const itemKey = body.itemKey;
+      const answer = await loop.serial(() => fillGap(store, arrConfig(store.get('arr'), folders.roots().saves?.root), itemKey));
+      return answer.ok ? { status: 200, json: answer.fill } : { status: answer.status, json: { error: answer.error } };
+    },
+
     'GET /api/settings': async () => ({ status: 200, json: { protect: store.get('protectSettings'), save: store.get('saveSettings'), access: store.get('access') } }),
 
     'POST /api/settings': async ({ body, remote }) => {
@@ -274,11 +331,14 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
     },
 
     'GET /api/view': async () => {
-      const [setup, pairing, lastSync, writeMode, dryRun, friendCatalog] = [store.get('setup'), store.get('pairing'), store.get('lastSync'), store.get('writeMode'), store.get('dryRun'), store.get('friendCatalog')];
+      const [setup, friends, invites, lastSync, writeMode, dryRun] = [store.get('setup'), store.get('friends'), store.get('invites'), store.get('lastSync'), store.get('writeMode'), store.get('dryRun')];
       const [saveSettings, protectSettings, protectedTitles] = [store.get('saveSettings'), store.get('protectSettings'), store.get('protectedTitles')];
       const view = buildView({
         name: config.name,
-        ...{ setup, pairing, lastSync, writeMode, dryRun, friendCatalog, saveSettings, protectSettings, protectedTitles },
+        ...{ setup, friends, invites, lastSync, writeMode, dryRun, saveSettings, protectSettings, protectedTitles },
+        own: store.get('ownCatalog'),
+        removed: store.removed.all(),
+        fills: store.fills.all(),
         saves: store.saves.all(),
         asks: store.asks.all(),
         folders: folders.status(),
@@ -289,14 +349,27 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         tailscale: await tailscaleView(),
         jobs: jobs.latest(),
         syncing: loop.progress() ?? null,
+        copies: loop.copies(),
       });
-      return { status: 200, json: view };
+      const ts = await tailscaleState();
+      const { group, offers } = groups.groupView(store, ts, (id) => friendOnline(lastSync, id));
+      return { status: 200, json: { ...view, group, groupOffers: offers } };
     },
 
     'GET /api/library': async () => ({
       status: 200,
-      json: buildLibrary(pairingName(store.get('pairing')) ?? 'Your friend', shownPointers(store.get('dryRun'), store.get('writeMode')), store.get('friendCatalog'), store.saves.all()),
+      json: buildLibrary(store.get('friends'), shownPointers(store.get('dryRun'), store.get('writeMode')), friendCatalogs(store), store.saves.all()),
     }),
+
+    // The titles your group holds twice or more (duplicates.ts), from the catalogs the last syncs read. Worked out on
+    // each call, not in the view the page polls: only Settings asks.
+    'GET /api/duplicates': async () => {
+      const read = store.get('friends').flatMap(({ id, name }) => {
+        const catalog = store.friendCatalog(id);
+        return catalog ? [{ id, name, catalog }] : [];
+      });
+      return { status: 200, json: duplicates(store.get('ownCatalog'), read) };
+    },
 
     // Send feedback (docs/feedback.md): the block the page shows, and puts in the issue only if the user leaves it checked.
     'GET /api/feedback/details': async () => {
@@ -306,6 +379,75 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const own = [await config.publicUrl().catch(() => undefined), config.playBase(), ...(ts.state === 'running' ? [ts.address, ts.name] : [])];
       const extra = [name, hostname(), ...own, p?.root, p?.rootOnServer, saves?.root, saves?.rootOnServer, serviceUserName, ...findUrls, ...Object.values(arrFindUrls ?? {}).flat()];
       return { status: 200, json: { repo: config.feedbackRepo ?? FEEDBACK_REPO, details: feedbackDetails(store, { quickSeconds: config.quickSeconds ?? 0, extra }) } };
+    },
+
+    // A group (docs/groups.md; groupRun.ts). Starting, joining, leaving, removing and moving run as the group job.
+    'POST /api/group/start': async ({ body, prefer }) => {
+      const { token, email, password } = isRecord(body) ? body : {};
+      if (typeof token !== 'string' || (email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
+        throw new BadRequest('Send {"token": "tskey-api-...", "email"?: "...", "password"?: "..."}.');
+      }
+      const secret = await groups.setUp(groupDeps, token);
+      return longWork(prefer, 'group', (report) => groups.start(groupDeps, { secret, email, password }, report), (r) => r);
+    },
+
+    'POST /api/group/invite': async () => ({ status: 200, json: await groups.invite(groupDeps) }),
+
+    'POST /api/group/preview': async ({ body }) => ({ status: 200, json: groups.preview(store, inviteOf(body)) }),
+
+    // Pressing Join the group is the consent (docs/groups.md): the call says so with {"consent": true}.
+    'POST /api/group/join': async ({ body, prefer }) => {
+      const code = inviteOf(body);
+      if (!isRecord(body) || body.consent !== true) throw new BadRequest('Send {"consent": true} with the invite: joining shares your ticked libraries with every member.');
+      // An invite that cannot be used here is told at once; what follows runs behind the group the page shows.
+      groups.preview(store, code);
+      return longWork(prefer, 'group', (report) => groups.join(groupDeps, code, report), (r) => r);
+    },
+
+    'POST /api/group/offers/decline': async ({ body }) => {
+      const from = isRecord(body) ? body.from : undefined;
+      store.put({ groupOffers: store.get('groupOffers').filter((o) => o.from !== from) });
+      return { status: 200, json: {} };
+    },
+
+    'POST /api/group/leave': async ({ body, prefer }) => {
+      const { handTo, withoutAdmin } = isRecord(body) ? body : {};
+      const opts = { ...(typeof handTo === 'string' && { handTo: handTo as MemberId }), withoutAdmin: withoutAdmin === true };
+      return longWork(prefer, 'group', (report) => groups.leave(groupDeps, opts, report), (sync) => ({ left: true, sync }));
+    },
+
+    // What removing a member takes away, for its confirm: the same counts as removing a friend.
+    'GET /api/group/members/<id>/removal': async ({ params }) => ({ status: 200, json: removalOf(store, groups.memberFriend(store, params.id as MemberId).id) }),
+
+    'POST /api/group/remove': async ({ body, prefer }) => {
+      if (!isRecord(body) || typeof body.member !== 'string') throw new BadRequest('Send {"member": "<member id>"}.');
+      const id = body.member as MemberId;
+      return longWork(prefer, 'group', (report) => groups.remove(groupDeps, id, report), (sync) => ({ removed: id, sync }));
+    },
+
+    'POST /api/group/admins': async ({ body }) => {
+      if (!isRecord(body) || typeof body.member !== 'string') throw new BadRequest('Send {"member": "<member id>"}.');
+      await groups.makeAdmin(groupDeps, body.member as MemberId);
+      return { status: 200, json: {} };
+    },
+
+    'POST /api/group/account': async ({ body }) => {
+      if (!isRecord(body) || typeof body.email !== 'string' || typeof body.password !== 'string') throw new BadRequest('Send {"email": "...", "password": "..."}.');
+      await groups.setAccount(groupDeps, { email: body.email, password: body.password });
+      return { status: 200, json: {} };
+    },
+
+    // The group's login, on a group admin's MediaPeer: only after Show, behind this page's own login.
+    'POST /api/group/account/reveal': async () => {
+      const login = store.get('groupLogin');
+      if (!login) throw new NotReady("This MediaPeer does not keep the group's login.");
+      return { status: 200, json: login };
+    },
+
+    'POST /api/group/move': async ({ body, prefer }) => {
+      if (!isRecord(body) || typeof body.token !== 'string') throw new BadRequest('Send {"token": "tskey-api-..."}.');
+      const token = body.token;
+      return longWork(prefer, 'group', (report) => groups.move(groupDeps, token, report), (r) => r);
     },
 
     'GET /api/tailscale': async () => ({ status: 200, json: await tailscaleState() }),
@@ -414,5 +556,3 @@ async function setupClientFor(login: ServerLogin, serviceUserName: string) {
 }
 
 const sortAsks = (asks: Ask[]) => [...asks].sort((a, b) => Number(b.state === 'open') - Number(a.state === 'open') || b.askedAt.localeCompare(a.askedAt));
-
-const pairingName = (pairing: Pairing) => (pairing.state === 'paired' ? pairing.peer.name : undefined);

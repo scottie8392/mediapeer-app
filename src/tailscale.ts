@@ -12,7 +12,7 @@ export type TailscaleState =
   | { state: 'off' }
   | { state: 'starting' }
   | { state: 'needs-login'; loginUrl?: string }
-  | { state: 'running'; address: string; name: string; keyExpiry?: string }
+  | { state: 'running'; address: string; name: string; keyExpiry?: string; deviceId?: string }
   | { state: 'error'; error: string };
 
 // binDir: where tailscale and tailscaled are, else PATH. loginServer: a control server other than Tailscale's own, as
@@ -32,6 +32,11 @@ export type Tailscale = {
   ping(ip: string): Promise<boolean>;
   // Starts a sign-in and answers once the link to open is there, or the node is already signed in.
   login(): Promise<TailscaleState>;
+  // Moves the node into the network of a one-use auth key, as a group invite does (docs/groups.md), and answers once it
+  // runs there. `tailscale login` adds an account beside the one signed in, which stays as it is.
+  join(authKey: string): Promise<TailscaleState>;
+  // The IPv4 addresses of the other machines this node sees, online ones first.
+  peerIps(): Promise<string[]>;
   logout(): Promise<TailscaleState>;
   stop(): Promise<void>;
 };
@@ -54,7 +59,8 @@ export function stateOf(status: unknown): TailscaleState {
       if (!address) return { state: 'starting' };
       const name = typeof self.HostName === 'string' ? self.HostName : '';
       const keyExpiry = typeof self.KeyExpiry === 'string' ? self.KeyExpiry : undefined;
-      return { state: 'running', address, name, ...(keyExpiry && { keyExpiry }) };
+      const deviceId = typeof self.ID === 'string' && self.ID !== '' ? self.ID : undefined;
+      return { state: 'running', address, name, ...(keyExpiry && { keyExpiry }), ...(deviceId && { deviceId }) };
     }
     case 'NeedsLogin':
     case 'Stopped': {
@@ -79,6 +85,13 @@ export function peerAt(status: unknown, ip: string): PeerSeen {
   // LastSeen is Go's zero time while the machine is online.
   const lastSeen = typeof peer.LastSeen === 'string' && Date.parse(peer.LastSeen) > 0 ? peer.LastSeen : undefined;
   return { seen: 'yes', name, online: peer.Online === true, expired: peer.Expired === true, ...(lastSeen && { lastSeen }) };
+}
+
+// The other machines' IPv4 addresses in `tailscale status --json`, online ones first.
+export function peerAddresses(status: unknown): string[] {
+  const peers = isRecord(status) && isRecord(status.Peer) ? Object.values(status.Peer).filter(isRecord) : [];
+  const v4 = (p: Record<string, unknown>) => (Array.isArray(p.TailscaleIPs) ? p.TailscaleIPs.find((ip): ip is string => typeof ip === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ip)) : undefined);
+  return [...peers].sort((a, b) => Number(b.Online === true) - Number(a.Online === true)).flatMap((p) => v4(p) ?? []);
 }
 
 // Through a relay the first pong comes within a second or so; a machine that is off never answers.
@@ -177,6 +190,20 @@ export function startTailscale(settings: TailscaleSettings): Tailscale {
       signingIn.on('error', () => undefined);
       return settle((s) => s.state !== 'needs-login' || s.loginUrl !== undefined, 15_000);
     },
+    async join(authKey) {
+      signingIn?.kill();
+      const flags = upFlags(authKey).filter((f) => f !== 'up' && f !== '--reset');
+      try {
+        await cli(['login', ...flags], 120_000);
+      } catch (err) {
+        const why = ((err as { stderr?: string }).stderr || (err as Error).message).trim().split('\n').at(-1);
+        throw new Error(`MediaPeer could not join the group's network: ${why}`);
+      }
+      const now = await settle((s) => s.state === 'running', 60_000);
+      if (now.state !== 'running') throw new Error("MediaPeer joined the group's network, but Tailscale did not start there. Try again.");
+      return now;
+    },
+    peerIps: async () => peerAddresses(JSON.parse((await cli(['status', '--json'])).stdout)),
     async logout() {
       signingIn?.kill();
       await cli(['logout'], 30_000);

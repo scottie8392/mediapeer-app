@@ -4,7 +4,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Job } from '../../src/jobs.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, startFakeFriend } from '../fakes/friend.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, startFakeMediaServer } from '../fakes/mediaServer.ts';
 
@@ -30,7 +30,7 @@ async function scenario(t: { after: (fn: () => Promise<void>) => void }) {
     rmSync(dir, { recursive: true, force: true });
   });
   assert.equal((await alex.call('POST', '/api/setup/server', { kind: 'emby', url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] })).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/sync')).status, 200);
   const pointers = () => readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((p) => p.endsWith('.strm')).length;
   // Each view while the job runs, until it ends.

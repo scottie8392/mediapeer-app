@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { Pairing } from './domain.ts';
+import type { FriendLink } from './link.ts';
+import type { Friend, FriendId, Invite } from './domain.ts';
 import { friendFetch } from './peerClient.ts';
 
 export const CODE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -8,13 +9,16 @@ const SECRET_BYTES = 10;
 const CHECK_CHARS = 4;
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
-export type PairingFailure = 'bad-code' | 'no-code' | 'expired' | 'wrong-secret' | 'already-paired' | 'bad-request' | 'unreachable';
+export type PairingFailure = 'bad-code' | 'no-code' | 'expired' | 'wrong-secret' | 'own-code' | 'bad-request' | 'unreachable';
 
+// link: for unreachable, the link check that failed (link.ts), so the page shows the step and its fix.
 export class PairingError extends Error {
   readonly reason: PairingFailure;
-  constructor(reason: PairingFailure, message: string = reason) {
+  readonly link?: FriendLink;
+  constructor(reason: PairingFailure, message: string = reason, link?: FriendLink) {
     super(message);
     this.reason = reason;
+    if (link) this.link = link;
   }
 }
 
@@ -22,13 +26,15 @@ export type PairRequest = { secret: string; name: string; url: string; token: st
 export type PairReply = { name: string; token: string };
 export type Self = { name: string; url: string };
 
-export function issueCode(state: Pairing, url: string, now: Date): { code: string; pairing: Pairing } {
-  if (state.state === 'paired') throw new PairingError('already-paired');
+const newFriendId = (): FriendId => randomBytes(4).toString('hex') as FriendId;
+
+// A new code for one more friend. Codes made before stay valid until used or expired.
+export function issueCode(url: string, now: Date): { code: string; invite: Invite } {
   const secret = randomBytes(SECRET_BYTES);
   const payload = Buffer.concat([Buffer.from([CODE_VERSION]), secret, Buffer.from(url, 'utf8')]);
   const code = group(toBase32(payload) + checkChars(payload));
   const expiresAt = new Date(now.getTime() + CODE_TTL_MS).toISOString();
-  return { code, pairing: { state: 'code-issued', secretHash: sha256(secret), expiresAt } };
+  return { code, invite: { secretHash: sha256(secret), expiresAt } };
 }
 
 export function decodeCode(code: string): { url: string; secret: string } {
@@ -45,17 +51,32 @@ export function decodeCode(code: string): { url: string; secret: string } {
   return { url, secret: payload.subarray(1, 1 + SECRET_BYTES).toString('base64url') };
 }
 
-export function acceptPairing(state: Pairing, request: PairRequest, now: Date): { pairing: Pairing; tokenForPeer: string } {
-  if (state.state === 'paired') throw new PairingError('already-paired');
-  if (state.state === 'unpaired') throw new PairingError('no-code');
-  if (now.getTime() > Date.parse(state.expiresAt)) throw new PairingError('expired');
-  if (!sameHash(sha256(Buffer.from(request.secret, 'base64url')), state.secretHash)) throw new PairingError('wrong-secret');
-  const tokenForPeer = newToken();
-  const peer = { name: request.name, url: request.url, outboundToken: request.token, inboundTokenHash: sha256(tokenForPeer) };
-  return { pairing: { state: 'paired', peer }, tokenForPeer };
+// The codes not used yet that still work.
+export const liveInvites = (invites: Invite[], now: Date): Invite[] => invites.filter((i) => Date.parse(i.expiresAt) >= now.getTime());
+
+// Whether a code is one this MediaPeer made, by its secret.
+export const isOwnCode = (invites: Invite[], secret: string): boolean => invites.some((i) => sameHash(sha256(Buffer.from(secret, 'base64url')), i.secretHash));
+
+// The friends with one more: a friend at the address of one already there (it reinstalled, or connects again) takes
+// that one's place and id, so their titles stay; any other comes last.
+export function withFriend(friends: Friend[], friend: Friend): Friend[] {
+  const had = friends.find((f) => f.url === friend.url);
+  return had ? friends.map((f) => (f === had ? { ...friend, id: had.id } : f)) : [...friends, friend];
 }
 
-export async function redeemCode(code: string, self: Self): Promise<Pairing> {
+// The friend whose MediaPeer redeemed one of the codes made here. Its code works once.
+export function acceptPairing(invites: Invite[], request: PairRequest, now: Date): { friend: Friend; invites: Invite[]; tokenForPeer: string } {
+  if (invites.length === 0) throw new PairingError('no-code');
+  const secretHash = sha256(Buffer.from(request.secret, 'base64url'));
+  const invite = invites.find((i) => sameHash(secretHash, i.secretHash));
+  if (!invite) throw new PairingError('wrong-secret');
+  if (now.getTime() > Date.parse(invite.expiresAt)) throw new PairingError('expired');
+  const tokenForPeer = newToken();
+  const friend = { id: newFriendId(), name: request.name, url: request.url, outboundToken: request.token, inboundTokenHash: sha256(tokenForPeer), pairedAt: now.toISOString() };
+  return { friend, invites: invites.filter((i) => i !== invite), tokenForPeer };
+}
+
+export async function redeemCode(code: string, self: Self, now = new Date()): Promise<Friend> {
   const { url, secret } = decodeCode(code);
   const token = newToken();
   const request: PairRequest = { secret, name: self.name, url: self.url, token };
@@ -80,12 +101,14 @@ export async function redeemCode(code: string, self: Self): Promise<Pairing> {
     throw new PairingError('bad-request', `Your friend's MediaPeer refused the code: ${reason}`);
   }
   const reply = parsePairReply(body);
-  return { state: 'paired', peer: { name: reply.name, url, outboundToken: reply.token, inboundTokenHash: sha256(token) } };
+  return { id: newFriendId(), name: reply.name, url, outboundToken: reply.token, inboundTokenHash: sha256(token), pairedAt: now.toISOString() };
 }
 
-export function isInboundAllowed(state: Pairing, authorization: string | undefined): boolean {
-  if (state.state !== 'paired' || !authorization?.startsWith('Bearer ')) return false;
-  return sameHash(sha256(authorization.slice('Bearer '.length)), state.peer.inboundTokenHash);
+// The friend whose MediaPeer is calling, found by the token it shows; undefined when no friend's matches.
+export function callingFriend(friends: Friend[], authorization: string | undefined): Friend | undefined {
+  if (!authorization?.startsWith('Bearer ')) return undefined;
+  const hash = sha256(authorization.slice('Bearer '.length));
+  return friends.find((f) => sameHash(hash, f.inboundTokenHash));
 }
 
 export function parsePairRequest(body: unknown): PairRequest {

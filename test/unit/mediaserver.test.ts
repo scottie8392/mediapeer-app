@@ -1,9 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { authenticate, checkRequest, libraryClient, mediapeerApiKey, readOnlyClient, streamItem, UnknownLibrary, WriteRefused } from '../../src/mediaserver.ts';
+import type { Catalog } from '../../src/domain.ts';
+import { authenticate, checkRequest, libraryClient, mediapeerApiKey, readOnlyClient, sizesIn, streamItem, UnknownLibrary, WriteRefused } from '../../src/mediaserver.ts';
 import type { LibraryScope, Mode } from '../../src/mediaserver.ts';
+import { sha256 } from '../../src/pairing.ts';
+import { fetchFriendCatalog } from '../../src/peerClient.ts';
+import { asFriend } from '../fakes/friend.ts';
+import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
-import type { FakeItem } from '../fakes/mediaServer.ts';
+import type { FakeItem, FakeMediaServer } from '../fakes/mediaServer.ts';
 
 const ID = '5f3c0e1a9b7d4c2e8f6a1b3c5d7e9f01';
 
@@ -90,7 +95,7 @@ test('movies come out as domain movies: ids, year, date, disc images, and no vir
     rawMovie(LIBS.movies, 'Blu', 2006, { Tmdb: '13' }, { VideoType: 'BluRay' }),
     rawMovie(LIBS.movies, 'Ghost', 2007, { Tmdb: '14' }, { LocationType: 'Virtual' }),
     rawMovie(LIBS.movies, 'Hostile', 2008, { Tmdb: '../../etc', Imdb: 'tt1/../x' }),
-    rawMovie(LIBS.movies, 'Sized', 2009, { Tmdb: '15' }, { MediaSources: [{ Size: 1799519655 }] }),
+    rawMovie(LIBS.movies, 'Sized', 2009, { Tmdb: '15' }, { Size: 1799519655 }),
     rawMovie(LIBS.movies, 'Shouty', 2010, { Tmdb: '16' }, { Path: '/media/movies/Shouty (2010)/Shouty.M2TS' }),
     rawMovie(LIBS.movies, 'Linked', 2011, { Tmdb: '17' }, { Path: '/media/movies/Linked (2011)/Linked.strm' }),
     rawMovie(LIBS.movies, 'Bare', 2012, { Tmdb: '18' }, { Path: '/media/movies/Bare (2012)/Bare' }),
@@ -386,3 +391,84 @@ test('a stream request passes the byte range to the media server and returns its
     await fake.close();
   }
 });
+
+// File sizes (src/mediaserver.ts, ITEM_FIELDS and Sizes). The fake sends a size the way each real server does.
+const sizedTitles = () => {
+  const show = rawSeries(LIBS.shows, 'Monk', 2002, { Tvdb: '78490' });
+  return {
+    show,
+    heat: rawMovie(LIBS.movies, 'Heat', 1995, { Tmdb: '949' }, { Size: 4_200_000_000 }),
+    matrix: rawMovie(LIBS.movies, 'The Matrix', 1999, { Tmdb: '603' }, { Size: 3_100_000_000 }),
+    pilot: rawEpisode(show, 1, 1, { Size: 700_000_000 }),
+    second: rawEpisode(show, 1, 2, { Size: 710_000_000 }),
+    linked: rawEpisode(show, 1, 3, { Path: '/media/tv/Monk/Season 1/Monk S1E3.strm' }),
+  };
+};
+const sizesById = (c: Catalog) => Object.fromEntries([...c.movies, ...c.episodes].map((i) => [i.itemId, i.sizeBytes]));
+const lookedUp = (fake: FakeMediaServer, from = 0) =>
+  fake.requests.slice(from).filter((r) => /MediaSources/.test(r.query)).flatMap((r) => new URLSearchParams(r.query).get('Ids')!.split(','));
+
+test('emby: movies and episodes carry the size of their file, read with the items, with nothing looked up', async () => {
+  const { show, heat, pilot, linked } = sizedTitles();
+  const fake = await serverWith('emby', [heat, show, pilot, linked]);
+  try {
+    const catalog = await readOnlyClient({ kind: 'emby', url: fake.url, token: fake.apiKey }).catalog();
+    assert.deepEqual(sizesById(catalog), { [heat.Id]: 4_200_000_000, [pilot.Id]: 700_000_000, [linked.Id]: undefined });
+    assert.deepEqual(lookedUp(fake), []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('jellyfin: a read keeps the sizes it already knew by item id, and looks up only missing ones, as many as it may; the rest come at the next read', async () => {
+  const { show, heat, matrix, pilot, second, linked } = sizedTitles();
+  const fake = await serverWith('jellyfin', [heat, matrix, show, pilot, second, linked]);
+  try {
+    const client = readOnlyClient({ kind: 'jellyfin', url: fake.url, token: fake.apiKey });
+    const none = await client.catalog();
+    assert.ok(Object.values(sizesById(none)).every((size) => size === undefined), 'Jellyfin sends no size with the items');
+    assert.deepEqual(lookedUp(fake), [], 'a read given no sizes looks none up');
+
+    const first = (await client.ownCatalog(undefined, [], { known: new Map([[heat.Id, 4_000_000_000]]), lookUpAtMost: 2 })).catalog;
+    const truth: Record<string, number> = { [matrix.Id]: 3_100_000_000, [pilot.Id]: 700_000_000, [second.Id]: 710_000_000 };
+    assert.equal(sizesById(first)[heat.Id], 4_000_000_000, 'a size known from the last read is kept, not asked again');
+    assert.equal(lookedUp(fake).length, 2);
+    for (const id of lookedUp(fake)) assert.equal(sizesById(first)[id], truth[id], 'a looked-up size is the file\'s');
+
+    const next = (await client.ownCatalog(undefined, [], { known: sizesIn(first), lookUpAtMost: 2 })).catalog;
+    assert.deepEqual(sizesById(next), { [heat.Id]: 4_000_000_000, ...truth, [linked.Id]: undefined });
+    assert.equal(lookedUp(fake).length, 3, 'the next read looked up only the one left');
+    assert.ok(!lookedUp(fake).includes(linked.Id), 'a .strm has no size to look up');
+  } finally {
+    await fake.close();
+  }
+});
+
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: a sync's read of your server keeps file sizes, and a friend's catalog call carries them without looking any up`, async () => {
+    const { show, heat, pilot, second } = sizedTitles();
+    const own = await startFakeMediaServer({ kind, libraries: [LIBS.movies, LIBS.shows], items: [heat, show, pilot, second] });
+    const peer = await startMediaPeer('Sam');
+    try {
+      const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId, LIBS.shows.itemId] };
+      assert.equal((await peer.call('POST', '/api/setup/server', login)).status, 200);
+      await peer.call('POST', '/api/sync');
+      const read = peer.store.get('ownCatalog')!;
+      assert.deepEqual(sizesById(read), { [heat.Id]: 4_200_000_000, [pilot.Id]: 700_000_000, [second.Id]: 710_000_000 });
+
+      // A size this MediaPeer does not know yet, as for a title added since its last sync.
+      peer.store.put({ ownCatalog: { ...read, episodes: read.episodes.map(({ sizeBytes, ...e }) => (e.itemId === second.Id ? e : { ...e, sizeBytes })) } });
+      const token = 't'.repeat(43);
+      const alex = asFriend({ name: 'Alex', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(token) });
+      peer.store.put({ friends: [alex] });
+      peer.store.putFriendCatalog(alex.id, { server: { kind, name: 'Alex', version: '1' }, takenAt: read.takenAt, movies: [], episodes: [] });
+      const mark = own.requests.length;
+      const theirs = await fetchFriendCatalog(asFriend({ name: 'Sam', url: peer.url, outboundToken: token, inboundTokenHash: 'x' }));
+      assert.deepEqual(sizesById(theirs), { [heat.Id]: 4_200_000_000, [pilot.Id]: 700_000_000, [second.Id]: kind === 'emby' ? 710_000_000 : undefined });
+      assert.deepEqual(lookedUp(own, mark), [], "the friend's call never waits on a lookup");
+    } finally {
+      await peer.close();
+      await own.close();
+    }
+  });
+}

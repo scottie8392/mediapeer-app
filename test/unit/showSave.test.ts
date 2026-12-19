@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SaveRecord } from '../../src/domain.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, startFakeMediaServer } from '../fakes/mediaServer.ts';
 
@@ -21,7 +21,7 @@ test('Save a whole show or one season: every episode of it you lack is queued on
   try {
     const login = { kind: own.kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
     assert.equal((await peer.call('POST', '/api/setup/server', login)).status, 200);
-    peer.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+    peer.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
     assert.equal((await peer.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
     assert.equal(peer.store.pointers().length, 5);
     const saves = async (): Promise<SaveRecord[]> => (await peer.call('GET', '/api/saves')).body.saves;

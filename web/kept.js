@@ -1,11 +1,25 @@
 // Kept safe, its rows (Home shows some), the Keep safe choice (Settings shows it too) and Stream instead.
-import { busyBtn, bytes, day, esc, fmt, friendName, pill, plural, poster, serverLabel, until } from './ui.js';
+import { arrOn, busyBtn, bytes, cap, day, esc, fmt, friendDeletes, friendName, friendsOf, nameOf, pill, plural, poster, serverLabel, several, timeLeft, until, whose, whoseHtml } from './ui.js';
 
 const KIND = { forever: 'Kept for good', hearted: 'While hearted', watching: 'Until watched' };
 
 const kindPill = (kind) => `<span class="pill kind">${KIND[kind]}</span>`;
 
 export const isSaved = (copy) => copy.state === 'saved' || copy.state === 'handed-over';
+
+const percent = (share) => Math.floor(share * 100);
+const bar = (share) => `<span class="bar" role="img" aria-label="${percent(share)}% copied"><i style="width:${(share * 100).toFixed(1)}%"></i></span>`;
+// Speed and time left, once the saver has measured a speed. about: the bytes left are partly an estimate.
+const pace = (bytesPerSec, left, about = '') =>
+  bytesPerSec === undefined ? '' : bytesPerSec === 0 ? ' · nothing arriving right now' : ` · ${bytes(bytesPerSec)}/s · ${about}${timeLeft(left / bytesPerSec)}`;
+
+// Copies under way taken together (view.copyRun): on a show's card, its episodes; on Home, every copy. The bar fills by
+// bytes once every size can be told, else by copies done.
+export function runLine(run, noun) {
+  const about = run.estimated ? 'about ' : '';
+  const size = run.total ? ` · ${bytes(run.bytes)} of ${about}${bytes(run.total)}${pace(run.bytesPerSec, run.total - run.bytes, about)}` : '';
+  return `<span class="run"><span class="mut">Copying ${plural(run.copies, noun)}: ${fmt(run.landed)} done${size}</span>${bar(run.total ? run.bytes / run.total : run.landed / run.copies)}</span>`;
+}
 
 function copyLine(copy, now) {
   switch (copy.state) {
@@ -14,8 +28,9 @@ function copyLine(copy, now) {
     case 'queued':
       return ['acc', 'Waiting to copy', ''];
     case 'copying': {
-      const share = copy.total ? copy.bytes / copy.total : 0;
-      return ['acc', copy.total ? `Copying: ${Math.floor(share * 100)}% of ${bytes(copy.total)}` : 'Copying', copy.total ? `<span class="bar" role="img" aria-label="${Math.floor(share * 100)}% copied"><i style="width:${(share * 100).toFixed(1)}%"></i></span>` : ''];
+      if (!copy.total) return ['acc', 'Copying', '<span class="bar busy" role="img" aria-label="Copying"><i></i></span>'];
+      const share = copy.bytes / copy.total;
+      return ['acc', `Copying: ${percent(share)}%, ${bytes(copy.bytes)} of ${bytes(copy.total)}${pace(copy.bytesPerSec, copy.total - copy.bytes)}`, bar(share)];
     }
     case 'waiting-space':
       return ['warn', `Waiting for space: ${copy.why}`, ''];
@@ -70,18 +85,85 @@ export function keptGroups(kept) {
   return groups;
 }
 
-// One chip per season the friend has, plus any season you kept that they no longer have: saved over the friend's episodes.
-function seasonChips(episodes, friendSeasons = []) {
-  const theirs = new Map(friendSeasons.map((x) => [x.season, x.episodes]));
-  const numbers = [...new Set([...theirs.keys(), ...episodes.map((r) => r.season)])].sort((a, b) => a - b);
-  return numbers
-    .map((n) => {
-      const kept = episodes.filter((r) => r.season === n);
-      const saved = kept.filter((r) => isSaved(r.copy)).length;
-      const total = Math.max(theirs.get(n) ?? 0, kept.length);
-      const tone = kept.length === 0 ? 'off' : saved === kept.length ? 'ok' : 'acc';
-      const name = n === 0 ? 'Specials' : `Season ${n}`;
-      return `<span class="pill ${tone}" title="${name}: ${saved} of ${plural(total, 'episode')} saved, ${kept.length} kept">${name} · ${saved}/${total}</span>`;
+// A show's episodes by season: its kept rows ({ row }), and the episodes the server says no copy is kept of
+// (view.otherEpisodes): every episode of the show, each with what it is on your server.
+function seasonsOf(s, show) {
+  const all = [...show.episodes.map((row) => ({ season: row.season, episode: row.episode, row })), ...(s.view.otherEpisodes[show.showKey] ?? [])];
+  const seasons = new Map();
+  for (const e of all.sort((a, b) => a.season - b.season || a.episode - b.episode)) seasons.set(e.season, [...(seasons.get(e.season) ?? []), e]);
+  return [...seasons].map(([season, episodes]) => ({ season, episodes }));
+}
+
+// What each episode is, in a season's few words, in this order: a kept copy by its state, the others by what they are.
+const COPY_WORD = { saved: 'saved', 'handed-over': 'saved', copying: 'copying', queued: 'waiting to copy', 'waiting-space': 'waiting for space', failed: 'copy failed', none: 'not copied' };
+const WHY_WORD = { watched: 'watched', unplayed: 'removed after 30 days', 'stream-instead': 'streaming instead', unhearted: 'un-hearted' };
+const OTHER_WORD = { streams: 'streaming', yours: 'in your library', missing: 'missing' };
+const WORDS = [...new Set([...Object.values(COPY_WORD), ...Object.values(WHY_WORD), ...Object.values(OTHER_WORD)])];
+const wordOf = (e) => (e.row ? COPY_WORD[e.row.copy.state] : e.state === 'removed' ? WHY_WORD[e.why] : OTHER_WORD[e.state]);
+const ALL = { 'not copied': 'none copied yet', 'copy failed': 'every copy failed' };
+const seasonName = (n) => (n === 0 ? 'Specials' : `Season ${n}`);
+
+// "14 episodes · 13 saved · 1 streaming", or "6 episodes · all saved"; the colour is the most pressing copy's.
+function seasonWords(s, episodes) {
+  const counts = new Map();
+  for (const e of episodes) counts.set(wordOf(e), (counts.get(wordOf(e)) ?? 0) + 1);
+  const words = WORDS.filter((w) => counts.has(w));
+  const what = words.length === 1 && episodes.length > 1 ? (ALL[words[0]] ?? `all ${words[0]}`) : words.map((w) => `${fmt(counts.get(w))} ${w}`).join(' · ');
+  const tones = new Set(episodes.flatMap((e) => (e.row ? [copyLine(e.row.copy, s.now)[0]] : [])));
+  return { words: `${plural(episodes.length, 'episode')} · ${what}`, tone: URGENT.find((t) => tones.has(t)) ?? 'off' };
+}
+
+function seasonChips(s, seasons) {
+  return seasons
+    .map(({ season, episodes }) => {
+      const { words, tone } = seasonWords(s, episodes);
+      return `<span class="pill ${tone}">${seasonName(season)} · ${words}</span>`;
+    })
+    .join('');
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const friendsNamed = (view, ids) => {
+  const names = friendsOf(view).filter((f) => ids.includes(f.id)).map(nameOf);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : (names[0] ?? friendName(view));
+};
+// What let a copy go back to streaming, and when; then where it streams from, once its pointer is back.
+const WHY_LINE = { watched: 'Watched', unplayed: 'Removed after 30 days without playing', 'stream-instead': 'Let go with Stream instead', unhearted: 'Un-hearted' };
+const removedLine = (v, r) => `${WHY_LINE[r.why]}${r.from.length ? `, streams from ${friendsNamed(v, r.from)}` : ''} · ${day(r.removedAt)}`;
+const OTHER_LINE = {
+  removed: removedLine,
+  streams: (v, e) => `Streams from ${friendsNamed(v, e.from)}`,
+  yours: () => 'In your library',
+  missing: (v, e) =>
+    e.fill?.state === 'asked'
+      ? `Missing: Sonarr is looking for it · asked ${day(e.fill.askedAt)}`
+      : e.fill?.state === 'failed'
+        ? `Missing: Sonarr could not look for it. ${e.fill.error}`
+        : `Missing: not on your server or ${whose(v)}`,
+};
+
+// A missing episode: Fill with Sonarr (POST /api/fill), Try again after Sonarr said no, nothing while Sonarr looks,
+// or where to set Sonarr up.
+function fillAction(s, e) {
+  if (e.fill?.state === 'asked') return '';
+  if (!arrOn(s.view, 'sonarr')) return '<span class="mut let"><a href="#settings">Set up Sonarr</a> in Settings to fill it.</span>';
+  return busyBtn(s, `fill:${e.itemKey}`, e.fill ? 'Try again' : 'Fill with Sonarr', 'Asking Sonarr…', `type="button" data-a="fill" data-key="${esc(e.itemKey)}"`, 'btn slim');
+}
+
+const episodeName = (e) => `S${pad(e.season)}E${pad(e.episode)}${e.episodeEnd ? `-E${pad(e.episodeEnd)}` : ''}`;
+
+// An episode no copy is kept of: what it is, and for a missing one, Fill with Sonarr.
+function otherRow(s, e) {
+  return `<div class="row kept other"><span class="grow"><span class="name"><b>${episodeName(e)}</b></span><span class="mut">${esc(OTHER_LINE[e.state](s.view, e))}</span></span>${e.state === 'missing' ? fillAction(s, e) : ''}</div>`;
+}
+
+// An open show, season by season. A season that only streams or is in your library says so in its heading, with no rows.
+function seasonList(s, seasons, mixed) {
+  return seasons
+    .map(({ season, episodes }) => {
+      const head = `<div class="season-h"><b>${seasonName(season)}</b><span class="mut">${seasonWords(s, episodes).words}</span></div>`;
+      if (episodes.every((e) => !e.row && (e.state === 'streams' || e.state === 'yours'))) return head;
+      return head + episodes.map((e) => (e.row ? episodeRow(s, e.row, mixed) : otherRow(s, e))).join('');
     })
     .join('');
 }
@@ -107,9 +189,35 @@ export function showLine(s, show) {
 function showRow(s, show) {
   const open = s.open.has(show.showKey);
   const { episodes, mixed, thumb, name, badge } = showFacts(s, show);
+  const run = s.view.copyRun?.shows[show.showKey];
+  const seasons = seasonsOf(s, show);
   return `<div class="show"><div class="show-top"><button type="button" class="row kept" data-a="fold" data-key="${esc(show.showKey)}" aria-expanded="${open}">
-  ${thumb}<span class="grow">${name}<span class="seasons">${seasonChips(episodes, s.view.keptSeasons[show.showKey])}</span></span>${badge}<span class="fold">${open ? 'Hide' : 'See'} episodes <i aria-hidden="true">›</i></span></button>${letGo(s, show.showKey, episodes)}</div>
-  ${open ? `<div class="eps">${episodes.map((r) => episodeRow(s, r, mixed)).join('')}</div>` : ''}</div>`;
+  ${thumb}<span class="grow">${name}${run ? runLine(run, 'episode') : ''}<span class="seasons">${seasonChips(s, seasons)}</span></span>${badge}<span class="fold">${open ? 'Hide' : 'See'} episodes <i aria-hidden="true">›</i></span></button>${letGo(s, show.showKey, episodes)}</div>
+  ${open ? `<div class="eps">${seasonList(s, seasons, mixed)}</div>` : ''}</div>`;
+}
+
+// Recently removed: the copies that went back to streaming in the last 30 days and why, but those of a show still on
+// Kept safe, which its card lists. A show's episodes fold into one row, as on Kept safe.
+function recentlyRemoved(s) {
+  const v = s.view;
+  const keptShows = new Set(v.kept.flatMap((r) => (r.showKey ? [r.showKey] : [])));
+  const rows = v.removed.filter((r) => !r.showKey || !keptShows.has(r.showKey));
+  if (rows.length === 0) return '';
+  const row = (r) =>
+    `<div class="row kept"><span class="th">${poster(s, r.itemKey)}</span><span class="grow"><span class="name"><b>${esc(r.title)}</b></span><span class="mut">${esc(removedLine(v, r))}</span></span></div>`;
+  const show = (g) => {
+    const key = `removed:${g.showKey}`;
+    const open = s.open.has(key);
+    const counts = new Map();
+    for (const r of g.episodes) counts.set(WHY_WORD[r.why], (counts.get(WHY_WORD[r.why]) ?? 0) + 1);
+    const words = Object.values(WHY_WORD).flatMap((w) => (counts.has(w) ? [`${fmt(counts.get(w))} ${w}`] : []));
+    const episodes = [...g.episodes].sort((a, b) => a.season - b.season || a.episode - b.episode);
+    return `<div class="show"><div class="show-top"><button type="button" class="row kept" data-a="fold" data-key="${esc(key)}" aria-expanded="${open}"><span class="th">${poster(s, g.showKey)}</span><span class="grow"><span class="name"><b>${esc(g.title)}</b></span><span class="mut">${plural(g.episodes.length, 'episode')} · ${words.join(' · ')}</span></span><span class="fold">${open ? 'Hide' : 'See'} episodes <i aria-hidden="true">›</i></span></button></div>
+  ${open ? `<div class="eps">${episodes.map((r) => `<div class="row kept other"><span class="grow"><span class="name"><b>${episodeName(r)}</b></span><span class="mut">${esc(removedLine(v, r))}</span></span></div>`).join('')}</div>` : ''}</div>`;
+  };
+  return `<div class="card"><h2>Recently removed</h2><p class="mut">Copies that went back to streaming in the last 30 days, and why.</p>${keptGroups(rows)
+    .map((g) => (g.episodes ? show(g) : row(g)))
+    .join('')}</div>`;
 }
 
 // A finished copy in MediaPeer's own folder that the server says may go. A title still copying, or not copied, has
@@ -161,28 +269,31 @@ export function why(s, id, name, words) {
 // names the choice in its own heading (named false).
 export function keepChoice(s, preselect = null, named = true) {
   const v = s.view;
-  const f = esc(friendName(v));
+  const f = esc(friendDeletes(v));
   const save = v.saving.settings;
   const picked = save.mode === 'ask' ? 'ask' : save.enabled ? 'save' : preselect;
   const option = (id, title, text) =>
     `<label class="pickopt${picked === id ? ' on' : ''}"><input type="radio" name="keep-mode" id="keep-${id}" data-mode="${id}"${picked === id ? ' checked' : ''}${s.busy ? ' disabled' : ''}><span class="grow"><b>${title}</b><span class="mut">${text}</span></span></label>`;
-  const name = named ? `<b id="keep-mode-name">If ${f} deletes one</b>` : '';
-  return `<div class="group" role="radiogroup" ${named ? 'aria-labelledby="keep-mode-name"' : `aria-label="If ${f} deletes one"`}>${name}
-  ${option('save', `Copy ahead ${pill('acc', 'Recommended')}`, `Copies a title to your server once it's hearted or started. If ${f} deletes it, you still have it.`)}
-  ${option('ask', 'Ask me after', `Copies nothing. If ${f} deletes one, Home asks whether to download it again with Radarr or Sonarr.`)}
+  const name = named ? `<b id="keep-mode-name">If ${f} one</b>` : '';
+  return `<div class="group" role="radiogroup" ${named ? 'aria-labelledby="keep-mode-name"' : `aria-label="If ${f} one"`}>${name}
+  ${option('save', `Copy ahead ${pill('acc', 'Recommended')}`, `Copies a title to your server once it's hearted or started. If ${f} it, you still have it.`)}
+  ${option('ask', 'Ask me after', `Copies nothing. If ${f} one, Home asks whether to download it again with Radarr or Sonarr.`)}
   ${picked ? '' : '<p class="mut">Not chosen yet: nothing is copied until you pick one.</p>'}</div>`;
 }
 
+// Kept safe and setup's last step start with this.
+export const canDelete = (v) => `${esc(cap(friendName(v)))} can delete anything on their own server${several(v) ? 's' : ''}.`;
+
 export function kept(s) {
   const v = s.view;
-  const f = esc(friendName(v));
+  const fs = whoseHtml(v);
   const sv = serverLabel(s);
   const save = v.saving.settings;
   const chosen = save.mode === 'ask' || save.enabled;
-  const listed = `${f} can delete anything on their own server. Here are the titles you saved, hearted or started watching, and how long each is kept.`;
+  const listed = `${canDelete(v)} Here are the titles you saved, hearted or started watching, and how long each is kept.`;
   const sub =
     save.mode === 'ask'
-      ? `${listed} If ${f} deletes one, Home asks whether to download it again.`
+      ? `${listed} If ${esc(friendDeletes(v))} one, Home asks whether to download it again.`
       : save.enabled
         ? `${listed} MediaPeer keeps a copy of each on your server.`
         : listed;
@@ -195,6 +306,6 @@ export function kept(s) {
     ? keptGroups(v.kept)
         .map((g) => (g.episodes ? showRow(s, g) : keptRow(s, g, letGo(s, g.itemKey, [g]))))
         .join('')
-    : `<p class="mut">Nothing kept yet. Heart one of ${f}'s titles in ${sv}, or start watching one, and it shows up here.</p>`;
-  return `<div class="scr"><h1>Kept safe</h1><p class="sub">${sub}</p>${choose}<div class="card">${list}</div></div>`;
+    : `<p class="mut">Nothing kept yet. Heart one of ${fs} titles in ${sv}, or start watching one, and it shows up here.</p>`;
+  return `<div class="scr"><h1>Kept safe</h1><p class="sub">${sub}</p>${choose}<div class="card">${list}</div>${recentlyRemoved(s)}</div>`;
 }

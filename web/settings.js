@@ -1,9 +1,10 @@
 // Sharing and Settings, with Radarr and Sonarr set up from Settings.
 import { progressBlock, running } from './jobs.js';
 import { keepChoice, why } from './kept.js';
-import { linkRow } from './link.js';
+import { connectAnother, friendsCard } from './friends.js';
+import { accountCard, groupCard } from './group.js';
 import { ownTailscale, tailscaleCard } from './tailscale.js';
-import { ARR_NAMES, arrOn, busyBtn, bytes, canSave, cap, check, credField, diskPicture, esc, formError, friendName, LIB_TYPE, measured, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
+import { ARR_NAMES, arrOn, busyBtn, bytes, canSave, cap, check, credField, diskPicture, esc, fmt, formError, friendName, LIB_TYPE, measured, nameOf, pill, plural, serverLabel, several, tooMany, waitLeft, whoseHtml } from './ui.js';
 
 const LIMITS = [100e9, 250e9, 500e9, 1e12, 2e12, 4e12, null];
 const FLOORS = [0.1, 0.15, 0.2];
@@ -21,10 +22,14 @@ export function sharing(s) {
         .map((l) => `<label class="row"><input type="checkbox" data-share="${esc(l.id)}"${shared.includes(l.id) ? ' checked' : ''}${s.busy ? ' disabled' : ''}><span class="grow">${esc(l.name)}</span><span class="mut">${LIB_TYPE[l.collectionType] ?? ''}</span></label>`)
         .join('') || `<p class="mut">Your ${sv} has no movie or TV libraries.</p>`
     : '<p class="mut">Reading your libraries…</p>';
-  return `<div class="scr"><h1>Sharing</h1><p class="sub">What ${esc(f)} can see from your server.</p><div class="cols"><div>
-  <div class="card">${linkRow(s)}</div><div class="card"><b>Your libraries ${esc(f)} sees</b>${rows}</div></div>
-  <div>${tailscaleCard(s)}<div class="card"><b>On your ${sv}</b><div class="row"><span class="grow">One hidden user for MediaPeer: it can't change or delete anything</span>${pill('ok', 'OK')}</div>
-  <p class="mut">${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours, and yours only shows the libraries ticked here.</p></div></div></div></div>`;
+  // One list for every friend (the owner may later want one per friend: docs/several-friends.md, "The page").
+  const libraries = several(v)
+    ? `<div class="card"><b>What your friends can see</b><p class="mut">Every friend sees the libraries ticked here.</p>${rows}</div>`
+    : `<div class="card"><b>Your libraries ${esc(f)} sees</b>${rows}</div>`;
+  return `<div class="scr"><h1>Sharing</h1><p class="sub">${several(v) ? 'Your friends, and what they can see from your server.' : `What ${esc(f)} can see from your server.`}</p><div class="cols"><div>
+  ${groupCard(s)}${v.group ? (v.friends.some((f) => !f.member) ? friendsCard(s) : '') : friendsCard(s) + connectAnother(s)}${libraries}</div>
+  <div>${v.group ? '' : tailscaleCard(s)}<div class="card"><b>On your ${sv}</b><div class="row"><span class="grow">One hidden user for MediaPeer: it can't change or delete anything</span>${pill('ok', 'OK')}</div>
+  <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div></div></div></div>`;
 }
 
 // The libraries picked on Settings for the friend's titles; the ones they are in until a pick changes.
@@ -65,6 +70,7 @@ export function limitRow(s, { help = true } = {}) {
 export function settings(s) {
   const v = s.view;
   const f = esc(friendName(v));
+  const fs = whoseHtml(v);
   const p = v.protect;
   const save = v.saving.settings;
   const disk = v.saving.disk;
@@ -75,14 +81,14 @@ export function settings(s) {
   const select = (id, field, value, options) => settingSelect(s, id, field, value, options);
   const named = (name, until) => `<b>${name}</b> <span class="mut">· ${until}</span>`;
   const again = `Then the copy goes, and the title streams from ${f} again.`;
-  const saved = why(s, 'saved', 'Saved by you', `Titles you save in ${f}'s library stay on your server for good, even if ${f} deletes them or goes offline. To let one go, use Stream instead on Kept safe.`);
-  const whose = why(s, 'who', 'Whose count', "Only what the people ticked heart or watch is kept, so a family binge doesn't fill your drive.");
+  const saved = why(s, 'saved', 'Saved by you', `Titles you save in ${fs} library stay on your server for good, even if ${several(v) ? 'they delete them or go offline' : `${f} deletes them or goes offline`}. To let one go, use Stream instead on Kept safe.`);
+  const whoseWhy = why(s, 'who', 'Whose count', "Only what the people ticked heart or watch is kept, so a family binge doesn't fill your drive.");
 
   const keep = `<div class="card"><h2>Keep safe</h2>
   ${row('set-hearted', named('Hearted', 'until un-hearted'), check('set-hearted', 'protect.hearted', p.hearted), why(s, 'hearted', 'Hearted', `Kept until you un-heart it. ${again}`), { before: true })}
   ${row('set-watching', named('Watching', 'until watched'), check('set-watching', 'protect.watching', p.watching), why(s, 'watching', 'Watching', `Kept until you finish it, or until it goes 30 days without playing. ${again} To let one go sooner, use Stream instead on Kept safe.`), { before: true })}
   <div class="row set"><span class="tick" aria-hidden="true">✓</span><span class="grow">${named('Saved by you', 'for good')}${saved.button}</span>${saved.text}</div>
-  <div class="group"><span><b>Whose count</b>${whose.button}</span>${whose.text}${whoList(s)}</div>
+  <div class="group"><span><b>Whose count</b>${whoseWhy.button}</span>${whoseWhy.text}${whoList(s)}</div>
   ${keepChoice(s)}
   </div>`;
 
@@ -102,6 +108,13 @@ export function settings(s) {
     { under: `<span class="arrs">${Object.keys(ARR_NAMES).map((id) => arrChip(s, id)).join('')}</span>` },
   )}
   ${arrForm(s)}
+  ${row(
+    'set-fill',
+    '<b>Fill gaps with Sonarr</b>',
+    check('set-fill', 'save.fillGaps', arrOn(v, 'sonarr') && save.fillGaps, { greyed: !arrOn(v, 'sonarr'), role: 'switch' }),
+    why(s, 'fill', 'Fill gaps with Sonarr', 'When a show someone hearts or is watching is missing an episode that no server has, between two that one has, MediaPeer asks Sonarr to find it. Off: Kept safe offers Fill with Sonarr on each missing episode.'),
+  )}
+  ${heldTwice(s)}
   </div>`;
 
   const access = `<div class="card"><h2>Login and access</h2>
@@ -112,7 +125,36 @@ export function settings(s) {
   </div>`;
 
   return `<div class="scr"><h1>Settings</h1>
-  <div class="cols"><div>${keep}</div><div>${room}${placeCard(s)}${access}</div></div></div>`;
+  <div class="cols"><div>${keep}</div><div>${room}${placeCard(s)}${accountCard(s)}${access}</div></div></div>`;
+}
+
+// The titles your group holds twice or more (GET /api/duplicates), at the end of Drive space once it has loaded, and
+// only with a friend. It only counts: nothing is deleted.
+function heldTwice(s) {
+  const d = s.duplicates;
+  if (!d || !s.view.friends.length) return '';
+  const w = why(s, 'twice', 'Held twice', 'A title counts when two or more of you have it, matched the way MediaPeer matches titles. The space is split evenly: of two copies, half is yours to free. Only what your friends share with you is compared.');
+  const head = `<span><b>Held twice</b>${w.button}</span>${w.text}`;
+  if (!d.friends.length) return `<div class="group">${head}<p class="mut">MediaPeer compares once it has read your friends' libraries.</p></div>`;
+  if (!d.titles) return `<div class="group">${head}<p>No title is held twice in your group.</p></div>`;
+  const held = `Your group holds <b>${plural(d.titles, 'title')}</b> twice or more`;
+  const floor = d.unsized > 0 ? 'at least' : 'about';
+  const says =
+    d.extraBytes === 0 && d.unsized > 0
+      ? `<p>${held}. Their sizes are not known yet.</p>`
+      : `<p>${held} (${d.unsized > 0 ? 'at least ' : ''}<b>${bytes(d.extraBytes)}</b> of extra copies). ${
+          d.yoursBytes > 0 || d.unsized > 0 ? `If one copy of each were kept, you'd free ${floor} <b>${bytes(d.yoursBytes)}</b> of yours.` : 'Only your friends hold them, so none of that space is on your drive.'
+        }</p>${d.unsized > 0 ? `<p class="mut">Sizes unknown for ${fmt(d.unsized)} of them, so the space is at least this. A friend's MediaPeer sends sizes once it runs this version.</p>` : ''}`;
+  const open = s.open.has('twice');
+  const fold = `<button type="button" class="foldbtn" data-a="fold" data-key="twice" aria-expanded="${open}"><span class="fold">${open ? 'Hide' : 'Show'} the biggest <i aria-hidden="true">›</i></span></button>`;
+  const names = new Map(d.friends.map((f) => [f.id, nameOf(f)]));
+  const size = (t) => (t.sized ? `<b>${bytes(t.extraBytes)}</b>` : `<span class="mut">${t.extraBytes > 0 ? `at least ${bytes(t.extraBytes)}` : 'size unknown'}</span>`);
+  const list = open
+    ? `<div class="list twice">${d.biggest
+        .map((t) => `<div class="row"><span class="grow"><b>${esc(t.title)}</b>${t.episodes ? ` · ${plural(t.episodes, 'episode')}` : ''}<span class="mut">${esc(t.holders.map((h) => (h === 'you' ? 'You' : (names.get(h) ?? 'A friend'))).join(', '))}</span></span>${size(t)}</div>`)
+        .join('')}</div>`
+    : '';
+  return `<div class="group">${head}${says}<p class="mut">MediaPeer only counts them. It deletes nothing.</p>${fold}${list}</div>`;
 }
 
 function passwordForm(s) {
@@ -194,9 +236,9 @@ function placeCard(s) {
   const v = s.view;
   const t = v.titles;
   const [moving, out] = [running(v, 'move'), running(v, 'unhook')];
-  if (v.friend.state !== 'paired' || !(t.writing || out)) return '';
-  const f = esc(friendName(v));
-  const F = esc(cap(friendName(v)));
+  if (!v.friends.length || !(t.writing || out)) return '';
+  const fs = whoseHtml(v);
+  const FS = cap(whoseHtml(v));
   const sv = serverLabel(s);
   if (!s.libraries) return `<div class="card"><h2>Where titles show</h2><p class="mut">Reading your ${sv} libraries…</p></div>`;
   const picks = placePicks(s);
@@ -209,18 +251,18 @@ function placeCard(s) {
       .join('')}</select></div>`;
   if (working) {
     return `<div class="card"><h2>Where titles show</h2>
-  ${out ? '' : `${select('set-movies', 'movieLibraryId', 'movies', `${F}'s movies in`)}${select('set-tv', 'tvLibraryId', 'tvshows', `${F}'s shows in`)}`}
-  ${progressBlock(s, out ? 'unhook' : 'move', working.progress)}
+  ${out ? '' : `${select('set-movies', 'movieLibraryId', 'movies', `${FS} movies in`)}${select('set-tv', 'tvLibraryId', 'tvshows', `${FS} shows in`)}`}
+  ${progressBlock(s, out ? 'unhook' : 'move', working.progress, working)}
   </div>`;
   }
   const confirm = s.confirmUnhook
-    ? `<div class="badbox"><b>Take ${f}'s titles out of your ${sv}?</b>
-    <span>This removes ${plural(t.movies, 'movie')} and ${plural(t.episodes, 'episode')} from your ${sv}, and MediaPeer's folder from your libraries. Your own files, and the copies saved for you, stay. You can add ${f}'s titles again any time.</span>
+    ? `<div class="badbox"><b>Take ${fs} titles out of your ${sv}?</b>
+    <span>This removes ${plural(t.movies, 'movie')} and ${plural(t.episodes, 'episode')} from your ${sv}, and MediaPeer's folder from your libraries. Your own files, and the copies saved for you, stay. You can add ${fs} titles again any time.</span>
     <div class="btns"><button class="btn" data-a="unhook-cancel" autofocus>Cancel</button>${busyBtn(s, 'unhook', 'Take them out', 'Taking them out…', 'data-a="unhook"', 'btn danger')}</div></div>`
     : '';
   return `<div class="card"><h2>Where titles show</h2>
-  ${select('set-movies', 'movieLibraryId', 'movies', `${F}'s movies in`)}
-  ${select('set-tv', 'tvLibraryId', 'tvshows', `${F}'s shows in`)}
+  ${select('set-movies', 'movieLibraryId', 'movies', `${FS} movies in`)}
+  ${select('set-tv', 'tvLibraryId', 'tvshows', `${FS} shows in`)}
   <div class="btns">${busyBtn(s, 'move', 'Move', 'Moving…', `data-a="move"${changed ? '' : ' disabled'}`)}${s.confirmUnhook ? '' : '<button class="btn" data-a="unhook-ask">Take titles out…</button>'}</div>
   ${confirm}
   </div>`;

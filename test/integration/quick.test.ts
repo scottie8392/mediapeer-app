@@ -9,9 +9,9 @@ import { authenticate } from '../../src/mediaserver.ts';
 import { sha256 } from '../../src/pairing.ts';
 import { careChanged } from '../../src/loop.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 
-// The quick check on real Emby and Jellyfin (docs/step4-screens.md, round 5):
+// The quick check on real Emby and Jellyfin (docs/screens.md):
 // a heart starts its copy within one quick check; an un-heart puts the pointer back and removes the copy within two;
 // the friend dropping the title between the decision and the removal keeps the copy for good. The friend's catalog
 // is read only by full syncs. MEDIAPEER_TEST_QUICK_SECONDS sets the quick check's interval (default 10; the product
@@ -77,7 +77,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         await post('/Auth/Keys?App=PeerTest');
         const adminKey = ((await get('/Auth/Keys')).Items as { AppName: string; AccessToken: string }[]).find((k) => k.AppName === 'PeerTest')!.AccessToken;
         assert.equal((await alex.link({ kind, url: server.url, adminKey, sharedLibraryIds: [lib('Movies').id, lib('Shows').id] })).status, 200);
-        alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(PEER_TOKEN) } } });
+        alex.store.put({ friends: [asFriend({ name: 'sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(PEER_TOKEN) })] });
         const asked = ['movie:tmdb:603', 'movie:tmdb:949', 'movie:tmdb:109445', 'episode:tvdb:78490:1:1', 'movie:tmdb:1'];
         const answer = await alex.peer('POST', '/api/peer/has', { keys: asked }, { authorization: `Bearer ${PEER_TOKEN}` });
         assert.deepEqual([answer.status, [...answer.body.has].sort()], [200, ['episode:tvdb:78490:1:1', 'movie:tmdb:603', 'movie:tmdb:949']], 'Frozen is in Family, not shared');
@@ -110,7 +110,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         await post('/Auth/Keys?App=AdminTest');
         const adminKey = ((await get('/Auth/Keys')).Items as { AppName: string; AccessToken: string }[]).find((k) => k.AppName === 'AdminTest')!.AccessToken;
         assert.equal((await alex.link({ kind, url: server.url, adminKey, sharedLibraryIds: [lib('Movies').id, lib('Shows').id] })).status, 200);
-        alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+        alex.store.put({ friends: [asFriend({ name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
         assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: lib('Movies').id, tvLibraryId: lib('Shows').id })).status, 200);
         const pointerItems = await waitFor('2 pointer items', async () => {
           const found = (await items()).filter(under(root));
@@ -165,7 +165,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         assert.equal(friend.catalogReads(), reads2, "the friend's catalog was not read");
         assert.ok(existsSync(files.up));
 
-        // Stream instead (docs/step4-screens.md, round 6): Inception part-watched is copied until watched; let go, its copy
+        // Stream instead (docs/screens.md): Inception part-watched is copied until watched; let go, its copy
         // goes, the pointer is back with the position, and it is not copied back while nobody plays on.
         const back = await waitFor('the Inception pointer on the server', async () => named((await items()).filter(under(root)), 'Inception'), 180_000, true);
         await post(`/Users/${admin.userId}/Items/${back.Id}/UserData`, { PlaybackPositionTicks: 5_000_000, LastPlayedDate: new Date().toISOString() });

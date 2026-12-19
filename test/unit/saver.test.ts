@@ -4,12 +4,12 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { SaveRecord, SaveStatus, ServerKind } from '../../src/domain.ts';
-import { retryDelay } from '../../src/saver.ts';
+import { retryDelay, speedometer } from '../../src/saver.ts';
 import type { Disk } from '../../src/saver.ts';
-import type { KeptRow } from '../../src/view.ts';
+import type { KeptRow, View } from '../../src/view.ts';
 import { openStore } from '../../src/store.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import type { FriendTitle } from '../fakes/friend.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeason, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem } from '../fakes/mediaServer.ts';
@@ -36,7 +36,7 @@ async function scenario(titles: FriendTitle[], opts: Options = {}) {
   let alex = await start();
   const login = { kind: own.kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId, LIBS.shows.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   const hooked = await alex.call('POST', '/api/write-mode', HOOK);
   assert.equal(hooked.status, 200, JSON.stringify(hooked.body));
   const series = new Map<string, FakeItem>();
@@ -246,6 +246,49 @@ test('after a crash, a copy resumes from its last checkpoint, not from the torn 
   }
 });
 
+// A copy of a title two friends have, with a part file from one of them, as a stop left it.
+async function partFrom(from: 'Sam' | 'Riley', samOnline: boolean) {
+  const RILEY_FILE = bytes(6000, 9);
+  const t = await scenario([{ item: UP, file: { bytes: UP_FILE } }]);
+  const riley = await startFakeFriend([{ item: UP, file: { bytes: RILEY_FILE } }]);
+  const [SAM] = t.alex.store.get('friends');
+  const RILEY = asFriend({ id: '5a000002', name: 'Riley', url: riley.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '01' });
+  t.alex.store.put({ friends: [SAM!, RILEY] });
+  assert.equal((await t.alex.call('POST', '/api/sync')).status, 200);
+  if (!samOnline) await t.friend.goOffline();
+  await t.whileStopped((store) => {
+    const status = { state: 'copying' as const, bytes: 1000, total: 5000 };
+    store.saves.put({ itemKey: keyOf(UP), relPath: UP_PATH, reasons: [], by: 'manual', createdAt: new Date().toISOString(), status, partFrom: (from === 'Sam' ? SAM! : RILEY).id });
+    mkdirSync(dirname(t.partFile(UP_PATH)), { recursive: true });
+    writeFileSync(t.partFile(UP_PATH), (from === 'Sam' ? UP_FILE : RILEY_FILE).subarray(0, 1000));
+  });
+  return { t, riley, RILEY_FILE, close: async () => (await riley.close(), await t.close()) };
+}
+
+test("a part file from a friend that is offline is not resumed from another friend's file: the copy starts over from them", async () => {
+  const { t, riley, RILEY_FILE, close } = await partFrom('Sam', false);
+  try {
+    await t.until(keyOf(UP), 'saved');
+    assert.deepEqual(riley.streams.map((s) => s.range), ['bytes=0-']);
+    assert.deepEqual(new Uint8Array(readFileSync(t.savedFile(UP_PATH))), RILEY_FILE);
+    assert.equal(t.alex.store.saves.get(keyOf(UP))!.partFrom, undefined);
+  } finally {
+    await close();
+  }
+});
+
+test('a part file resumes from the friend it came from, asked before the others', async () => {
+  const { t, riley, RILEY_FILE, close } = await partFrom('Riley', true);
+  try {
+    await t.until(keyOf(UP), 'saved');
+    assert.deepEqual(riley.streams.map((s) => s.range), ['bytes=1000-']);
+    assert.deepEqual(t.friend.streams, []);
+    assert.deepEqual(new Uint8Array(readFileSync(t.savedFile(UP_PATH))), RILEY_FILE);
+  } finally {
+    await close();
+  }
+});
+
 test('a friend that answers a range request with the whole file: the copy starts over and comes out whole', async () => {
   const t = await scenario([{ item: UP, file: { bytes: UP_FILE, ignoreRange: true } }]);
   try {
@@ -326,6 +369,47 @@ test('with the friend offline a copy fails with a retry time, and goes through o
   }
 });
 
+test("the speed is bytes a second over the last 10 s, unknown for the first second, and falls to 0 while nothing arrives", () => {
+  let now = 0;
+  const speed = speedometer(() => now);
+  speed.add(5_000);
+  now = 500;
+  speed.add(505_000);
+  assert.equal(speed.perSec(), undefined, 'half a second in: not measured yet');
+  for (; now <= 20_000; now += 100) speed.add(5_000 + now * 1000);
+  now -= 100;
+  assert.equal(speed.perSec(), 1_000_000);
+  for (let at = now; at <= now + 5_000; at += 100) speed.add(5_000 + now * 1000 + (at - now) * 3000);
+  now += 5_000;
+  const mixed = speed.perSec()!;
+  assert.ok(mixed > 1.95e6 && mixed < 2.05e6, `the last 10 s, half at 1 MB/s and half at 3 MB/s, from samples 250 ms apart: ${mixed}`);
+  now += 11_000;
+  assert.equal(speed.perSec(), 0, 'nothing for 11 s');
+});
+
+test("the page sees a copy's bytes and speed as they come, from the saver's memory, with no wait for the next checkpoint", async () => {
+  const file = bytes(300_000, 4);
+  const t = await scenario([{ item: UP, file: { bytes: file, slow: true } }]);
+  try {
+    assert.equal((await t.alex.call('POST', '/api/saves', { itemKey: keyOf(UP) })).status, 200);
+    const view = async () => (await t.alex.call('GET', '/api/view')).body as View;
+    const moving = await eventually(async () => {
+      const v = await view();
+      const copy = v.kept.find((r) => r.itemKey === keyOf(UP))?.copy;
+      return copy?.state === 'copying' && copy.bytes > 0 && copy.bytesPerSec ? { v, copy } : undefined;
+    });
+    assert.equal(moving.copy.total, file.length);
+    assert.ok(moving.copy.bytes < file.length);
+    const stored = await t.status(keyOf(UP));
+    assert.ok(stored?.state === 'copying' && stored.bytes < moving.copy.bytes, `the record holds ${JSON.stringify(stored)}, as of its last checkpoint`);
+    assert.deepEqual(moving.v.copyRun?.all && { ...moving.v.copyRun.all, bytes: 0, bytesPerSec: 0 }, { copies: 1, landed: 0, bytes: 0, total: file.length, estimated: false, bytesPerSec: 0 });
+    await t.until(keyOf(UP), 'saved');
+    assert.equal((await view()).copyRun, null, 'once the queue is empty the run is over');
+  } finally {
+    await t.close();
+  }
+});
+
 test('a manual save works with Copy right away off; an unknown key, a bad body, or no save folder are refused', async () => {
   const t = await scenario([{ item: UP, file: { bytes: UP_FILE } }]);
   const bare = await scenario([{ item: UP, file: { bytes: UP_FILE } }], { noSaveFolder: true });
@@ -348,13 +432,13 @@ test('a manual save works with Copy right away off; an unknown key, a bad body, 
 test('settings are checked at the door: unknown fields, wrong types and an unsafe free-space floor are refused', async () => {
   const t = await scenario([]);
   try {
-    for (const body of [null, [], { save: { limit: 5 } }, { extra: {} }, { save: { enabled: 'yes' } }, { save: { limitBytes: -1 } }, { save: { limitBytes: 1.5 } }, { save: { freeFloor: 0 } }, { save: { freeFloor: 1 } }, { protect: { userIds: 'me' } }, { protect: { userIds: ['../x'] } }]) {
+    for (const body of [null, [], { save: { limit: 5 } }, { extra: {} }, { save: { enabled: 'yes' } }, { save: { fillGaps: 1 } }, { save: { limitBytes: -1 } }, { save: { limitBytes: 1.5 } }, { save: { freeFloor: 0 } }, { save: { freeFloor: 1 } }, { protect: { userIds: 'me' } }, { protect: { userIds: ['../x'] } }]) {
       assert.equal((await t.settings(body)).status, 400, JSON.stringify(body));
     }
     const access = { tailscaleOnly: false };
-    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body, { protect: { hearted: true, watching: true }, save: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true }, access }, 'the safe defaults, unchanged');
+    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body, { protect: { hearted: true, watching: true }, save: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false }, access }, 'the safe defaults, unchanged');
     const set = await t.settings({ save: { enabled: true, limitBytes: null, freeFloor: 0.2 }, protect: { watching: false } });
-    assert.deepEqual(set.body, { protect: { hearted: true, watching: false }, save: { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.2, handoff: true }, access });
+    assert.deepEqual(set.body, { protect: { hearted: true, watching: false }, save: { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.2, handoff: true, fillGaps: false }, access });
   } finally {
     await t.close();
   }

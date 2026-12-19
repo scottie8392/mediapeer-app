@@ -1,10 +1,13 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { Catalog, Episode, Movie } from '../../src/domain.ts';
-import { keyOfPlayPath } from '../../src/plan.ts';
+import type { Catalog, Episode, Friend, FriendId, Movie } from '../../src/domain.ts';
+import { itemKeys, keyOfPlayPath } from '../../src/plan.ts';
 
 export const FRIEND_TOKEN = 'f'.repeat(43);
+
+// A friend as the store keeps one: the first friend's made-up id unless one is given.
+export const asFriend = ({ id = '5a000001', ...f }: Omit<Friend, 'id' | 'pairedAt'> & { id?: string }): Friend => ({ id: id as FriendId, ...f, pairedAt: '2026-12-01T00:00:00.000Z' });
 
 // A friend's file as their MediaPeer serves it. ignoreRange answers 200 with the whole file; claimTotal names a
 // different size in Content-Range than the bytes sent; slow sends 1 KB every 10 ms; gate holds the answer until it resolves.
@@ -55,6 +58,8 @@ export const keyOf = (item: Movie | Episode) =>
 
 export async function startFakeFriend(list: FriendTitle[]): Promise<FakeFriend> {
   const titles = new Map(list.map((t) => [keyOf(t.item), t]));
+  // A title by any key it has, as a real MediaPeer finds one: a movie known by IMDb only, an episode by its TMDb id.
+  const find = (key: string) => titles.get(key) ?? [...titles.values()].find((t) => itemKeys(t.item).includes(key));
   const streams: FakeFriend['streams'] = [];
   const asks: string[][] = [];
   const knobs: FakeFriend['knobs'] = { old: false };
@@ -83,10 +88,10 @@ export async function startFakeFriend(list: FriendTitle[]): Promise<FakeFriend> 
       const keys: string[] = JSON.parse(raw).keys;
       asks.push(keys);
       knobs.beforeAsk?.(keys);
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ has: keys.filter((k) => titles.has(k)) }));
+      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ has: keys.filter((k) => find(k)) }));
     }
     const key = path.startsWith('/api/peer/stream/') ? keyOfPlayPath(`/play${path.slice('/api/peer/stream'.length)}`) : undefined;
-    const file = key ? titles.get(key)?.file : undefined;
+    const file = key ? find(key)?.file : undefined;
     if (!key || !file) return void res.writeHead(404, { 'content-type': 'application/json' }).end('{"error":"not shared"}');
     streams.push({ key, range: req.headers.range, at: Date.now(), catalogReads });
     await file.gate?.();

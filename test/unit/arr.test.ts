@@ -11,7 +11,7 @@ import type { Ask, SaveStatus, ServerKind } from '../../src/domain.ts';
 import { startFakeArr } from '../fakes/arr.ts';
 import type { FakeArr } from '../fakes/arr.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import type { FriendTitle } from '../fakes/friend.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem } from '../fakes/mediaServer.ts';
@@ -43,7 +43,7 @@ async function scenario(titles: FriendTitle[], opts: Options = {}) {
   const alex = await startMediaPeer('Alex', { pointers: { root: join(dir, 'pointers'), rootOnServer: ON_SERVER }, saves, arr: opts.fromPage ? undefined : arr, dir: join(dir, 'data') });
   const login = { kind: own.kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId, LIBS.shows.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const show = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
   own.items.push(show);

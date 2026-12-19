@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { describe, test } from 'node:test';
+import type { GroupView } from '../../src/groupRun.ts';
+import type { Progress } from '../../src/jobs.ts';
 import type { FriendLibrary, KeptRow, View } from '../../src/view.ts';
 import { blankFeedback, FEEDBACK_KINDS, feedbackDialog, feedbackIssue, URL_LIMIT } from '../../web/feedback.js';
 import { releaseDialog, releaseTarget } from '../../web/kept.js';
@@ -8,14 +10,14 @@ import { filterTitles, libraryResults, seasonDialog } from '../../web/library.js
 import { initialState, navFor, needsPoll, PAGE, pollEvery, renderError, renderMain, renderSide, renderTabs, routeOf } from '../../web/render.js';
 import { placePicks } from '../../web/settings.js';
 import { phaseOf } from '../../web/setup.js';
-import { detailsFor, episodes, FRIEND, keptMovie, LIBRARIES, makeLibrary, NOT_SET_UP, RADARR, STATES, TS_LINK, TS_RUNNING, withRoom } from './fixture.ts';
+import { ALEX, alex, arriving as arrivingGroup, RILEY, detailsFor, episodes, FRIEND, keptMovie, LIBRARIES, makeLibrary, NOT_SET_UP, RADARR, STATES, streams, TS_LINK, TS_RUNNING, withRoom } from './fixture.ts';
 import { ACCESS_CONTROLS, MACHINES } from '../../web/tailscale.js';
 import { linkProblem } from '../../src/link.ts';
 import type { FriendLink } from '../../src/link.ts';
 
 const NOW = Date.parse('2026-12-11T18:00:00Z');
 
-type Loaded = 'view' | 'libraries' | 'users' | 'library' | 'picker' | 'code' | 'link' | 'place' | 'open' | 'auth' | 'cred' | 'arrForm' | 'accessError' | 'busy' | 'error' | 'releasing' | 'releaseError' | 'feedback';
+type Loaded = 'view' | 'libraries' | 'users' | 'library' | 'picker' | 'code' | 'links' | 'place' | 'open' | 'auth' | 'cred' | 'arrForm' | 'accessError' | 'busy' | 'error' | 'releasing' | 'releaseError' | 'feedback' | 'removal' | 'removing';
 type Feedback = Omit<ReturnType<typeof blankFeedback>, 'kind' | 'repo' | 'details' | 'detailsError'> & { kind: 'bug' | 'idea'; repo: string | null; details: string | null; detailsError: string | null };
 type ArrForm = { which: 'radarr' | 'sonarr'; phase: 'finding' | 'editing' | 'saved'; found: string[] | null; url: string; key: string; folder: string | null; missing?: { roots: string[]; tried: string[]; inShare: boolean } | null; savesAt?: string | null; error: string | null };
 type PageState = Omit<ReturnType<typeof initialState>, Loaded> & {
@@ -31,12 +33,14 @@ type PageState = Omit<ReturnType<typeof initialState>, Loaded> & {
   library: FriendLibrary;
   picker: string | null;
   code: { code: string; expiresAt: string } | null;
-  link: { key: string; checking: boolean; result: FriendLink | null } | null;
+  links: Record<string, { checking: boolean; result: FriendLink | null; at?: number }>;
   place: { movieLibraryId?: string; tvLibraryId?: string } | null;
   open: Set<string>;
   releasing: string | null;
   releaseError: string | null;
   feedback: Feedback | null;
+  removal: { id: string; name: string; counts: { id: string; name: string; leaving: number; staying: number; copies: number; asking: number } | null } | null;
+  removing: { id: string; name: string } | null;
 };
 
 function page(view: View, route = 'home', change: (s: PageState) => void = () => {}) {
@@ -105,7 +109,7 @@ describe('which screen shows comes from GET /api/view', () => {
 describe('names come from the API', () => {
   const renamed = (view: View, name: string, kind: 'emby' | 'jellyfin'): View => ({
     ...view,
-    friend: view.friend.state === 'paired' ? { ...view.friend, name } : view.friend,
+    friends: view.friends.map((f) => ({ ...f, name })),
     server: view.server.state === 'linked' ? { ...view.server, kind } : view.server,
   });
 
@@ -128,7 +132,7 @@ describe('names come from the API', () => {
 
   test('titles and names are escaped', () => {
     const view = STATES.asks!();
-    view.friend = { state: 'paired', name: '<img src=x onerror=alert(1)>', online: true };
+    view.friends = [{ ...alex(true), name: '<img src=x onerror=alert(1)>' }];
     view.asks[0] = { ...view.asks[0]!, title: '<script>alert(1)</script>' };
     for (const route of SCREENS) {
       const { html } = page(view, route, (s) => (s.library!.movies[0]!.title = '<b onclick=x>'));
@@ -241,7 +245,7 @@ describe("the friend's library", () => {
 
   test('a movie shows its size on Save, and its copy state once saved', () => {
     const { s } = page(STATES.full!(), 'library', (x) => {
-      x.library = { friend: FRIEND, movies: [{ key: 'movie:tmdb:1', title: 'One', added: '2026-01-01', sizeBytes: 3.3e9, copy: 'none' }, { key: 'movie:tmdb:2', title: 'Two', added: '2025-01-01', copy: 'saved' }], shows: [] };
+      x.library = { friends: [ALEX], movies: [{ key: 'movie:tmdb:1', title: 'One', added: '2026-01-01', sizeBytes: 3.3e9, copy: 'none', from: [ALEX.id] }, { key: 'movie:tmdb:2', title: 'Two', added: '2025-01-01', copy: 'saved', from: [ALEX.id] }], shows: [] };
     });
     const html = libraryResults(s);
     assert.match(html, /data-a="save" data-key="movie:tmdb:1">Save · 3.3 GB</);
@@ -251,7 +255,7 @@ describe("the friend's library", () => {
 
   test('a show saves whole or by season', () => {
     const { s } = page(STATES.full!(), 'library', (x) => {
-      x.library = { friend: FRIEND, movies: [], shows: [{ key: 'show:tvdb:9', title: 'Nine', added: '2026-01-01', seasons: [{ season: 1, episodes: 10 }, { season: 2, episodes: 8 }], savedEpisodes: 0 }] };
+      x.library = { friends: [ALEX], movies: [], shows: [{ key: 'show:tvdb:9', title: 'Nine', added: '2026-01-01', seasons: [{ season: 1, episodes: 10 }, { season: 2, episodes: 8 }], savedEpisodes: 0, from: [ALEX.id] }] };
       x.picker = 'show:tvdb:9';
     });
     const html = seasonDialog(s);
@@ -284,8 +288,28 @@ describe('Home, Kept safe, Settings', () => {
     assert.doesNotMatch(text(page(STATES.full!(), 'kept').html), /Copy ahead/);
   });
 
-  test('a copy in progress shows its share and a bar', () => {
-    assert.match(text(page(STATES.copying!(), 'kept').html), /Copying: 43% of 4.8 GB/);
+  test('a copy in progress shows its share, bytes of total, speed and time left, with a bar', () => {
+    const html = page(STATES['copying-movie']!(), 'kept').html;
+    assert.ok(text(html).includes('The Iron Harbor (1987) Until watched Removed after you finish it, or after 30 days without playing · Copying: 43%, 2.1 GB of 4.8 GB · 11.4 MB/s · 4 min left'), text(html));
+    assert.match(html, /<span class="bar" role="img" aria-label="43% copied"><i style="width:43\.8%"><\/i><\/span>/);
+    const view = STATES['copying-movie']!();
+    const iron = view.kept.find((r) => r.copy.state === 'copying')!;
+    iron.copy = { state: 'copying', bytes: 0 };
+    assert.match(page(view, 'kept').html, /· Copying<\/span><span class="bar busy" role="img" aria-label="Copying">/, 'before the friend says the size: a moving bar, no numbers');
+    iron.copy = { state: 'copying', bytes: 1e9, total: 4e9, bytesPerSec: 0 };
+    assert.match(text(page(view, 'kept').html), /Copying: 25%, 1 GB of 4 GB · nothing arriving right now/);
+    iron.copy = { state: 'copying', bytes: 1e9, total: 4e9 };
+    assert.match(text(page(view, 'kept').html), /Copying: 25%, 1 GB of 4 GB(?! ·)/, 'no speed measured yet: no time left either');
+  });
+
+  test("a show's card and Home add up the copies under way: how many are done, bytes of the whole, speed and time left", () => {
+    const run = (html: string) => text(/<span class="run">([\s\S]*?)<\/span><span class="bar"/.exec(html)![1]!).trim();
+    const kept = page(STATES.copying!(), 'kept').html;
+    const river = /data-key="show:tvdb:300001"[\s\S]*?<\/button>/.exec(kept)![0];
+    assert.equal(run(river), 'Copying 10 episodes: 2 done · 2.6 GB of about 11 GB · 11.2 MB/s · about 13 min left');
+    assert.doesNotMatch(/data-key="show:tvdb:300004"[\s\S]*?<\/button>/.exec(kept)![0], /class="run"/, 'a show with nothing copying has no bar');
+    assert.equal(run(page(STATES.copying!()).html), 'Copying 11 titles: 2 done · 2.6 GB of about 17.2 GB · 11.2 MB/s · about 22 min left');
+    assert.doesNotMatch(page(STATES.full!()).html, /class="run"/, 'nothing copying: no bar on Home');
   });
 
   test('Settings shows the current limit, floor and who counts', () => {
@@ -306,7 +330,7 @@ describe('Home, Kept safe, Settings', () => {
 
   test('the waiting Home shows a fresh code, or offers a new one', () => {
     assert.match(text(page(STATES.waiting!()).html), /Make a new code/);
-    const fresh = page(STATES.waiting!(), 'home', (s) => (s.code = { code: 'MPA4-7KQ2', expiresAt: STATES.waiting!().friend.state === 'waiting' ? '2026-12-12T17:00:00Z' : '' })).html;
+    const fresh = page(STATES.waiting!(), 'home', (s) => (s.code = { code: 'MPA4-7KQ2', expiresAt: '2026-12-12T17:00:00Z' })).html;
     assert.match(text(fresh), /MPA4-7KQ2 Works once · expires in 23 hours/);
   });
 });
@@ -332,7 +356,7 @@ test('the page calls no outside host', async () => {
 
 test("the friend's name shows capitalized, whatever case it comes in", () => {
   const view = STATES.full!();
-  if (view.friend.state === 'paired') view.friend.name = 'robin';
+  view.friends[0]!.name = 'robin';
   const { html } = page(view);
   assert.match(text(html), /Robin's titles are in your/);
   assert.doesNotMatch(text(html), /\brobin\b/);
@@ -367,12 +391,12 @@ test('the disk is OK while there is room for the copies still allowed, whatever 
 test("a friend's name or title with HTML in it shows as text on every screen", () => {
   const evil = '<img src=x onerror=alert(1)>';
   const view = STATES.full!();
-  if (view.friend.state === 'paired') view.friend.name = evil;
+  view.friends[0]!.name = evil;
   const row: KeptRow = { ...keptMovie('movie:tmdb:1', evil, [], { state: 'none' }), goesWhen: evil };
   view.kept = [row];
   for (const route of SCREENS) {
     const { html } = page(view, route, (s) => {
-      s.library = { friend: evil, movies: [{ key: 'movie:tmdb:1', title: evil, added: '2026-01-01T00:00:00Z', genres: [evil], copy: 'none' }], shows: [] };
+      s.library = { friends: [{ ...ALEX, name: evil }], movies: [{ key: 'movie:tmdb:1', title: evil, added: '2026-01-01T00:00:00Z', genres: [evil], copy: 'none', from: [ALEX.id] }], shows: [] };
     });
     assert.doesNotMatch(html, /<img src=x/, route);
   }
@@ -452,26 +476,56 @@ describe('round 2: one set of words, the disk picture, Move, shows folded by sea
     assert.doesNotMatch(text(page(STATES.waiting!(), 'settings').html), /Where titles show/);
   });
 
-  test('Kept safe: one row per show with a chip per season, saved over the friend\'s episodes', () => {
+  test('Kept safe: one row per show with a chip per season saying what its episodes are, so a season that works never reads as broken', () => {
     const chips = (html: string, key: string) => {
       const row = new RegExp(`data-key="${key}"[\\s\\S]*?</button>`).exec(html)![0];
-      return [...row.matchAll(/class="pill (\w+)"[^>]*>((?:Season \d+|Specials) · \d+\/\d+)</g)].map((m) => `${m[2]} ${m[1]}`);
+      return [...row.matchAll(/class="pill (\w+)">((?:Season \d+|Specials) · [^<]*)</g)].map((m) => `${m[2]} ${m[1]}`);
     };
     const done = page(STATES.full!(), 'kept').html;
-    assert.deepEqual(chips(done, RIVER), ['Season 1 · 6/6 ok', 'Season 2 · 8/8 ok', 'Season 3 · 10/10 ok']);
-    assert.deepEqual(chips(done, ROAD), ['Season 1 · 0/10 off', 'Season 2 · 12/12 ok', 'Season 3 · 0/9 off']);
+    assert.deepEqual(chips(done, RIVER), ['Season 1 · 6 episodes · all saved ok', 'Season 2 · 8 episodes · all saved ok', 'Season 3 · 10 episodes · all saved ok']);
+    assert.deepEqual(chips(done, ROAD), ['Season 1 · 10 episodes · all streaming off', 'Season 2 · 12 episodes · all saved ok', 'Season 3 · 9 episodes · all streaming off']);
     assert.match(text(done), /Burning River \(2006\) Until watched All 24 episodes saved/);
 
     const copying = page(STATES.copying!(), 'kept').html;
-    assert.deepEqual(chips(copying, RIVER), ['Season 1 · 6/6 ok', 'Season 2 · 8/8 ok', 'Season 3 · 2/10 acc']);
+    assert.deepEqual(chips(copying, RIVER), ['Season 1 · 6 episodes · all saved ok', 'Season 2 · 8 episodes · all saved ok', 'Season 3 · 10 episodes · 2 saved · 1 copying · 7 waiting to copy acc']);
     assert.match(text(/data-key="show:tvdb:300001"[\s\S]*?<\/button>/.exec(copying)![0]), /16 of 24 episodes saved .* Copying/);
+
+    const every = page(STATES.episodes!(), 'kept').html;
+    assert.deepEqual(chips(every, RIVER), [
+      'Season 1 · 14 episodes · 13 saved · 1 watched ok',
+      'Season 2 · 10 episodes · 3 saved · 1 copying · 4 waiting to copy · 1 removed after 30 days · 1 missing acc',
+      'Season 3 · 8 episodes · all streaming off',
+    ]);
+    assert.deepEqual(chips(every, ROAD), ['Season 1 · 10 episodes · all in your library off', 'Season 2 · 12 episodes · all saved ok', 'Season 3 · 9 episodes · all streaming off']);
+    assert.doesNotMatch(every, /\d+\/\d+</, 'no "13/14" left to read as something wrong');
 
     const gone = STATES.full!();
     gone.kept = [...episodes(RIVER, 'Burning River (2006)', 0, 1, [], () => ({ state: 'saved', bytes: 1e9, savedAt: '2026-12-01T00:00:00Z' })), ...episodes(ROAD, 'Burning Road (2013)', 4, 3, ['hearted'], () => ({ state: 'none' }))];
-    gone.keptSeasons = { [RIVER]: [{ season: 1, episodes: 6 }] };
+    gone.otherEpisodes = { [RIVER]: streams(1, [1, 2, 3, 4, 5, 6]) };
     const html = page(gone, 'kept').html;
-    assert.deepEqual(chips(html, RIVER), ['Specials · 1/1 ok', 'Season 1 · 0/6 off'], 'a season Alex no longer has still shows, with what you kept');
-    assert.deepEqual(chips(html, ROAD), ['Season 4 · 0/3 acc'], 'no seasons known for the show: only the kept ones');
+    assert.deepEqual(chips(html, RIVER), ['Specials · 1 episode · 1 saved ok', 'Season 1 · 6 episodes · all streaming off']);
+    assert.deepEqual(chips(html, ROAD), ['Season 4 · 3 episodes · none copied yet off'], 'nothing else known of the show: only the kept ones');
+  });
+
+  test('Kept safe: an open show lists each season, then every episode with what it is; a season that only streams is one line', () => {
+    const open = text(page(STATES.episodes!(), 'kept', (s) => s.open.add(RIVER)).html);
+    const river = open.slice(open.indexOf('Hide episodes'), open.indexOf('Golden Orchard'));
+    assert.ok(river.includes('Season 1 14 episodes · 13 saved · 1 watched S01E01 Watched, streams from Alex · Dec 9 S01E02 Removed after you finish it'), river);
+    assert.ok(river.includes('S02E04 Removed after you finish it, or after 30 days without playing · Copying: 63%, 700 MB of 1.1 GB · 9.8 MB/s · under a minute left'), river);
+    assert.ok(river.includes('S02E05 Missing: not on your server or Alex\'s Set up Sonarr in Settings to fill it. S02E06'), river);
+    assert.ok(river.includes('S02E09 Removed after 30 days without playing, streams from Alex · Dec 6 S02E10'), river);
+    assert.ok(river.endsWith('Season 3 8 episodes · all streaming '), river);
+    const road = text(page(STATES.episodes!(), 'kept', (s) => s.open.add(ROAD)).html);
+    assert.match(road, /Season 1 10 episodes · all in your library Season 2 12 episodes · all saved S02E01/);
+
+    const two = STATES.episodes!();
+    two.friends = [alex(true), { ...RILEY, online: true, titles: { movies: 1, shows: 1, episodes: 1 } }];
+    two.otherEpisodes[RIVER] = [...streams(1, [1], [ALEX.id, RILEY.id]), { state: 'missing', itemKey: 'episode:tvdb:300001:2:5', season: 2, episode: 5 }, { state: 'streams', season: 2, episode: 9, episodeEnd: 10, from: [RILEY.id] }];
+    two.kept = two.kept.filter((r) => !(r.season === 2 && r.episode === 10));
+    const both = text(page(two, 'kept', (s) => s.open.add(RIVER)).html);
+    assert.ok(both.includes('S01E01 Streams from Alex or Riley'), both);
+    assert.ok(both.includes("S02E05 Missing: not on your server or your friends'"), both);
+    assert.ok(both.includes('S02E09-E10 Streams from Riley'), both);
   });
 
   test('Kept safe: shows start folded and unfold to their episodes; movies stay one row each, in order', () => {
@@ -485,9 +539,57 @@ describe('round 2: one set of words, the disk picture, Move, shows folded by sea
     assert.match(text(folded), /Burning River \(2006\) Until watched All 24 episodes saved .* See episodes ›/);
     const open = page(STATES.full!(), 'kept', (s) => s.open.add(RIVER)).html;
     assert.match(open, new RegExp(`data-a="fold" data-key="${RIVER}" aria-expanded="true"`));
-    assert.match(text(open), /Burning River \(2006\) Until watched All 24 episodes saved .* Hide episodes › Stream instead S01E01 Removed after you finish it, or after 30 days without playing · Saved, 1.1 GB, on Dec 11 ✓ Saved S01E02/);
+    assert.match(text(open), /Burning River \(2006\) Until watched All 24 episodes saved .* Hide episodes › Stream instead Season 1 6 episodes · all saved S01E01 Removed after you finish it, or after 30 days without playing · Saved, 1.1 GB, on Dec 11 ✓ Saved S01E02/);
     assert.equal(text(open).match(/S\d\dE\d\d/g)!.length, 24, "only River's 24 episodes, not Road's 12");
     assert.equal(text(open).match(/Burning River/g)!.length, 1, 'the show name once, on its row');
+  });
+
+  test('Recently removed: each copy that went back to streaming in the last 30 days says why, newest first; a show still kept lists its own', () => {
+    const html = page(STATES.removed!(), 'kept').html;
+    const card = text(html.slice(html.indexOf('<h2>Recently removed</h2>'))).trim();
+    assert.ok(
+      card.startsWith(
+        'Recently removed Copies that went back to streaming in the last 30 days, and why. ' +
+          'The Quiet Coast (2015) Let go with Stream instead, streams from Alex · Dec 11 ' +
+          'Silver Hollow (2019) 4 episodes · 3 watched · 1 removed after 30 days See episodes › ' +
+          'Northern Clock (1994) Un-hearted, streams from Alex · Dec 5',
+      ),
+      card,
+    );
+    assert.doesNotMatch(card, /Burning River/, "Burning River's are on its own card");
+    const open = text(page(STATES.removed!(), 'kept', (s) => s.open.add('removed:show:tvdb:300006')).html);
+    assert.ok(open.includes('Hide episodes › S01E01 Watched, streams from Alex · Dec 8 S01E02 Watched, streams from Alex · Dec 7 S01E03 Watched, streams from Alex · Dec 6 S01E04 Removed after 30 days without playing, streams from Alex · Dec 1'), open);
+
+    const back = STATES.removed!();
+    back.removed = back.removed.map((r) => (r.itemKey === 'movie:tmdb:100013' ? { ...r, from: [] } : r));
+    assert.ok(text(page(back, 'kept').html).includes('Northern Clock (1994) Un-hearted · Dec 5'), 'before the next sync puts its pointer back: no friend named');
+    assert.doesNotMatch(page(STATES.full!(), 'kept').html, /Recently removed/, 'nothing removed lately: no card');
+  });
+
+  test('a missing episode offers Fill with Sonarr; once asked it says Sonarr is looking; a no says why, with Try again; without Sonarr, where to set it up', () => {
+    const open = (s: PageState) => s.open.add(RIVER);
+    const html = page(STATES.fill!(), 'kept', open).html;
+    const words = text(html);
+    assert.ok(words.includes("S02E05 Missing: not on your server or Alex's Fill with Sonarr S02E06"), words);
+    assert.match(words, /S03E03 Streams from Alex S03E04 Missing: Sonarr is looking for it · asked \w{3} \d+ S03E05 Missing: Sonarr could not look for it\. Sonarr answered 503: Service Unavailable\. Try again S03E06 Streams from Alex/);
+    assert.match(html, /<button class="btn slim" type="button" data-a="fill" data-key="episode:tvdb:300001:2:5">Fill with Sonarr<\/button>/);
+    assert.match(html, /data-a="fill" data-key="episode:tvdb:300001:3:5">Try again</);
+    assert.doesNotMatch(html, /data-key="episode:tvdb:300001:3:4"/, 'nothing to press while Sonarr looks');
+    assert.ok(text(page(STATES.fill!(), 'kept', (s) => (open(s), (s.busy = 'fill:episode:tvdb:300001:2:5'))).html).includes('S02E05 Missing: not on your server or Alex\'s Asking Sonarr…'));
+
+    const none = page(STATES['fill-no-sonarr']!(), 'kept', open).html;
+    assert.equal(text(none).match(/Missing: not on your server or Alex's Set up Sonarr in Settings to fill it\./g)?.length, 3, text(none));
+    assert.doesNotMatch(none, /data-a="fill"/);
+    assert.match(none, /<a href="#settings">Set up Sonarr<\/a>/);
+  });
+
+  test('Settings: Fill gaps with Sonarr is a switch, off until turned on, and greyed until Sonarr is set up', () => {
+    const fill = (v: View) => /<input [^>]*id="set-fill"[^>]*>/.exec(page(v, 'settings').html)![0];
+    assert.match(fill(STATES.full!()), /data-set="save.fillGaps" disabled/, 'no Sonarr');
+    assert.doesNotMatch(fill(STATES.fill!()), /checked|disabled/, 'off by default');
+    const on = STATES.fill!();
+    on.saving.settings.fillGaps = true;
+    assert.match(fill(on), /role="switch" class="switch" id="set-fill" data-set="save.fillGaps" checked>/);
   });
 
   test("copies Radarr or Sonarr manage are explained once, behind the hand-over's ?, not on the card", () => {
@@ -505,6 +607,7 @@ describe('round 2: one set of words, the disk picture, Move, shows folded by sea
     const evil = '<img src=x onerror=alert(1)>';
     const view = STATES.full!();
     view.kept = episodes(RIVER, evil, 1, 2, ['watching'], () => ({ state: 'none' }));
+    view.otherEpisodes = {};
     for (const route of ['kept', 'settings']) {
       const { html } = page(view, route, (s) => {
         s.open.add(RIVER);
@@ -518,7 +621,7 @@ describe('round 2: one set of words, the disk picture, Move, shows folded by sea
 
 describe('round 3: a drive picture anyone reads, and what kind each copy is', () => {
   const RIVER = 'show:tvdb:300001';
-  const WHY = ['hearted', 'watching', 'saved', 'who', 'legend', 'limit', 'floor', 'handoff', 'tailscale'];
+  const WHY = ['hearted', 'watching', 'saved', 'who', 'legend', 'limit', 'floor', 'handoff', 'fill', 'tailscale'];
   const GONE = /room left|past the storage limit|storage limit|other files|disk for saved copies|give saved copies/i;
 
   // A 1 TB drive with 10% kept empty, 5 GB movies and 1 GB episodes. roomBytes and stoppedBy are what the backend sends.
@@ -598,7 +701,7 @@ describe('round 3: a drive picture anyone reads, and what kind each copy is', ()
     ]) {
       assert.ok(done.includes(row), row);
     }
-    assert.ok(text(page(STATES.copying!(), 'kept').html).includes('The Iron Harbor (1987) Until watched Removed after you finish it, or after 30 days without playing · Copying: 43% of 4.8 GB'));
+    assert.ok(text(page(STATES['copying-movie']!(), 'kept').html).includes('The Iron Harbor (1987) Until watched Removed after you finish it, or after 30 days without playing · Copying: 43%, 2.1 GB of 4.8 GB'));
 
     const single = text(page(STATES.full!(), 'kept', (s) => s.open.add(RIVER)).html);
     assert.ok(single.includes('S01E01 Removed after you finish it, or after 30 days without playing · Saved, 1.1 GB, on Dec 11'), 'one kind: the show row has the pill, each episode says when it goes');
@@ -832,7 +935,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
   // Every size, share and count in some words: 500 GB, 10%, 1,168 episodes.
   const numbers = (words: string) => words.match(/\d[\d,.]*(?:\s?(?:[KMGT]B\b|%)|\s(?:movies?|episodes?|shows?|seasons?|titles?)\b)/g) ?? [];
   const twice = (words: string) => [...new Set(numbers(words).filter((n, i, all) => all.indexOf(n) !== i))];
-  const WHY = ['hearted', 'watching', 'saved', 'who', 'legend', 'limit', 'floor', 'handoff', 'tailscale'];
+  const WHY = ['hearted', 'watching', 'saved', 'who', 'legend', 'limit', 'floor', 'handoff', 'fill', 'tailscale'];
 
   // The owner's drive on 2026-12-12: 158 TB with 31.3 TB empty, copies limited to 500 GB, 10% kept empty, nothing saved yet.
   function his(limitBytes: number | null = 500e9): View {
@@ -867,7 +970,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
       [
         'Send feedback Alex online Home Alex\'s Kept Sharing Settings Settings',
         `Keep safe Hearted · until un-hearted ? Watching · until watched ? ✓ Saved by you · for good ? Whose count ? Sam Admin Riley ${CHOICE}`,
-        'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up ›',
+        'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up › Fill gaps with Sonarr ?',
         "Where titles show Alex's movies in Movies Alex's shows in Shows Move Take titles out…",
         'Login and access Logged in as Sam Change password Log out Only over Tailscale ? Send feedback',
       ].join(' ').replace(/^/, 'MediaPeer Home Alex\'s library Kept safe Sharing Settings '),
@@ -915,6 +1018,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
     const full = STATES.full!();
     assert.deepEqual(['home', 'kept', 'library', 'sharing', 'settings'].map((r) => pollEvery(full, r)), [15_000, 15_000, 0, 0, 0]);
     assert.equal(pollEvery(STATES.copying!(), 'settings'), 10_000);
+    assert.deepEqual(['home', 'kept'].map((r) => pollEvery(STATES.copying!(), r)), [3_000, 3_000], "a copy's bar moves every 3 s");
     assert.equal(pollEvery(STATES.waiting!(), 'home'), 10_000);
     assert.equal(pollEvery(STATES.unpaired!(), 'home'), 0, 'the setup wizard has no Home to refresh');
     assert.equal(pollEvery(null, 'home'), 0);
@@ -934,6 +1038,7 @@ describe('round 6: a ? per setting, and Stream instead on Kept safe', () => {
     limit: ['Limit for copies', /^When copies reach it, MediaPeer stops copying/],
     floor: ['Keep empty', /Unraid calls this Minimum free space\.$/],
     handoff: ['Hand kept copies to Radarr/Sonarr', /^Copies kept for good go to Radarr or Sonarr.*count as your own files, not as copies\./],
+    fill: ['Fill gaps with Sonarr', /^When a show someone hearts or is watching is missing an episode that no server has.*MediaPeer asks Sonarr to find it\. Off: Kept safe offers Fill with Sonarr on each missing episode\.$/],
     tailscale: ['Only over Tailscale', /^Off: anyone on your home network can reach the login\. On: the page opens only from a Tailscale address/],
   };
   const buttons = (html: string) => [...html.matchAll(/<button [^>]*class="qm"[^>]*>/g)].map((m) => m[0]);
@@ -1008,7 +1113,7 @@ describe('round 6: a ? per setting, and Stream instead on Kept safe', () => {
     assert.doesNotMatch(html, /data-a="release"/);
     assert.equal(releaseTarget(view, 'movie:tmdb:1'), null);
     assert.equal(releaseTarget(view, 'movie:tmdb:3'), null);
-    assert.match(text(page(STATES.copying!(), 'kept', (s) => (s.releasing = RIVER)).html), /The Iron Harbor \(1987\) Until watched .* Copying: 43% of 4\.8 GB Copying (?!Stream instead)/);
+    assert.match(text(page(STATES['copying-movie']!(), 'kept').html), /The Iron Harbor \(1987\) Until watched .* Copying: 43%, 2\.1 GB of 4\.8 GB · 11\.4 MB\/s · 4 min left Copying (?!Stream instead)/);
     const { s } = page(STATES.copying!(), 'kept', (x) => (x.releasing = RIVER));
     assert.match(text(releaseDialog(s)), / 16 episodes of Burning River \(2006\) stream from Alex again\./, 'a show still copying: only its finished episodes go');
   });
@@ -1215,50 +1320,50 @@ describe('MediaPeer with its own Tailscale machine', () => {
   // The words as read: a link or a bold word does not put a space before the comma or full stop after it.
   const words = (view: View, route = 'home', change?: (s: PageState) => void) => text(page(view, route, change).html).replace(/ ([,.])/g, '$1');
 
-  test('setup: sign in with Tailscale before the pairing code, by the link MediaPeer gets, and the page moves on by itself', () => {
-    const before = page(STATES['ts-sign-in']!()).html;
-    assert.match(words(STATES['ts-sign-in']!()), /Setup Sign in with Tailscale Your friend's MediaPeer reaches yours through Tailscale\. Sign in once\. \? Sign in with Tailscale Stuck/);
-    assert.match(before, /<button class="btn pri" data-a="ts-login">Sign in with Tailscale<\/button>/);
-    assert.doesNotMatch(before, /data-a="role"|make-code/, 'no code before the sign-in');
-    assert.equal(pollEvery(STATES['ts-sign-in']!(), 'home'), 10_000);
-
-    const link = ts({ state: 'needs-login', loginUrl: TS_LINK });
-    const html = page(link).html;
-    assert.ok(html.includes(`<a class="btn pri" href="${TS_LINK}" target="_blank" rel="noopener">Open Tailscale sign-in ↗</a>`));
-    assert.match(text(html), /Sign in there\. This page moves on by itself\./);
-    assert.equal(pollEvery(link, 'home'), 3_000);
-    assert.equal(pollEvery(ts({ state: 'starting' }), 'home'), 3_000);
-    assert.match(words(ts({ state: 'starting' })), /Starting Tailscale…/);
-
-    const broken = words(ts({ state: 'error', error: 'Tailscale stopped (ended by SIGKILL). MediaPeer starts it again in 2 s.' }));
-    assert.match(broken, /Tailscale stopped \(ended by SIGKILL\)\. MediaPeer starts it again in 2 s\. Try again/);
-    assert.equal(needsPoll(ts({ state: 'error', error: 'x' })), true);
-
-    assert.match(words(STATES['ts-unpaired']!()), /Setup Connect with a friend/, 'signed in: the code step');
-    assert.equal(pollEvery(STATES['ts-unpaired']!(), 'home'), 0);
+  test("setup with MediaPeer's own Tailscale: the group's first choice, and no Tailscale sign-in (an invite carries the key)", () => {
+    for (const state of ['ts-sign-in', 'ts-unpaired']) {
+      const shown = words(STATES[state]!());
+      assert.match(shown, /Setup Join your friends .* Join a group I have an invite code from a friend\. ○ Start a new group/, state);
+      assert.doesNotMatch(shown, /Sign in with Tailscale|make-code/, state);
+    }
   });
 
   // Both ways, before the code: a machine shared in Tailscale answers but never calls out.
   const BOTH = /First, in Tailscale In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your friend\. Accept your friend's invite link when it comes\. Both of you do both\. Until each of you has accepted the other's, MediaPeer can't connect\. Changed Tailscale's access rules\? ›/;
 
-  test('the pair step: share both ways first, whichever of you makes the code, then paste it', () => {
+  // Outside a group, Connect another friend on Sharing is the code connecting of beta 8.
+  const connect = (role: (s: PageState) => void) => (s: PageState) => {
+    s.open.add('connect');
+    role(s);
+  };
+
+  test('connecting by code: share both ways first, whichever of you makes the code, then paste it', () => {
     const first = (s: PageState) => Object.assign(s.wiz, { role: 'first' });
-    for (const role of [join, first, () => {}]) assert.match(words(STATES['ts-unpaired']!(), 'home', role), new RegExp(`Whoever sets up first makes the code\\. ${BOTH.source} (● |○ )My friend sent me a code`));
-    assert.match(words(STATES['ts-unpaired']!(), 'home', join), /I'm first: make a code for my friend Send it to them\. Setup waits until they join\. Your friend's code Connect Stuck/);
-    assert.ok(page(STATES['ts-unpaired']!(), 'home', join).html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">`));
+    for (const role of [join, first, () => {}]) assert.match(words(STATES['ts-full']!(), 'sharing', connect(role)), new RegExp(`${BOTH.source.replace(/your friend/g, 'your new friend')} (● |○ )My friend sent me a code`));
+    assert.ok(page(STATES['ts-full']!(), 'sharing', connect(join)).html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">`));
     assert.doesNotMatch(page(STATES.unpaired!(), 'home', join).html, /tsteps|Tailscale/, 'no Tailscale words without its own machine');
   });
 
   test('Connect shows the link check step by step, and the step that failed stays with what to do', () => {
     const connecting = (result: FriendLink | null) => (s: PageState) => {
-      join(s);
-      s.link = { key: 'code', checking: result === null, result };
+      connect(join)(s);
+      s.links = { code: { checking: result === null, result } };
       if (result === null) s.busy = 'redeem';
     };
-    assert.match(words(STATES['ts-unpaired']!(), 'home', connecting(null)), /Your friend's code … Finding your friend's machine in Tailscale… … Reaching it… … Asking your friend's MediaPeer… Connecting… Stuck/);
-    const notShared = words(STATES['ts-unpaired']!(), 'home', connecting({ state: 'not-shared', acceptedYours: true }));
-    assert.match(notShared, /Your friend's code ! Your friend hasn't shared their MediaPeer with you yet Your friend shares it in Machines in Tailscale ↗ ?: on their MediaPeer machine, ⋯ → Share → Copy invite link, and texts you the link\. Open it and accept it\. Your friend did accept yours\. Try again Stuck/);
-    assert.match(words(STATES['ts-unpaired']!(), 'home', connecting({ state: 'offline', machine: 'mediapeer-alex', expired: false })), /✓ mediapeer-alex is shared with you ! mediapeer-alex is offline in Tailscale Your friend checks that their server and MediaPeer are on\. Try again Stuck/);
+    assert.match(words(STATES['ts-full']!(), 'sharing', connecting(null)), /Your friend's code … Finding your friend's machine in Tailscale… … Reaching it… … Asking your friend's MediaPeer… Connecting…/);
+    const notShared = words(STATES['ts-full']!(), 'sharing', connecting({ state: 'not-shared', acceptedYours: true }));
+    assert.match(notShared, /Your friend's code ! Your friend hasn't shared their MediaPeer with you yet Your friend shares it in Machines in Tailscale ↗ ?: on their MediaPeer machine, ⋯ → Share → Copy invite link, and texts you the link\. Open it and accept it\. Your friend did accept yours\. Try again/);
+    assert.match(words(STATES['ts-full']!(), 'sharing', connecting({ state: 'offline', machine: 'mediapeer-alex', expired: false })), /✓ mediapeer-alex is shared with you ! mediapeer-alex is offline in Tailscale Your friend checks that their server and MediaPeer are on\. Try again/);
+  });
+
+  test('Connect answers at once: while the pair job reaches the friend, the steps, the try and its seconds, and no button', () => {
+    const reaching = (s: PageState) => {
+      connect(join)(s);
+      s.view.jobs = { pair: { id: 9, kind: 'pair', state: 'running', startedAt: new Date(NOW - 3_000).toISOString(), elapsedMs: 3_000, progress: { step: 'reaching', done: 1 } } } as View['jobs'];
+    };
+    const w = words(STATES['ts-full']!(), 'sharing', reaching);
+    assert.match(w, /Your friend's code … Finding your friend's machine in Tailscale… … Reaching it… … Asking your friend's MediaPeer… Reaching your friend's MediaPeer through Tailscale · try 2… 3 s/);
+    assert.doesNotMatch(w, /Connect Connecting|Try again/);
   });
 
   test('a code is out: Home says to share both ways in Tailscale, and Health says signed in', () => {
@@ -1290,7 +1395,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
 
   test("Changed Tailscale's access rules? is folded wherever the share steps are; open, it gives the grant for this machine to copy, and where to paste it", () => {
     const where: [string, View, string, (s: PageState) => void][] = [
-      ['joining', STATES['ts-unpaired']!(), 'home', join],
+      ['connecting by code', STATES['ts-full']!(), 'sharing', connect(join)],
       ['a code is out', STATES['ts-waiting']!(), 'home', () => {}],
       ['Sharing', STATES['ts-full']!(), 'sharing', () => {}],
     ];
@@ -1305,7 +1410,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
       assert.deepEqual(JSON.parse(shown(html)), { src: ['autogroup:shared'], dst: ['100.64.0.7'], ip: ['tcp:8788'] }, `${name}: valid JSON, only this machine and port`);
       assert.equal(copied(html), shown(html), `${name}: Copy rule copies what shows`);
       assert.ok(html.includes(`<a class="btn slim" href="${ACCESS_CONTROLS}" target="_blank" rel="noopener">Access controls in Tailscale ↗</a>`), name);
-      const friend = view.friend.state === 'paired' ? 'Alex' : 'your friend';
+      const friend = view.friends.length ? 'Alex' : 'your friend';
       assert.match(
         unesc(words(view, route, (s) => (change(s), rules(s)))),
         new RegExp(`Changed Tailscale's access rules\\? › A share lets ${friend} in only if your access rules allow it\\. This rule lets the people you share this MediaPeer with reach it, and nothing else: \\{"src": \\["autogroup:shared"\\], "dst": \\["100\\.64\\.0\\.7"\\], "ip": \\["tcp:8788"\\]\\} Copy rule Access controls in Tailscale ↗ There, paste it at the start of the "grants" list, put a comma after it, and press Save\\.`),
@@ -1375,7 +1480,7 @@ describe('MediaPeer with its own Tailscale machine', () => {
 
 describe('setup: the connection check is a light check of the link, in seconds; the first sync reads the library meanwhile', () => {
   const words = (view: View, change?: (s: PageState) => void) => text(page(view, 'home', change).html).replace(/ ([,.:])/g, '$1');
-  const checked = (result: FriendLink | null, checking = false) => (s: PageState) => void (s.link = { key: 'friend', checking, result });
+  const checked = (result: FriendLink | null, checking = false) => (s: PageState) => void (s.links = { [ALEX.id]: { checking, result } });
   const between = (view: View, change?: (s: PageState) => void) => /Between you and Alex (.*?) Continue/.exec(words(view, change))?.[1];
   const buttons = (view: View, change?: (s: PageState) => void) => /<div class="btns">(<button class="btn pri" data-a="next"[^]*?)<\/div>$/.exec(page(view, 'home', change).html.trim().replace(/<\/div><p class="mut fb-wiz">.*$/, ''))?.[1];
   const up = { state: 'ok', machine: 'mediapeer-alex' } as const;
@@ -1384,13 +1489,13 @@ describe('setup: the connection check is a light check of the link, in seconds; 
     assert.equal(between(STATES['ts-checking']!(), checked(null, true)), "… Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…");
     assert.equal(between(STATES.checking!(), checked(null, true)), "… Asking Alex's MediaPeer…", 'without its own Tailscale, only MediaPeer is asked');
     assert.equal(between(STATES['ts-checking']!()), "… Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…", 'before the first check too');
-    assert.equal(buttons(STATES['ts-checking']!(), checked(null, true)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check" disabled>Checking…</button>');
+    assert.equal(buttons(STATES['ts-checking']!(), checked(null, true)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check" data-friend="a1e0a1e0" disabled>Checking…</button>');
   });
 
   test('the link is up: Continue at once, while the library is still being read', () => {
     assert.equal(between(STATES['ts-checking']!(), checked(up)), "✓ mediapeer-alex is shared with you ✓ Reached mediapeer-alex in Tailscale ✓ Alex's MediaPeer answered … Reading Alex's library… You can go on meanwhile.");
     assert.equal(between(STATES.checking!(), checked({ state: 'ok' })), "✓ Alex's MediaPeer answered … Reading Alex's library… You can go on meanwhile.");
-    assert.equal(buttons(STATES['ts-checking']!(), checked(up)), '<button class="btn pri" data-a="next">Continue</button><button class="btn" data-a="link-check">Check again</button>');
+    assert.equal(buttons(STATES['ts-checking']!(), checked(up)), '<button class="btn pri" data-a="next">Continue</button><button class="btn" data-a="link-check" data-friend="a1e0a1e0">Check again</button>');
     assert.equal(needsPoll(STATES['ts-checking']!()), true, 'the page reads the view until the counts are in');
     assert.equal(needsPoll(STATES['ts-unreached']!()), true, 'also after a sync that did not reach the friend');
   });
@@ -1414,7 +1519,7 @@ describe('setup: the connection check is a light check of the link, in seconds; 
     for (const [link, said] of cases) {
       const view = link.state === 'not-answering' && !link.machine ? STATES.checking!() : STATES['ts-unreached']!();
       assert.equal(between(view, checked(link)), said, link.state);
-      assert.equal(buttons(view, checked(link)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check">Check again</button>', link.state);
+      assert.equal(buttons(view, checked(link)), '<button class="btn pri" data-a="next" disabled>Continue</button><button class="btn" data-a="link-check" data-friend="a1e0a1e0">Check again</button>', link.state);
     }
     assert.ok(page(STATES['ts-unreached']!(), 'home', checked(cases[0]![0])).html.includes(`<a href="${MACHINES}" target="_blank" rel="noopener">Machines in Tailscale ↗</a>`));
     assert.doesNotMatch(words(STATES['ts-unreached']!(), checked(cases[0]![0])), /HTTP 502/, "the sync's error is not repeated: the check says why");
@@ -1438,26 +1543,26 @@ describe('setup: the connection check is a light check of the link, in seconds; 
 
 describe('the link to the friend on Home and on Sharing, with Check now', () => {
   const words = (view: View, route = 'home', change?: (s: PageState) => void) => text(page(view, route, change).html).replace(/ ([,.])/g, '$1');
-  const offline = (): View => ({ ...STATES['ts-full']!(), friend: { state: 'paired', name: 'Alex', online: false }, lastSync: { at: '2026-12-12T17:00:00Z', ok: false, problems: ["Alex's MediaPeer: answered HTTP 502"] } });
-  const checked = (result: FriendLink | null) => (s: PageState) => void (s.link = { key: 'friend', checking: result === null, result });
+  const offline = (): View => ({ ...STATES['ts-full']!(), friends: [alex(false)], lastSync: { at: '2026-12-12T17:00:00Z', ok: false, problems: ["Alex's MediaPeer: answered HTTP 502"] } });
+  const checked = (result: FriendLink | null) => (s: PageState) => void (s.links = { [ALEX.id]: { checking: result === null, result } });
 
   test('Health and Sharing say whether the last sync reached the friend, with Check now beside it', () => {
     assert.match(words(STATES['ts-full']!()), /Health Link to Alex Online Check now Last sync/);
     assert.match(words(offline()), /Health Link to Alex Offline Check now Last sync/);
-    assert.match(words(STATES['ts-full']!(), 'sharing'), /What Alex can see from your server\. Link to Alex Online Check now Your libraries Alex sees/);
-    assert.match(page(offline(), 'sharing').html, /<button class="btn slim" data-a="link-check">Check now<\/button>/);
+    assert.match(words(STATES['ts-full']!(), 'sharing'), /What Alex can see from your server\. Friends Alex 1,008 movies · 273 shows Online Check now Remove… Connect another friend Your libraries Alex sees/);
+    assert.match(page(offline(), 'sharing').html, /<button class="btn slim" data-a="link-check" data-friend="a1e0a1e0">Check now<\/button>/);
   });
 
   test('while it checks, each step waits; when a step fails, the plain reason and what to do, in place of the guess', () => {
     const checking = page(offline(), 'home', checked(null)).html;
     assert.match(text(checking), /Link to Alex Checking… Check now … Finding Alex's machine in Tailscale… … Reaching it… … Asking Alex's MediaPeer…/);
-    assert.match(checking, /data-a="link-check" disabled>Check now/);
+    assert.match(checking, /data-a="link-check" data-friend="a1e0a1e0" disabled>Check now/);
     const notShared = words(offline(), 'home', checked({ state: 'not-shared', acceptedYours: false }));
     assert.match(notShared, /Link to Alex Not reached Check now ! Alex hasn't shared their MediaPeer with you yet Alex shares it in Machines in Tailscale ↗ ?: on their MediaPeer machine/);
     assert.match(notShared, /Alex's MediaPeer: answered HTTP 502 Sync now/, 'the general guess under the sync error gives way to the check');
     assert.doesNotMatch(notShared, /Has Alex shared their MediaPeer with you/);
     assert.match(words(offline()), /Has Alex shared their MediaPeer with you in Tailscale, and did you accept\?/, 'before a check, the guess stays');
-    assert.match(words(offline(), 'sharing', checked({ state: 'not-shared', acceptedYours: false })), /Link to Alex Not reached Check now ! Alex hasn't shared their MediaPeer with you yet/);
+    assert.match(words(offline(), 'sharing', checked({ state: 'not-shared', acceptedYours: false })), /Alex 1,008 movies · 273 shows Not reached Check now Remove… ! Alex hasn't shared their MediaPeer with you yet/);
   });
 
   test('a check that found the link up says Online, with no steps', () => {
@@ -1480,6 +1585,16 @@ describe("setup waits until the media server sees MediaPeer's folder", () => {
     assert.ok(w.includes('Set Media share to that Host Path and click Apply.'));
     assert.ok(w.includes('Container Path /data/mediapeer, Host Path your media share followed by /mediapeer.'));
     assert.ok(w.includes('Nothing has been added to your Emby.'));
+  });
+
+  test("with docker compose: the same fix in docker-compose.yml's words, after Unraid's", () => {
+    const compose =
+      "Using docker compose? In a line under volumes:, the part before the colon is the Host Path and the part after it is the Container Path. MediaPeer's Media share is the part before :/media in its docker-compose.yml. After a change, run docker compose up -d.";
+    for (const view of [notSeen(), STATES['folders-no-share']!(), STATES['folders-lost']!()]) {
+      const w = words(view);
+      assert.ok(w.includes(compose), w);
+      assert.ok(w.indexOf('Media share') < w.indexOf('Using docker compose?'), 'Unraid first');
+    }
   });
 
   test('no step after it opens while the folder is not found, so titles are never added', () => {
@@ -1686,5 +1801,297 @@ describe('the library pickers', () => {
     for (const [html, ids] of [[where, ['w-movies', 'w-tv']], [settings, ['set-movies', 'set-tv']]] as const) {
       for (const id of ids) assert.match(html, new RegExp(`<select class="pick" id="${id}"`), id);
     }
+  });
+});
+
+describe('several friends (docs/several-friends.md, "The page")', () => {
+  const words = (view: View, route = 'home', change?: (s: PageState) => void) => text(page(view, route, change).html).replace(/ ([,.:;])/g, '$1');
+  const pillText = (view: View) => /<span class="pill (\w+)"><span class="dot"><\/span>([^<]*)<\/span>/.exec(renderSide(page(view).s))!.slice(1);
+
+  test('the friend pill counts who the last sync reached; one friend is named as before', () => {
+    assert.deepEqual(pillText(STATES.friends!()), ['ok', '2 friends online']);
+    assert.deepEqual(pillText(STATES['friends-offline']!()), ['warn', '1 of 2 friends online']);
+    const away = STATES.friends!();
+    for (const f of away.friends) f.online = false;
+    assert.deepEqual(pillText(away), ['bad', '0 of 2 friends online']);
+    for (const f of away.friends) f.online = null;
+    assert.deepEqual(pillText(away), ['warn', 'Checking friends…']);
+    assert.deepEqual(pillText(STATES.full!()), ['ok', 'Alex online']);
+  });
+
+  test("Home's Health has a Link row for each friend, each with its own Check now", () => {
+    const { html } = page(STATES['friends-offline']!());
+    assert.match(words(STATES['friends-offline']!()), /Health Link to Alex Online Check now Link to Riley Offline Check now/);
+    assert.match(html, new RegExp(`data-a="link-check" data-friend="${ALEX.id}">Check now`));
+    assert.match(html, new RegExp(`data-a="link-check" data-friend="${STATES.friends!().friends[1]!.id}">Check now`));
+    const checking = words(STATES['friends-offline']!(), 'home', (s) => void (s.links = { [STATES.friends!().friends[1]!.id]: { checking: true, result: null } }));
+    assert.match(checking, /Link to Alex Online Check now Link to Riley Checking… Check now … Finding Riley's machine in Tailscale…/, "only Riley's row is checking");
+  });
+
+  test('Home: the friends together in the words, and the help names only the friend who did not answer', () => {
+    assert.match(words(STATES.friends!()), /Your friends' titles are in your Emby\. Nothing to do\. In your Emby from your friends 1,008 movies/);
+    const offline = words(STATES['friends-offline']!());
+    assert.match(offline, /Has Riley shared their MediaPeer with you in Tailscale, and did you accept\? If Riley changed/);
+    const both = STATES['friends-offline']!();
+    both.friends[0]!.online = false;
+    assert.match(words(both), /Have Alex and Riley shared their MediaPeers with you in Tailscale, and did you accept\? If one of them changed/);
+  });
+
+  test('Get it back? asks only once no friend has the title, and says so', () => {
+    const w = words(STATES['friends-asks']!());
+    assert.match(w, /2 titles you cared about left your friends' libraries\. Answer below\./);
+    assert.match(w, /Get it back\? None of your friends has these any more, and you have no copy\./);
+    assert.match(w, /Yes asks Radarr to download it \(4\.2 GB at a friend's; a new download may differ\)/);
+    assert.doesNotMatch(w, /Alex no longer has|Alex removed/);
+  });
+
+  test("the library is the friends' library, and Kept safe and Settings word the choice for all of them", () => {
+    const view = STATES.friends!();
+    assert.deepEqual(navFor(view).find(([id]) => id === 'library'), ['library', "Friends' library", 'Library']);
+    assert.match(words(view, 'library'), /Your friends' library What your friends have and you don't\./);
+    assert.match(words(view, 'kept'), /Your friends can delete anything on their own servers\./);
+    const settings = words(view, 'settings', (s) => s.open.add('why:saved'));
+    assert.match(settings, /If your friends delete one Copy ahead Recommended Copies a title to your server once it's hearted or started\. If your friends delete it, you still have it\. Ask me after Copies nothing\. If your friends delete one, Home asks/);
+    assert.match(settings, /Your friends' movies in .* Your friends' shows in/);
+    assert.match(settings, /Titles you save in your friends' library stay on your server for good, even if they delete them or go offline\./);
+    assert.doesNotMatch(settings + words(view, 'kept') + words(view), /Alex's|Alex deletes|your friends's/);
+  });
+
+  test('a code out for one more friend keeps the page reading the view, so the friend shows when they type it in', () => {
+    const view = { ...STATES.friends!(), invite: { expiresAt: '2026-12-12T17:00:00Z' } };
+    assert.equal(needsPoll(view), true);
+    assert.equal(needsPoll(STATES.friends!()), false);
+  });
+});
+
+describe('Sharing: the Friends card, Remove… and Connect another friend', () => {
+  const words = (view: View, change?: (s: PageState) => void) => text(page(view, 'sharing', change).html).replace(/ ([,.:;])/g, '$1');
+  const riley = () => STATES.friends!().friends[1]!;
+  const counts = { leaving: 13_542, staying: 4_219, copies: 38, asking: 2 };
+  const asking = (id: string, c: typeof counts | null) => (s: PageState) => void (s.removal = { id, name: id === ALEX.id ? 'Alex' : 'Riley', counts: c ? { id, name: '', ...c } : null });
+
+  test('each friend: their name, the titles only they give, their link with Check now, and Remove…', () => {
+    const w = words(STATES['friends-offline']!());
+    assert.match(w, /Friends Alex 702 movies · 161 shows only Alex has Online Check now Remove… Riley 205 movies · 64 shows only Riley has Offline Check now Remove… Connect another friend/);
+    assert.match(page(STATES.friends!(), 'sharing').html, new RegExp(`data-a="remove-ask" data-friend="${riley().id}">Remove…`));
+    assert.match(words(STATES.full!()), /Friends Alex 1,008 movies · 273 shows Online Check now Remove… Connect another friend/, 'one friend: what they give, no "only"');
+    assert.match(words(STATES['friends-new']!()), /Riley Not read yet Not checked yet/);
+  });
+
+  test('Remove… asks first, with what leaves, what stays, Get it back? and what the friend sees', () => {
+    const view = STATES['friends-asks']!();
+    const counting = words(view, asking(ALEX.id, null));
+    assert.match(counting, /Remove Alex\? Counting what goes… Cancel Remove Alex/);
+    assert.match(page(view, 'sharing', asking(ALEX.id, null)).html, /data-a="remove" disabled/);
+    const w = words(view, asking(ALEX.id, counts));
+    assert.match(w, /Remove Alex\? Leaves your Emby: 702 movies and 161 shows \(12,840 episodes\) only Alex has, with their hearts and watch progress\./);
+    assert.match(w, /Stays: 4,219 movies and episodes Riley also has, which then play from Riley; the 38 copies saved for you; and your own files\./);
+    assert.match(w, /Get it back\? 2 titles you hearted or are watching leave with no copy\. Home asks about each one, as when a friend deletes a title\./);
+    assert.match(w, /Alex can no longer reach your titles\. Alex's MediaPeer will say yours no longer knows theirs\. Cancel Remove Alex/);
+    assert.doesNotMatch(w, /only friend/);
+    assert.equal(w.match(/Remove…/g)?.length, 1, "Alex's Remove… gives way to the confirm; Riley's stays");
+  });
+
+  test('removing the only friend says the page goes back to Connect with a friend; nothing in the server yet says so', () => {
+    const one = words(STATES.full!(), asking(ALEX.id, { ...counts, staying: 0, asking: 0, copies: 1 }));
+    assert.match(one, /Stays: the 1 copy saved for you; and your own files\. Alex can no longer reach/);
+    assert.match(one, /Alex is your only friend, so the page goes back to Connect with a friend\./);
+    assert.doesNotMatch(one, /Get it back/);
+    const notAdded = words(STATES.unhooking!(), asking(ALEX.id, { ...counts, staying: 0 }));
+    assert.match(notAdded, /Your Emby has none of Alex's titles yet, so nothing leaves it\./);
+  });
+
+  test('while a friend is being removed: its progress, and no Remove… or Connect another friend to press', () => {
+    const view = STATES['friends-removing']!();
+    const { html } = page(view, 'sharing', (s) => void (s.removing = { id: ALEX.id, name: 'Alex' }));
+    assert.match(text(html), /Taking Alex's titles out: 5,210 of 13,542/);
+    assert.equal(html.match(/data-a="remove-ask"[^>]*disabled/g)?.length, 2);
+    assert.doesNotMatch(html, /data-a="connect-open"/);
+  });
+
+  test('Connect another friend: the same two choices as setup, the Tailscale shares for the new friend, then the code', () => {
+    const open = (role: string | null, more?: (s: PageState) => void) => (s: PageState) => {
+      s.open.add('connect');
+      (s.wiz as { role: string | null }).role = role;
+      more?.(s);
+    };
+    const closed = page(STATES.friends!(), 'sharing').html;
+    assert.match(closed, /<button class="btn" data-a="connect-open">Connect another friend<\/button>/);
+    const w = words(STATES.friends!(), open(null));
+    assert.match(w, /Connect another friend One of you makes a code, the other types it in\. Their titles join your libraries at the next sync, with no duplicates\. Cancel First, in Tailscale In Machines in Tailscale ↗, on mediapeer-home pick ⋯ → Share → Copy invite link\. Text it to your new friend\. Accept your new friend's invite link when it comes\./);
+    assert.match(w, /My friend sent me a code Type it in and connect now\. ○ Make a code for my friend Text it to them\./);
+    assert.match(page(STATES.friends!(), 'sharing', open('join')).html, /<form class="stack" data-form="redeem">/);
+    assert.match(words(STATES.friends!(), open('first')), /Make a code and text it to your new friend\. It works once and lasts 24 hours\. Make my code/);
+    const code = words(STATES['friends-code']!(), open('first', (s) => (s.code = { code: 'MPA4-7KQ2', expiresAt: '2026-12-13T17:00:00Z' })));
+    assert.match(code, /Text this code to your new friend\. When they type it in, their titles join your libraries at the next sync, with no duplicates\. MPA4-7KQ2 Works once · expires in 23 hours Copy code Make a new code/);
+    assert.match(words(STATES['friends-code']!()), /A code for a new friend is out\. It works once and expires in 23 hours\. Connect another friend/);
+  });
+
+  test('one list of libraries for every friend', () => {
+    assert.match(words(STATES.friends!(), (s) => (s.libraries = LIBRARIES)), /What your friends can see Every friend sees the libraries ticked here\./);
+    assert.match(words(STATES.full!(), (s) => (s.libraries = LIBRARIES)), /Your libraries Alex sees/);
+  });
+});
+
+describe("the friends' library: From, and each title's friends", () => {
+  const two = makeLibrary(60, 30, [ALEX, RILEY]);
+  const filters = { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'az', from: '' };
+
+  test('From picks the titles a friend has, the ones both have included; a removed friend picks none', () => {
+    const all = filterTitles(two, filters).list.length;
+    const alex = filterTitles(two, { ...filters, from: ALEX.id }).list;
+    const riley = filterTitles(two, { ...filters, from: RILEY.id }).list;
+    assert.equal(all, 60);
+    assert.ok(alex.every((m: { from: string[] }) => m.from.includes(ALEX.id)) && riley.every((m: { from: string[] }) => m.from.includes(RILEY.id)));
+    assert.equal(alex.length + riley.length - two.movies.filter((m) => m.from.length === 2).length, all, 'each title once, the shared ones under both');
+    assert.equal(filterTitles(two, { ...filters, from: 'gone0000' }).list.length, all);
+  });
+
+  test('with several friends: a From list, "From Alex and Riley" on a tile, and a From pick counts as a filter', () => {
+    const view = STATES.friends!();
+    const lib = (change?: (s: PageState) => void) =>
+      page(view, 'library', (s) => {
+        s.library = two;
+        change?.(s);
+      }).html;
+    assert.match(lib(), /<span class="lab">From<\/span><select id="f-from" data-f="from"><option value="" selected>All<\/option><option value="a1e0a1e0">Alex<\/option><option value="b2f0b2f0">Riley<\/option><\/select>/);
+    const shared = two.movies.find((m) => m.from.length === 2)!;
+    assert.match(text(lib()), new RegExp(`${shared.title.replace(/[()]/g, '.')} .*?From Alex and Riley`));
+    const picked = lib((s) => (s.filters = { ...s.filters, from: RILEY.id }));
+    assert.match(picked, /<option value="b2f0b2f0" selected>Riley<\/option>/);
+    assert.match(text(picked), /\d+ movies match, of 60 Clear filters/);
+    assert.doesNotMatch(text(picked), /From Alex(?! and)/, "Riley's titles only");
+    const one = page(STATES.full!(), 'library').html;
+    assert.doesNotMatch(one, /f-from|From Alex/, 'one friend: no From and no names on tiles');
+  });
+
+  test("a show's copies come from the friends that have it", () => {
+    const shared = two.shows.find((x) => x.from.length === 2)!;
+    const dialog = (key: string) => text(seasonDialog({ ...page(STATES.friends!(), 'library').s, library: two, picker: key } as never));
+    assert.match(dialog(shared.key), /Copies come from Alex or Riley one at a time and go to your server\./);
+    assert.match(dialog(two.shows.find((x) => x.from.length === 1 && x.from[0] === RILEY.id)!.key), /Copies come from Riley one at a time/);
+    assert.match(text(seasonDialog({ ...page(STATES.full!(), 'library').s, picker: makeLibrary(120, 40).shows[0]!.key } as never)), /Copies come from Alex one at a time/);
+  });
+});
+
+describe('after the last friend is removed', () => {
+  test("the next friend's titles go into the libraries picked before, and the page says so instead of promising an Add", () => {
+    const gone = (): View => ({ ...STATES.full!(), friends: [] });
+    const pick = (role: string) => (s: PageState) => void ((s.wiz as { role: string | null }).role = role);
+    assert.equal(phaseOf(gone()), 'pair');
+    const pair = text(page(gone(), 'home', pick('first')).html);
+    assert.match(pair, /It works once and lasts 24 hours\. When they type it in, their titles go into the Emby libraries you picked before, at the next sync\./);
+    assert.doesNotMatch(pair, /until they type it in and you say so/);
+    const waiting = text(page({ ...gone(), invite: { expiresAt: '2026-12-12T17:00:00Z' } }, 'home', (s) => (s.code = { code: 'MPA4-7KQ2', expiresAt: '2026-12-12T17:00:00Z' })).html);
+    assert.match(waiting, /Text your friend this code\. When they type it in, their titles go into the Emby libraries you picked before, at the next sync\./);
+    assert.match(text(page(STATES.unpaired!(), 'home', pick('first')).html), /until they type it in and you say so/, 'a new setup promises nothing until Add');
+  });
+});
+
+describe('a group (docs/groups.md)', () => {
+  const g = (s: PageState) => (s as unknown as { group: Record<string, unknown> }).group;
+
+  test('setup asks join first, and Start warns to ask a friend for an invite instead', () => {
+    const join = text(page(STATES['group-setup']!(), 'home').html);
+    assert.match(join, /Join a group I have an invite code from a friend\. ○ Start a new group/);
+    assert.match(join, /Your invite code/);
+    assert.doesNotMatch(join, /access token/);
+    const start = text(page(STATES['group-setup']!(), 'home', (s) => (g(s).mode = 'start')).html);
+    assert.match(start, /Only start a group if nobody you know has one\. If a friend already uses MediaPeer, ask them for an invite instead\./);
+    assert.match(start, /Open Google sign-up .* Open Tailscale sign-up .* Open Tailscale keys/);
+  });
+
+  test('a step of the start page ticks itself once the person came back from it', () => {
+    const { html } = page(STATES['group-setup']!(), 'home', (s) => Object.assign(g(s), { mode: 'start', opened: { google: true } }));
+    assert.match(html, /<div class="gstep done">.*Make a Google account/);
+    assert.doesNotMatch(html, /<div class="gstep done">[^]*Sign up to Tailscale with it[^]*<div class="gstep done">/);
+  });
+
+  test('the join screen says what joining shares, with whom, and that leaving is open', () => {
+    const preview = { group: "Alex's group", by: 'Alex', members: ['Alex', 'Riley'], rejoin: false, outside: [] };
+    const words = text(page(STATES['group-setup']!(), 'home', (s) => (g(s).preview = preview)).html);
+    assert.match(words, /Join Alex's group\? Everyone in it sees the titles in the libraries you ticked, and you see theirs\. The members are Alex and Riley\. You can leave at any time\. Cancel Join the group/);
+  });
+
+  test('an invite offered by a friend connected by code shows on Home', () => {
+    assert.match(text(page(STATES['group-offer']!(), 'home').html), /Alex invited you to a group .* Join Alex's group\? .* Not now Join the group/);
+  });
+
+  test('the members, who invited whom, and what happened, for everyone', () => {
+    const words = text(page(STATES.group!(), 'sharing').html);
+    assert.match(words, /Alex group admin · started the group/);
+    assert.match(words, /Riley invited by Sam/);
+    assert.match(words, /Riley joined, invited by Sam/);
+    assert.doesNotMatch(words, /Make group admin/, 'only a group admin hands the login on');
+    assert.match(text(page(STATES['group-admin']!(), 'sharing').html), /Alex made Sam a group admin/);
+  });
+
+  test('removing a member names them and says it is for everyone', () => {
+    const words = text(page(STATES.group!(), 'sharing', (s) => (g(s).removal = { id: 'm-riley', counts: { leaving: 4314 } })).html);
+    assert.match(words, /Remove Riley from the group\? For everyone in the group: Riley can no longer reach anyone's titles/);
+    assert.match(words, /4,314 movies and episodes only Riley has/);
+    assert.match(words, /Cancel Remove Riley/);
+  });
+
+  test('the last group admin picks who takes over before leaving, or is warned', () => {
+    const view = STATES['group-admin']!();
+    view.group = { ...view.group!, members: view.group!.members.map((m) => ({ ...m, admin: m.you })) };
+    const words = text(page(view, 'sharing', (s) => (g(s).leaving = true)).html);
+    assert.match(words, /You are the only group admin\. Who takes over\?/);
+    assert.match(words, /With no group admin, the group can't be set up again if its network is lost\./);
+    assert.match(words, /Make a second group admin/);
+  });
+
+  test('Settings: every member sees the email and the admins; only a group admin can show the login, after a confirm', () => {
+    const member = text(page(STATES.group!(), 'settings').html);
+    assert.match(member, /Group account Email alexs\.mediapeer\.group@example\.com Group admins Alex/);
+    assert.doesNotMatch(member, /Show the login|Change…|Password/);
+    const admin = text(page(STATES['group-admin']!(), 'settings').html);
+    assert.match(admin, /Don't change this unless you know what you're doing\./);
+    assert.match(admin, /Show the login…/);
+    assert.match(text(page(STATES['group-admin']!(), 'settings', (s) => (g(s).revealAsk = true)).html), /Show the group's password\? .* Cancel Show it/);
+  });
+
+  // Joining or starting answers at once (docs/groups.md, "Every press answers at once"): the group shows while the work
+  // runs behind it, with what MediaPeer is doing and how long it has been at it.
+  const arriving = (kind: 'join' | 'start', progress: Progress): View => ({ ...STATES['group-setup']!(), ...arrivingGroup(kind, progress) });
+
+  test('joining: Home shows the group at once, its members coming online, and the try under way with its seconds', () => {
+    const view = arriving('join', { step: 'reaching', done: 2 });
+    assert.equal(phaseOf(view), 'app', 'setup is done: the person can carry on');
+    const words = text(page(view, 'home').html);
+    assert.match(words, /Your friends' titles show here as their MediaPeers come online\./);
+    assert.match(words, /Alex's group You're joining\. Alex's MediaPeer lets yours in, then the members come online here one by one and their titles arrive as they sync\. You can carry on meanwhile\./);
+    assert.match(words, /Alex Coming online Riley Coming online Sam you · invited by Alex/);
+    assert.match(words, /Reaching Alex's MediaPeer to be let in · try 3… 12 s/);
+    assert.doesNotMatch(words, /Invite someone|Leave the group|Remove…/);
+  });
+
+  test('starting: the group shows while MediaPeer invites the friends, counted', () => {
+    const words = text(page(arriving('start', { step: 'offering', done: 1, total: 2 }), 'home').html);
+    assert.match(words, /Your group is almost ready\./);
+    assert.match(words, /Your group is being set up: MediaPeer is inviting your friends and moving into the group's network\./);
+    assert.match(words, /Inviting your friends: 1 of 2 12 s/);
+  });
+
+  test("the seconds count on between two reads of the view, so the wait is seen moving", () => {
+    const view = arriving('join', { step: 'network' });
+    const later = text(page(view, 'home', (s) => (Object.assign(s, { viewAt: NOW - 3_000 }))).html);
+    assert.match(later, /Moving your MediaPeer into the group's network… 15 s/);
+    view.jobs.group!.elapsedMs = 75_000;
+    assert.match(text(page(view, 'home').html), /1 min 15 s/);
+  });
+
+  test('a press under way names what it does, then counts its seconds', () => {
+    const preview = { group: "Alex's group", by: 'Alex', members: ['Alex'], rejoin: false, outside: [] };
+    const at = (ms: number) => text(page(STATES['group-setup']!(), 'home', (s) => Object.assign(s, { busy: 'group-join', busySince: NOW - ms }, { group: { ...g(s), preview } })).html);
+    assert.match(at(400), /Cancel Joining… /);
+    assert.doesNotMatch(at(400), /Joining… 0 s/, 'no count for a press that answers within a second');
+    assert.match(at(3_200), /Cancel Joining… 3 s/);
+  });
+
+  test('in a group, Sharing shows no code connecting and no Tailscale card of its own', () => {
+    const words = text(page(STATES.group!(), 'sharing').html);
+    assert.doesNotMatch(words, /Connect another friend|Sign in to Tailscale/);
   });
 });

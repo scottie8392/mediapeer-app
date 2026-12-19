@@ -1,0 +1,39 @@
+# MediaPeer for any Docker host. On Unraid, use the Unraid template instead (README, "Install").
+#
+# 1. Change the four settings marked "Change this".
+# 2. In this file's folder, run: docker compose up -d
+# 3. From a computer on your home network, open http://<this machine's address>:8789 and follow the README from
+#    "3. Set up on MediaPeer's page".
+#
+# After you change this file, run docker compose up -d again. The README's "Other Docker hosts" says more.
+services:
+  mediapeer:
+    # The stable channel. To get each new version on the day it comes out, put :beta in place of :latest.
+    image: ghcr.io/scottie8392/mediapeer:latest
+    container_name: mediapeer
+    restart: unless-stopped
+    # Keep bridge. MediaPeer's Tailscale needs it, and MediaPeer looks for Emby or Jellyfin through it.
+    network_mode: bridge
+    # Lets MediaPeer find Emby, Jellyfin, Radarr and Sonarr on this machine.
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "8789:8789" # MediaPeer's page, where you set it up. Open it from your home network.
+      - "8788:8788" # Your media server plays your friends' titles through this port. Keep it 8788.
+    environment:
+      # Change this: the name your friends see. Your Tailscale machine is called mediapeer-<this name>.
+      MEDIAPEER_NAME: Alex
+      # Change this: the user and group that own your movies and TV. Run "id <that user>" on this machine.
+      # PUID is the number after uid=, and PGID the number after gid=. Use the same ones as Emby or Jellyfin.
+      PUID: "1000"
+      PGID: "1000"
+      # Optional. Only if your media server can't reach the address you open MediaPeer's page at, with port 8788:
+      # MEDIAPEER_PLAY_BASE: http://192.168.1.10:8788
+      # Optional, instead of signing in to Tailscale on the page. Use a key without tags.
+      # MEDIAPEER_TAILSCALE_AUTHKEY: tskey-auth-...
+    volumes:
+      # Change this: the part before the colon is the folder that holds your movies and TV, the same one you gave
+      # Emby or Jellyfin. MediaPeer makes a mediapeer folder in it for your friends' titles and saved copies.
+      - /srv/media:/media
+      # MediaPeer's settings and its Tailscale sign-in, in a config folder next to this file.
+      - ./config:/config

@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import type { Ask, SaveRecord, ServerKind } from '../../src/domain.ts';
 import { authenticate } from '../../src/mediaserver.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 
 const run = promisify(execFile);
 const SERVERS = new URL('../servers/', import.meta.url).pathname;
@@ -84,7 +84,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         await post('/Auth/Keys?App=AdminTest');
         const adminKey = ((await get('/Auth/Keys')).Items as { AppName: string; AccessToken: string }[]).find((k) => k.AppName === 'AdminTest')!.AccessToken;
         assert.equal((await ours.link({ kind, url: server.url, adminKey, sharedLibraryIds: [lib('Movies').id, lib('Shows').id] })).status, 200);
-        ours.store.put({ pairing: { state: 'paired', peer: { name: 'Friend', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+        ours.store.put({ friends: [asFriend({ name: 'Friend', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
         const hooked = await ours.call('POST', '/api/write-mode', { movieLibraryId: lib('Movies').id, tvLibraryId: lib('Shows').id });
         assert.equal(hooked.body.sync.pointers.written, 4, JSON.stringify(hooked.body));
         const pointerItems = await waitFor('4 pointer items', async () => {

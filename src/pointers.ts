@@ -6,6 +6,9 @@ import { mediaFileSidecars, TITLE_SIDECARS } from './sidecars.ts';
 import type { Sidecars } from './sidecars.ts';
 
 export const MARKER = '.mediapeer-root';
+// What the marker says, true to removeLeftovers below: what MediaPeer wrote, plus what was made beside it.
+export const MARKER_TEXT =
+  'MediaPeer writes files in this folder. It deletes only the files it wrote, and, beside them, the artwork, .nfo and thumbnail files a media server saves for them and the .DS_Store, Thumbs.db and desktop.ini files a computer leaves. Anything else here stays.\n';
 // Jellyfin 12.4 skips a library folder it finds empty ("inaccessible or empty") and keeps the items it had, so the
 // last pointer taken from Movies or TV would stay listed. A hidden file keeps each one from ever being empty; a
 // drive that is not mounted still shows the folder empty, as Jellyfin's guard expects.
@@ -53,7 +56,7 @@ export function claimRoot(root: string): string {
     if (entries.length > 0) {
       throw new RootRefused(`${root} already holds files and has no ${MARKER} marker. MediaPeer writes only into an empty folder or one it set up.`);
     }
-    writeFileSync(join(base, MARKER), 'MediaPeer writes files in this folder, and deletes only the ones it wrote.\n', { flag: 'wx' });
+    writeFileSync(join(base, MARKER), MARKER_TEXT, { flag: 'wx' });
   }
   if (!lstatSync(join(base, MARKER)).isFile()) throw new RootRefused(`${join(root, MARKER)} is not a file MediaPeer made.`);
   for (const top of TOP_FOLDERS) {

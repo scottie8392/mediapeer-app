@@ -31,5 +31,5 @@ body:
     id: log
     attributes:
       label: Log
-      description: The last lines of MediaPeer's log. In Unraid's **Docker** tab, click the MediaPeer icon, then **Logs**. Remove names, addresses, and keys first.
+      description: The last lines of MediaPeer's log. In Unraid's **Docker** tab, click the MediaPeer icon, then **Logs**. With docker compose, run `docker compose logs mediapeer`. Remove names, addresses, and keys first.
       render: text

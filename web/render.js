@@ -7,9 +7,10 @@ import { anyRunning } from './jobs.js';
 import { kept } from './kept.js';
 import { library } from './library.js';
 import { settings, sharing } from './settings.js';
-import { authScreen, inSetup, phaseOf, wizard } from './setup.js';
+import { authScreen, countsIn, inSetup, phaseOf, wizard } from './setup.js';
 import { signedIn, signingIn } from './tailscale.js';
-import { esc, friendName, friendPill, MARK } from './ui.js';
+import { blankGroup } from './group.js';
+import { esc, friendsOf, friendPill, MARK, several, whose } from './ui.js';
 import { posterLoader } from './posters.js';
 
 export const PAGE = 60;
@@ -23,9 +24,13 @@ export function initialState() {
     libraries: null,
     users: null,
     code: null,
-    link: null,
+    // Link checks (POST /api/link/check) by friend id, and 'code' for the MediaPeer of a code being typed in.
+    links: {},
+    // Remove…: the friend asked about, with what removing them takes away once read; the friend being removed.
+    removal: null,
+    removing: null,
     wiz: { step: 0, finding: false, found: null, pick: 0, manual: false, kind: 'emby', url: '', user: '', password: '', setupLibraries: null, share: [], adopt: null, role: null, code: '', movieLibraryId: '', tvLibraryId: '', keeping: false, later: new Set(), arrFound: {} },
-    filters: { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'new' },
+    filters: { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'new', from: '' },
     shown: PAGE,
     picker: null,
     posters: posterLoader(),
@@ -34,15 +39,22 @@ export function initialState() {
     confirmUnhook: false,
     welcome: false,
     busy: null,
+    // When the press under way started, and when the view was read: the seconds a wait shows count from them.
+    busySince: null,
+    viewAt: null,
     error: null,
     lost: null,
     auth: null,
     cred: blankCred(),
+    // Forgot the login: null, 'ask' (before a code is in the log) or 'code' (type it in).
+    forgot: null,
     arrForm: null,
     accessError: null,
     releasing: null,
     releaseError: null,
     feedback: null,
+    // The group screens' fields and confirms (group.js).
+    group: blankGroup(),
     // Jobs whose end the page has acted on (app.js), by id.
     seenJobs: new Set(),
   };
@@ -50,12 +62,12 @@ export function initialState() {
 
 // The fields of the login, first-visit and change-password forms (never on screen together), the error shown in the
 // form, and until when a wrong-password wait lasts.
-export const blankCred = (user = '') => ({ user, password: '', again: '', current: '', error: null, waitUntil: 0 });
+export const blankCred = (user = '') => ({ user, password: '', again: '', current: '', code: '', error: null, waitUntil: 0 });
 
 export function navFor(view) {
-  const f = friendName(view);
-  const all = [['home', 'Home', 'Home'], ['library', `${f}'s library`, `${f}'s`], ['kept', 'Kept safe', 'Kept'], ['sharing', 'Sharing', 'Sharing'], ['settings', 'Settings', 'Settings']];
-  return view.friend.state === 'paired' && view.titles.writing ? all : all.filter(([id]) => ['home', 'sharing', 'settings'].includes(id));
+  const library = several(view) ? ['library', "Friends' library", 'Library'] : ['library', `${whose(view)} library`, whose(view)];
+  const all = [['home', 'Home', 'Home'], library, ['kept', 'Kept safe', 'Kept'], ['sharing', 'Sharing', 'Sharing'], ['settings', 'Settings', 'Settings']];
+  return friendsOf(view).length && view.titles.writing ? all : all.filter(([id]) => ['home', 'sharing', 'settings'].includes(id));
 }
 
 export function routeOf(view, hash) {
@@ -65,20 +77,24 @@ export function routeOf(view, hash) {
 
 export function needsPoll(view) {
   if (!view) return false;
-  if (view.friend.state === 'waiting' || !signedIn(view) || foldersChecking(view)) return true;
-  if (view.friend.state === 'paired' && (view.friend.online === null || !view.lastSync)) return true;
+  // A code out: the friend who types it in shows up by itself.
+  if (view.invite || !signedIn(view) || foldersChecking(view)) return true;
+  const friends = friendsOf(view);
+  if (friends.length && (friends.some((f) => f.online === null) || !view.lastSync)) return true;
   // Setup goes on while the first sync with the friend reads their library; the counts show once it is done.
-  if (phaseOf(view) === 'add' && view.friend.online !== true) return true;
+  if (phaseOf(view) === 'add' && !countsIn(view)) return true;
   return view.kept.some((r) => r.copy.state === 'queued' || r.copy.state === 'copying');
 }
 
 // How long until the page reads its view again, or 0 for not at all: every second while a job runs, so its count moves;
-// every 3 s while Tailscale signs in or Home shows a sync under way, soon while something else is under way, and every
-// 15 s on Home and Kept safe, so a heart shows there within about a minute of MediaPeer acting on it.
+// every 3 s while Tailscale signs in, Home shows a sync under way, or Home or Kept safe shows a copy's bar moving;
+// soon while something else is under way, and every 15 s on Home and Kept safe, so a heart shows there within about a
+// minute of MediaPeer acting on it.
 export function pollEvery(view, route) {
   if (anyRunning(view)) return 1_000;
   if (view && signingIn(view)) return 3_000;
   if (view?.syncing && phaseOf(view) === 'app' && route === 'home') return 3_000;
+  if (view?.copyRun && phaseOf(view) === 'app' && (route === 'home' || route === 'kept')) return 3_000;
   if (needsPoll(view)) return 10_000;
   return view && phaseOf(view) === 'app' && (route === 'home' || route === 'kept') ? 15_000 : 0;
 }

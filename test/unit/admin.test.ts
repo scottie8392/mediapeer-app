@@ -91,12 +91,12 @@ test('another web site cannot drive the admin API: a POST that is not JSON answe
       assert.equal((await peer.call('POST', '/api/pair/code', undefined, { origin })).status, 403, origin);
       assert.equal((await peer.call('GET', '/api/view', undefined, { origin })).status, 403, origin);
     }
-    assert.deepEqual(peer.store.get('pairing'), { state: 'unpaired' }, 'no code was made');
+    assert.deepEqual(peer.store.get('invites'), [], 'no code was made');
 
     assert.equal((await peer.call('GET', '/api/view', undefined, { origin: peer.adminUrl })).status, 200, 'the page itself may');
     const made = await peer.call('POST', '/api/pair/code', undefined, { origin: peer.adminUrl, 'content-type': 'application/json; charset=utf-8' });
     assert.equal(made.status, 200);
-    assert.equal(peer.store.get('pairing').state, 'code-issued');
+    assert.equal(peer.store.get('invites').length, 1);
     assert.equal((await peer.peer('POST', '/api/peer/pair', {}, { 'content-type': 'text/plain' })).status, 400, 'the peer listener is not guarded this way: pairing checks its own body');
   } finally {
     await peer.close();
@@ -115,11 +115,11 @@ test('GET /api/view shows the save folder and its disk, and leaves the disk out 
   });
   try {
     const view = (await peer.call('GET', '/api/view')).body;
-    assert.deepEqual([view.me, view.server, view.friend], [{ name: 'Alex' }, { state: 'needs-server' }, { state: 'unpaired' }]);
+    assert.deepEqual([view.me, view.server, view.friends, view.invite], [{ name: 'Alex' }, { state: 'needs-server' }, [], null]);
     assert.deepEqual(view.saving, { folderSet: true, settings: peer.store.get('saveSettings'), usedBytes: 0, disk: { size: 4e12, free: 1.5e12 }, roomBytes: 250e9, stoppedBy: 'limit' });
     const { disk, roomBytes, stoppedBy } = (await blind.call('GET', '/api/view')).body.saving;
     assert.deepEqual([disk, roomBytes, stoppedBy], [undefined, undefined, undefined]);
-    assert.deepEqual((await peer.call('GET', '/api/library')).body, { friend: 'Your friend', movies: [], shows: [] });
+    assert.deepEqual((await peer.call('GET', '/api/library')).body, { friends: [], movies: [], shows: [] });
   } finally {
     await peer.close();
     await blind.close();

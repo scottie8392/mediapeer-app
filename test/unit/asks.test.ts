@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Ask } from '../../src/domain.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import type { FriendTitle } from '../fakes/friend.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 
@@ -23,7 +23,7 @@ async function scenario(titles: FriendTitle[]) {
   const alex = await startMediaPeer('Alex', { pointers: { root: join(dir, 'pointers'), rootOnServer: ON_SERVER }, saves, dir: join(dir, 'data') });
   const login = { kind: own.kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const pathOf = (key: string) => `${ON_SERVER}/${alex.store.pointers().find((p) => p.itemKey === key)!.relPath}`;
   const show = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
@@ -116,6 +116,31 @@ test('Save mode with a saved copy asks nothing; a friend who is offline is not a
   }
 });
 
+test('"Get it back?" opens only when no friend has the title: a friend who is offline counts with what they last had', async () => {
+  const t = await scenario([{ item: UP, file: { bytes: new Uint8Array(10) } }]);
+  const riley = await startFakeFriend([{ item: UP }]);
+  try {
+    assert.equal((await t.alex.call('POST', '/api/settings', { save: { enabled: true, mode: 'ask' } })).status, 200);
+    t.hearted(UP);
+    const [sam] = t.alex.store.get('friends');
+    t.alex.store.put({ friends: [sam!, asFriend({ id: '5a000002', name: 'Riley', url: riley.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '01' })] });
+    await t.sync();
+
+    t.gone(UP);
+    assert.equal((await t.sync()).asked, 0, 'Riley has it');
+    assert.deepEqual(t.alex.store.pointers().map((p) => p.itemKey), [keyOf(UP)], 'its pointer stays');
+    await riley.goOffline();
+    assert.equal((await t.sync()).asked, 0, 'Riley had it at the last look');
+    await riley.comeBack();
+    riley.titles.clear();
+    assert.equal((await t.sync()).asked, 1);
+    assert.deepEqual((await t.asks()).map((a) => a.itemKey), [keyOf(UP)]);
+  } finally {
+    await riley.close();
+    await t.close();
+  }
+});
+
 test('a question closes when the friend has the title again or you add it yourself, and is let go after 7 days', async () => {
   const t = await scenario([{ item: UP }, { item: LOST }]);
   try {
@@ -194,7 +219,7 @@ test('settings take Save or Ask mode and refuse anything else; a stored setting 
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { mode: 'later' } })).status, 400);
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { mode: 'ask' } })).body.save.mode, 'ask');
     t.alex.store.put({ saveSettings: { enabled: true, limitBytes: 20e9, freeFloor: 0.15 } as never });
-    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body.save, { enabled: true, mode: 'save', limitBytes: 20e9, freeFloor: 0.15, handoff: true });
+    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body.save, { enabled: true, mode: 'save', limitBytes: 20e9, freeFloor: 0.15, handoff: true, fillGaps: false });
   } finally {
     await t.close();
   }

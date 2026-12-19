@@ -3,21 +3,21 @@
 // Each part saves as it changes, as on Settings, and each can wait ("Set up later in Settings"). Continue finishes
 // setup; "If Sam deletes one" is then Copy ahead unless Ask me after was picked or the part was put off.
 import { progressBlock, running } from './jobs.js';
-import { keepChoice } from './kept.js';
+import { canDelete, keepChoice } from './kept.js';
 import { arrForm, limitRow, seesSaves, whoList } from './settings.js';
-import { ARR_NAMES, arrOn, busyBtn, bytes, cap, check, esc, friendName, serverLabel } from './ui.js';
+import { ARR_NAMES, arrOn, busyBtn, bytes, cap, check, esc, friendDeletes, serverLabel, whoseHtml } from './ui.js';
 
 // The step is up from Add until Continue (wiz.keeping); the page looks for Radarr and Sonarr once (wiz.arrFound).
 export function keepStep(s) {
   const v = s.view;
-  const f = esc(friendName(v));
+  const fs = whoseHtml(v);
   const sv = serverLabel(s);
   const adding = running(v, 'add');
-  const top = adding ? progressBlock(s, 'add', adding.progress) : check('ok', `${esc(cap(friendName(v)))}'s titles are in your ${sv}.`);
+  const top = adding ? progressBlock(s, 'add', adding.progress, adding) : check('ok', `${cap(whoseHtml(v))} titles are in your ${sv}.`);
   const folder = v.saving.folderSet;
   const disk = v.saving.disk;
   const parts = [
-    part(s, 'keep', `If ${f} deletes one`, folder ? keepChoice(s, 'save', false) : noFolder),
+    part(s, 'keep', `If ${esc(friendDeletes(v))} one`, folder ? keepChoice(s, 'save', false) : noFolder),
     part(s, 'who', 'Whose hearts and watching count', `<p class="mut">MediaPeer keeps what the ticked people heart or are watching. To start, the people who run your ${sv} are ticked.</p>${whoList(s)}`),
     part(
       s,
@@ -27,8 +27,8 @@ export function keepStep(s) {
     ),
     part(s, 'arrs', 'Radarr and Sonarr', `<p class="mut">If you use them, MediaPeer hands them the copies it keeps for good, so they are filed and named like your own.</p>${Object.keys(ARR_NAMES).map((id) => arrLine(s, id)).join('')}`),
   ];
-  return `<h1>Keep ${f}'s titles safe</h1>${top}
-  <p class="sub">${f} can delete anything on their own server. Choose what MediaPeer keeps for you${adding ? ' while the titles are added' : ''}. You can change any of it later in Settings.</p>
+  return `<h1>Keep ${fs} titles safe</h1>${top}
+  <p class="sub">${canDelete(v)} Choose what MediaPeer keeps for you${adding ? ' while the titles are added' : ''}. You can change any of it later in Settings.</p>
   ${parts.join('')}
   <div class="btns">${busyBtn(s, 'keep-done', 'Continue', 'Saving…', 'data-a="keep-done"')}</div>`;
 }

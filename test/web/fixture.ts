@@ -8,12 +8,17 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '../../src/domain.ts';
-import type { Ask, CopyKind, Reason, SaveSettings } from '../../src/domain.ts';
+import type { Ask, CopyKind, FriendId, Reason, SaveSettings } from '../../src/domain.ts';
+import type { DuplicatesReport, DuplicateTitle, Holder } from '../../src/duplicates.ts';
 import { linkProblem } from '../../src/link.ts';
 import type { FriendLink } from '../../src/link.ts';
 import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
 import type { Job, JobKind, Progress } from '../../src/jobs.ts';
-import type { ArrState, FriendLibrary, KeptRow, LibMovie, LibShow, View } from '../../src/view.ts';
+import { copyRun } from '../../src/view.ts';
+import type { OtherEpisode } from '../../src/episodes.ts';
+import type { GroupView, OfferView } from '../../src/groupRun.ts';
+import type { MemberId } from '../../src/domain.ts';
+import type { ArrState, FriendLibrary, FriendView, KeptRow, LibMovie, LibShow, RemovedRow, View } from '../../src/view.ts';
 
 const WEB = fileURLToPath(new URL('../../web/', import.meta.url));
 const NOW = Date.parse('2026-12-11T18:00:00Z');
@@ -21,6 +26,9 @@ const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOStri
 const GB = 1e9;
 
 export const FRIEND = 'Alex';
+// The friends in the several-friends states: Alex first, then Riley.
+export const ALEX = { id: 'a1e0a1e0' as FriendId, name: FRIEND };
+export const RILEY = { id: 'b2f0b2f0' as FriendId, name: 'Riley' };
 export const LIBRARIES = [
   { id: 'lib-movies', name: 'Movies', collectionType: 'movies' },
   { id: 'lib-kids', name: 'Kids Movies', collectionType: 'movies' },
@@ -69,8 +77,10 @@ const details = (rnd: () => number) => ({
   officialRating: AGES[Math.floor(rnd() * AGES.length)]!,
 });
 
-export function makeLibrary(movies = 1008, shows = 273, friend = FRIEND): FriendLibrary {
+// With two friends, every fifth title is both's and every third of the rest only the second's.
+export function makeLibrary(movies = 1008, shows = 273, friends = [ALEX]): FriendLibrary {
   const rnd = random(42);
+  const from = (i: number) => (friends.length < 2 ? friends.map((f) => f.id) : i % 5 === 0 ? [friends[0]!.id, friends[1]!.id] : i % 3 === 0 ? [friends[1]!.id] : [friends[0]!.id]);
   const movieList: LibMovie[] = titles(rnd, movies, ['Amélie Returns', 'Zoë and the Kraken']).map((title, i) => ({
     key: `movie:tmdb:${100000 + i}`,
     title,
@@ -79,12 +89,13 @@ export function makeLibrary(movies = 1008, shows = 273, friend = FRIEND): Friend
     sizeBytes: Math.round((0.6 + rnd() * 12) * GB),
     ...details(rnd),
     copy: i === 3 ? 'saved' : i === 5 ? 'copying' : 'none',
+    from: from(i),
   }));
   const showList: LibShow[] = titles(random(7), shows, []).map((title, i) => {
     const seasons = Array.from({ length: 1 + Math.floor(rnd() * 6) }, (_, n) => ({ season: n + 1, episodes: 6 + Math.floor(rnd() * 16) }));
-    return { key: `show:tvdb:${300000 + i}`, title, year: 1990 + Math.floor(rnd() * 37), added: at(i * 211), seasons, ...details(rnd), savedEpisodes: i === 2 ? 4 : 0 };
+    return { key: `show:tvdb:${300000 + i}`, title, year: 1990 + Math.floor(rnd() * 37), added: at(i * 211), seasons, ...details(rnd), savedEpisodes: i === 2 ? 4 : 0, from: from(i) };
   });
-  return { friend, movies: movieList, shows: showList };
+  return { friends, movies: movieList, shows: showList };
 }
 
 // ---------- the states
@@ -92,6 +103,7 @@ export function makeLibrary(movies = 1008, shows = 273, friend = FRIEND): Friend
 type Saving = View['saving'];
 export const RADARR: ArrState = { state: 'set-up', url: 'http://radarr:7878', version: '5.14.0' };
 export const NOT_SET_UP: ArrState = { state: 'not-set-up' };
+export const SONARR: ArrState = { state: 'set-up', url: 'http://sonarr:8989', version: '4.0.10' };
 
 export const GOES: Record<CopyKind, string> = { forever: 'Yours to keep', hearted: 'Removed when you un-heart it', watching: 'Removed after you finish it, or after 30 days without playing' };
 const kindOf = (reasons: Reason[]): CopyKind => (reasons.includes('hearted') ? 'hearted' : reasons.includes('watching') ? 'watching' : 'forever');
@@ -106,7 +118,7 @@ export const keptMovie = (itemKey: string, title: string, reasons: Reason[], cop
   release: releaseOf(kind, copy),
 });
 
-const SAVE: SaveSettings = { enabled: false, mode: 'save', limitBytes: 250 * GB, freeFloor: 0.15, handoff: true };
+const SAVE: SaveSettings = { enabled: false, mode: 'save', limitBytes: 250 * GB, freeFloor: 0.15, handoff: true, fillGaps: false };
 const DISK = { size: 158e12, free: 31.4e12 };
 
 // As the backend works it out: what copies can still take is the smaller of what the limit for copies and the space kept
@@ -121,14 +133,15 @@ export function withRoom(saving: Saving): Saving {
 
 const usedBy = (kept: KeptRow[]) => kept.reduce((n, r) => n + (r.copy.state === 'saved' ? r.copy.bytes : 0), 0);
 function saving(settings: SaveSettings, kept: KeptRow[]): Saving {
-  return withRoom({ folderSet: true, settings, usedBytes: usedBy(kept), disk: { ...DISK }, typical: { movieBytes: 6.2 * GB, episodeBytes: 1.1 * GB } });
+  return withRoom({ folderSet: true, settings, usedBytes: usedBy(kept), disk: { ...DISK }, typical: { ...TYPICAL } });
 }
 
 function base(): View {
   return {
     me: { name: 'home' },
     server: { state: 'needs-server' },
-    friend: { state: 'unpaired' },
+    friends: [],
+    invite: null,
     lastSync: null,
     titles: { writing: false, movies: 0, shows: 0, episodes: 0 },
     folders: { state: 'found' },
@@ -138,7 +151,9 @@ function base(): View {
     access: { tailscaleOnly: false },
     tailscale: { state: 'off' },
     kept: [],
-    keptSeasons: {},
+    otherEpisodes: {},
+    removed: [],
+    copyRun: null,
     asks: [],
     jobs: {},
     syncing: null,
@@ -147,6 +162,13 @@ function base(): View {
 
 const linked = (kind: 'emby' | 'jellyfin' = 'emby') => ({ state: 'linked' as const, kind, url: 'http://172.17.0.1:8096', sharedLibraryIds: ['lib-movies', 'lib-shows'] });
 const counts = { movies: 1008, shows: 273, episodes: 20995 };
+// Alex as GET /api/view lists them: online, offline, or not asked yet. With Riley too, each gives some titles only
+// they have (the rest both have), and the view's counts are of every title once.
+export const alex = (online: boolean | null): FriendView => ({ ...ALEX, online, titles: { ...counts } });
+const both = (alexOnline: boolean | null, rileyOnline: boolean | null): FriendView[] => [
+  { ...ALEX, online: alexOnline, titles: { movies: 702, shows: 161, episodes: 12840 } },
+  { ...RILEY, online: rileyOnline, titles: { movies: 205, shows: 64, episodes: 4110 } },
+];
 
 // Shows whose episodes are kept: the whole show while you watch it, or the one season you hearted.
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -171,17 +193,12 @@ export function episodes(showKey: string, show: string, season: number, count: n
 const savedEp = (): KeptRow['copy'] => ({ state: 'saved', bytes: 1.1 * GB, savedAt: at(400) });
 const RIVER = 'show:tvdb:300001';
 const ROAD = 'show:tvdb:300004';
-const RIVER_SEASONS = [
-  { season: 1, episodes: 6 },
-  { season: 2, episodes: 8 },
-  { season: 3, episodes: 10 },
-];
-const ROAD_SEASONS = [
-  { season: 1, episodes: 10 },
-  { season: 2, episodes: 12 },
-  { season: 3, episodes: 9 },
-];
-const KEPT_SEASONS = { [RIVER]: RIVER_SEASONS, [ROAD]: ROAD_SEASONS };
+// The episodes of a season no copy is kept of: they stream from Alex, or are your own files.
+export const streams = (season: number, numbers: number[], from = [ALEX.id]): OtherEpisode[] => numbers.map((episode) => ({ state: 'streams', from, season, episode }));
+const yours = (season: number, numbers: number[]): OtherEpisode[] => numbers.map((episode) => ({ state: 'yours', season, episode }));
+const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+// Burning Road: Alex's first and third seasons stream, with the hearted second one kept.
+const OTHERS = { [ROAD]: [...streams(1, upTo(10)), ...streams(3, upTo(9))] };
 const watched = (third: (episode: number) => KeptRow['copy']) => [
   ...episodes(RIVER, 'Burning River (2006)', 1, 6, ['watching'], savedEp),
   ...episodes(RIVER, 'Burning River (2006)', 2, 8, ['watching'], savedEp),
@@ -189,13 +206,63 @@ const watched = (third: (episode: number) => KeptRow['copy']) => [
 ];
 const hearted = episodes(ROAD, 'Burning Road (2013)', 2, 12, ['hearted'], savedEp);
 
-const IRON = keptMovie('movie:tmdb:100005', 'The Iron Harbor (1987)', ['watching'], { state: 'copying', bytes: 2.1 * GB, total: 4.8 * GB });
+// One copy at a time, as the saver makes them: Burning River's third season copying (two landed this run, the rest and
+// The Iron Harbor waiting), or The Iron Harbor alone.
+const IRON = keptMovie('movie:tmdb:100005', 'The Iron Harbor (1987)', ['watching'], { state: 'copying', bytes: 2.1 * GB, total: 4.8 * GB, bytesPerSec: 11.4e6 });
+const IRON_WAITING = keptMovie('movie:tmdb:100005', 'The Iron Harbor (1987)', ['watching'], { state: 'queued' });
+const TYPICAL = { movieBytes: 6.2 * GB, episodeBytes: 1.1 * GB };
+const LANDED = [1, 2].map((e) => ({ itemKey: `episode:tvdb:300001:3:${e}`, bytes: 1.1 * GB }));
 const GOLDEN = keptMovie('movie:tmdb:100003', 'Golden Orchard (2004)', [], { state: 'saved', bytes: 3.3 * GB, savedAt: at(600) });
 // Handed to Radarr before round 3: kept for good, whatever the reason it was first saved.
 const PAPER = keptMovie('movie:tmdb:100011', 'Paper Lantern (1999)', ['hearted'], { state: 'handed-over', bytes: 1.9 * GB, savedAt: at(3000), handedAt: at(2900), arr: 'Radarr', path: '/movies/Paper Lantern (1999)/Paper Lantern (1999).mkv' }, 'forever');
 const VELVET = keptMovie('movie:tmdb:100012', 'Velvet Engine (2011)', ['hearted'], { state: 'none' });
-const copyingThird = (e: number): KeptRow['copy'] => (e <= 2 ? savedEp() : e === 3 ? { state: 'copying', bytes: 0.4 * GB, total: 1.1 * GB } : { state: 'queued' });
-const KEPT: KeptRow[] = [IRON, ...watched(copyingThird), GOLDEN, PAPER, ...hearted, VELVET];
+const copyingThird = (e: number): KeptRow['copy'] => (e <= 2 ? savedEp() : e === 3 ? { state: 'copying', bytes: 0.4 * GB, total: 1.1 * GB, bytesPerSec: 11.2e6 } : { state: 'queued' });
+const KEPT: KeptRow[] = [IRON_WAITING, ...watched(copyingThird), GOLDEN, PAPER, ...hearted, VELVET];
+// Copies gone back to streaming, minutesAgo, from Alex.
+const DAY = 24 * 60;
+const removedMovie = (itemKey: string, title: string, why: RemovedRow['why'], minutesAgo: number): RemovedRow => ({ itemKey, title, why, removedAt: at(minutesAgo), from: [ALEX.id] });
+const removedEpisode = (showKey: string, show: string, season: number, episode: number, why: RemovedRow['why'], minutesAgo: number): RemovedRow => ({
+  ...removedMovie(`episode:${showKey.slice('show:'.length)}:${season}:${episode}`, `${show} - S${pad(season)}E${pad(episode)}`, why, minutesAgo),
+  showKey,
+  show,
+  season,
+  episode,
+});
+// An episode no server has, and what Sonarr said when it was asked lately.
+const missing = (showKey: string, season: number, episode: number, fill?: Extract<OtherEpisode, { state: 'missing' }>['fill']): OtherEpisode => ({
+  state: 'missing',
+  itemKey: `episode:${showKey.slice('show:'.length)}:${season}:${episode}`,
+  ...(fill && { fill }),
+  season,
+  episode,
+});
+const asOther = (r: RemovedRow): OtherEpisode => ({ state: 'removed', why: r.why, removedAt: r.removedAt, from: r.from, season: r.season!, episode: r.episode! });
+
+// Every episode of Burning River in one state or another: season 1 saved but its first episode, watched and removed;
+// season 2 saved, copying, waiting, with one episode nobody has and one removed after 30 days unplayed; season 3 not
+// started, streaming. Burning Road's first season is your own.
+const RIVER_NAME = 'Burning River (2006)';
+const secondSeason = (e: number): KeptRow['copy'] => (e <= 3 ? savedEp() : e === 4 ? { state: 'copying', bytes: 0.7 * GB, total: 1.1 * GB, bytesPerSec: 9.8e6 } : { state: 'queued' });
+const RIVER_REMOVED = [removedEpisode(RIVER, RIVER_NAME, 1, 1, 'watched', 2 * DAY), removedEpisode(RIVER, RIVER_NAME, 2, 9, 'unplayed', 5 * DAY)];
+// Recently removed beside them: two movies, and a show with nothing kept now.
+const QUIET = 'show:tvdb:300006';
+const RECENTLY_REMOVED: RemovedRow[] = [
+  removedMovie('movie:tmdb:100008', 'The Quiet Coast (2015)', 'stream-instead', 300),
+  ...RIVER_REMOVED,
+  ...[1, 2, 3].map((e) => removedEpisode(QUIET, 'Silver Hollow (2019)', 1, e, 'watched', (e + 2) * DAY)),
+  removedMovie('movie:tmdb:100013', 'Northern Clock (1994)', 'unhearted', 6 * DAY),
+  removedEpisode(QUIET, 'Silver Hollow (2019)', 1, 4, 'unplayed', 10 * DAY),
+].sort((a, b) => b.removedAt.localeCompare(a.removedAt));
+const EVERY_STATE: KeptRow[] = [
+  ...episodes(RIVER, RIVER_NAME, 1, 14, ['watching'], savedEp).filter((r) => r.episode !== 1),
+  ...episodes(RIVER, RIVER_NAME, 2, 10, ['watching'], secondSeason).filter((r) => r.episode !== 5 && r.episode !== 9),
+  GOLDEN,
+  ...hearted,
+];
+const EVERY_OTHER = {
+  [RIVER]: [asOther(RIVER_REMOVED[0]!), missing(RIVER, 2, 5), asOther(RIVER_REMOVED[1]!), ...streams(3, upTo(8))],
+  [ROAD]: [...yours(1, upTo(10)), ...streams(3, upTo(9))],
+};
 const KEPT_DONE: KeptRow[] = [...watched(savedEp), GOLDEN, PAPER, ...hearted, VELVET];
 // Stream instead on this one is refused: the friend no longer has it.
 const LOST = GOLDEN.itemKey;
@@ -214,6 +281,63 @@ const NOT_SEEN = { state: 'not-seen' as const, libraryPaths: ['/data/movies', '/
 // What a sync says when Tailscale's proxy finds no way to the friend's machine.
 const UNREACHED = `${FRIEND}'s MediaPeer: answered HTTP 502`;
 
+// ---------- Groups (docs/groups.md): Sam's view of a group with Alex and Riley.
+
+const ME = 'm-sam' as MemberId;
+const member = (id: string, name: string, extra: Partial<GroupView['members'][number]> = {}): GroupView['members'][number] => ({
+  id: id as MemberId,
+  name,
+  you: id === ME,
+  admin: false,
+  joinedAt: at(60 * 24 * 3),
+  online: true,
+  ...extra,
+});
+const groupOf = (admin: boolean): GroupView => ({
+  name: "Alex's group",
+  me: ME,
+  admin,
+  members: [
+    member('m-alex', 'Alex', { admin: true, friend: ALEX.id }),
+    member(ME, 'Sam', { admin, invitedBy: 'Alex' }),
+    member('m-riley', 'Riley', { invitedBy: 'Sam', friend: RILEY.id, online: null }),
+  ],
+  lines: [
+    { kind: 'joined', at: at(60 * 3), member: 'Riley', by: 'Sam' },
+    ...(admin ? [{ kind: 'admin' as const, at: at(60 * 20), member: 'Sam', by: 'Alex' }] : []),
+    { kind: 'joined', at: at(60 * 24 * 3), member: 'Sam', by: 'Alex' },
+    { kind: 'started', at: at(60 * 24 * 3 + 10), member: 'Alex', by: 'Alex' },
+  ] as GroupView['lines'],
+  account: 'alexs.mediapeer.group@example.com',
+  loginKept: admin,
+  canInvite: true,
+  network: 'in',
+  arriving: null,
+});
+const OFFER: OfferView = { from: ALEX.id, name: 'Alex', group: "Alex's group", by: 'Alex', members: ['Alex'], at: at(5) };
+const asMembers = (friends: FriendView[]) => friends.map((f) => ({ ...f, member: true }));
+
+// Joining or starting while the work runs behind it (groupRun.ts, arrivingView): the group as the invite names it,
+// and the group job under way, 12 s in. Sam joins Alex's group, with Riley in it; or Sam starts one.
+export function arriving(kind: 'join' | 'start', progress: Progress): Pick<View, 'group' | 'jobs'> {
+  const others = kind === 'join' ? ['Alex', 'Riley'] : [];
+  return {
+    group: {
+      ...groupOf(kind === 'start'),
+      name: kind === 'join' ? "Alex's group" : "Sam's group",
+      me: 'arriving-0' as MemberId,
+      members: [...others.map((name, i) => member(`arriving-${i + 1}`, name, { online: null, joinedAt: '' })), member('arriving-0', 'Sam', { you: true, online: true, admin: kind === 'start', joinedAt: '', ...(kind === 'join' && { invitedBy: 'Alex' }) })],
+      lines: [],
+      account: null,
+      loginKept: false,
+      canInvite: false,
+      network: 'unknown',
+      arriving: { kind, by: kind === 'join' ? 'Alex' : 'Sam' },
+    },
+    jobs: { group: { id: 7, kind: 'group', state: 'running', startedAt: at(0), elapsedMs: 12_000, progress } },
+  };
+}
+
 const VIEWS: Record<string, () => View> = {
   'needs-server': base,
   'none-found': base,
@@ -221,12 +345,12 @@ const VIEWS: Record<string, () => View> = {
   'existing-user': base,
   'existing-admin': base,
   unpaired: () => ({ ...base(), server: linked() }),
-  waiting: () => ({ ...base(), server: linked(), friend: { state: 'waiting', expiresAt: new Date(NOW + 23 * 3_600_000).toISOString() } }),
-  checking: () => ({ ...base(), server: linked('jellyfin'), friend: { state: 'paired', name: FRIEND, online: null } }),
+  waiting: () => ({ ...base(), server: linked(), invite: { expiresAt: new Date(NOW + 23 * 3_600_000).toISOString() } }),
+  checking: () => ({ ...base(), server: linked('jellyfin'), friends: [alex(null)] }),
   paired: () => ({
     ...base(),
     server: linked('jellyfin'),
-    friend: { state: 'paired', name: FRIEND, online: true },
+    friends: [alex(true)],
     lastSync: { at: at(2), ok: true, problems: [] },
     titles: { writing: false, ...counts },
     // A new setup: neither is set up yet, so setup's last step looks for both.
@@ -235,23 +359,51 @@ const VIEWS: Record<string, () => View> = {
   full: () => ({
     ...base(),
     server: linked(),
-    friend: { state: 'paired', name: FRIEND, online: true },
+    friends: [alex(true)],
     lastSync: { at: at(4), ok: true, problems: [] },
     titles: { writing: true, movieLibraryId: 'lib-movies', tvLibraryId: 'lib-shows', ...counts },
     saving: saving({ ...SAVE, enabled: true }, KEPT_DONE),
     kept: KEPT_DONE,
-    keptSeasons: KEPT_SEASONS,
+    otherEpisodes: OTHERS,
   }),
   asks: () => ({
     ...VIEWS.full!(),
-    friend: { state: 'paired', name: FRIEND, online: false },
+    friends: [alex(false)],
     lastSync: { at: at(12), ok: false, problems: [`${FRIEND}'s MediaPeer did not answer: connect ETIMEDOUT 100.64.0.7:8788.`] },
     saving: saving({ ...SAVE }, []),
     kept: [VELVET],
-    keptSeasons: {},
+    otherEpisodes: {},
     asks: ASKS,
   }),
-  copying: () => ({ ...VIEWS.full!(), kept: KEPT, saving: saving({ ...SAVE, enabled: true }, KEPT) }),
+  copying: () => ({ ...VIEWS.full!(), kept: KEPT, saving: saving({ ...SAVE, enabled: true }, KEPT), copyRun: copyRun(KEPT, LANDED, TYPICAL) }),
+  'copying-movie': () => {
+    const kept = [IRON, ...KEPT_DONE];
+    return { ...VIEWS.full!(), kept, saving: saving({ ...SAVE, enabled: true }, kept), copyRun: copyRun(kept, [], TYPICAL) };
+  },
+  // A show with an episode in each state (Kept safe, round 7).
+  episodes: () => ({ ...VIEWS.full!(), kept: EVERY_STATE, otherEpisodes: EVERY_OTHER, removed: RIVER_REMOVED, saving: saving({ ...SAVE, enabled: true }, EVERY_STATE), copyRun: copyRun(EVERY_STATE, [], TYPICAL) }),
+  // Kept safe's Recently removed: Burning River's two in its card, the rest in their own (round 7).
+  removed: () => ({ ...VIEWS.episodes!(), removed: RECENTLY_REMOVED }),
+  // Burning River's missing episodes with Sonarr set up: one not asked yet, one Sonarr is looking for, one it could not
+  // take; and the same without Sonarr.
+  fill: () => {
+    const v = VIEWS.episodes!();
+    v.arr = { ...v.arr, sonarr: SONARR };
+    v.otherEpisodes[RIVER] = [
+      ...v.otherEpisodes[RIVER]!.filter((e) => e.season < 3),
+      ...streams(3, [1, 2, 3]),
+      missing(RIVER, 3, 4, { state: 'asked', askedAt: at(90), note: "Sonarr is searching for it. Its size may differ from your friend's copy." }),
+      missing(RIVER, 3, 5, { state: 'failed', askedAt: at(40), error: 'Sonarr answered 503: Service Unavailable.' }),
+      ...streams(3, [6, 7, 8]),
+    ];
+    return v;
+  },
+  'fill-no-sonarr': () => {
+    const v = VIEWS.fill!();
+    v.arr = { ...v.arr, sonarr: NOT_SET_UP };
+    v.otherEpisodes[RIVER] = v.otherEpisodes[RIVER]!.map((e) => (e.state === 'missing' ? missing(RIVER, e.season, e.episode) : e));
+    return v;
+  },
   // A drive like the owner's on 2026-12-12: 158 TB with 31.3 TB empty, copies limited to 500 GB, 10% kept empty, nothing saved yet.
   'big-drive': () => ({
     ...VIEWS.full!(),
@@ -263,8 +415,8 @@ const VIEWS: Record<string, () => View> = {
   'ts-waiting': () => ({ ...VIEWS.waiting!(), tailscale: TS_RUNNING }),
   'ts-full': () => ({ ...VIEWS.full!(), tailscale: TS_RUNNING }),
   // The friend's MediaPeer did not answer through Tailscale: on Home after setup, and at the connection check.
-  'ts-offline': () => ({ ...VIEWS['ts-full']!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(3), ok: false, problems: [UNREACHED] } }),
-  'ts-unreached': () => ({ ...VIEWS.paired!(), friend: { state: 'paired', name: FRIEND, online: false }, lastSync: { at: at(1), ok: false, problems: [UNREACHED] }, tailscale: TS_RUNNING }),
+  'ts-offline': () => ({ ...VIEWS['ts-full']!(), friends: [alex(false)], lastSync: { at: at(3), ok: false, problems: [UNREACHED] } }),
+  'ts-unreached': () => ({ ...VIEWS.paired!(), friends: [alex(false)], lastSync: { at: at(1), ok: false, problems: [UNREACHED] }, tailscale: TS_RUNNING }),
   // Just paired, through Tailscale: the first sync is still reading the friend's library. The link-* states: the
   // connection check finds the link down at one step (LINKS).
   'ts-checking': () => ({ ...VIEWS.checking!(), tailscale: TS_RUNNING }),
@@ -293,6 +445,29 @@ const VIEWS: Record<string, () => View> = {
   unhooking: () => ({ ...VIEWS.full!(), titles: { ...VIEWS.full!().titles, writing: false }, jobs: { unhook: job('unhook', { step: 'removing', done: 12480, total: TOTAL }) } }),
   'sync-asked': () => ({ ...VIEWS.asks!(), jobs: { sync: job('sync', { step: 'reading' }) }, syncing: { step: 'reading' } }),
   'sync-writing': () => ({ ...VIEWS.full!(), syncing: { step: 'writing', done: 120, total: 310 } }),
+  // Several friends: Alex and Riley, each connected with you, both online; Riley offline; asks with both; the first
+  // sync after Riley connected has not asked Riley yet.
+  friends: () => ({ ...VIEWS['ts-full']!(), friends: both(true, true) }),
+  'friends-offline': () => ({ ...VIEWS.friends!(), friends: both(true, false), lastSync: { at: at(3), ok: false, problems: [`Riley's MediaPeer: answered HTTP 502`] } }),
+  'friends-asks': () => ({ ...VIEWS.asks!(), friends: both(true, true), lastSync: { at: at(5), ok: true, problems: [] } }),
+  'friends-new': () => ({ ...VIEWS.friends!(), friends: [both(true, null)[0]!, { ...RILEY, online: null, titles: { movies: 0, shows: 0, episodes: 0 } }] }),
+  'friends-removing': () => ({ ...VIEWS.friends!(), jobs: { remove: job('remove', { step: 'removing', done: 5210, total: 13_542 }) } }),
+  'friends-code': () => ({ ...VIEWS.friends!(), invite: { expiresAt: new Date(NOW + 23 * 3_600_000).toISOString() } }),
+  // Settings' Held twice with several friends (GET /api/duplicates, HELD_TWICE): some sizes unknown, no size known
+  // yet, and nothing held twice. Every other state with friends answers with every size known.
+  'twice-unsized': () => VIEWS.friends!(),
+  'twice-no-sizes': () => VIEWS.friends!(),
+  'twice-none': () => VIEWS.friends!(),
+  // Setup's first choice (join, or start a group), then the start page; a friend connected by code offering their group.
+  'group-setup': () => ({ ...base(), server: linked(), tailscale: { state: 'needs-login' } }),
+  'group-offer': () => ({ ...VIEWS['ts-full']!(), groupOffers: [OFFER] }),
+  // In a group: a plain member, and a group admin; one whose machine is out of the group network.
+  group: () => ({ ...VIEWS.friends!(), friends: asMembers(both(true, null)), group: groupOf(false) }),
+  'group-admin': () => ({ ...VIEWS.friends!(), friends: asMembers(both(true, true)), group: groupOf(true) }),
+  'group-lost': () => ({ ...VIEWS.friends!(), friends: asMembers(both(false, false)), group: { ...groupOf(true), network: 'out' } }),
+  'group-joining': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, ...arriving('join', { step: 'reaching', done: 2 }) }),
+  'group-starting': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, ...arriving('start', { step: 'offering', done: 1, total: 2 }) }),
+  'group-alone': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, group: { ...groupOf(true), members: [member(ME, 'Sam', { admin: true })], lines: [{ kind: 'started', at: at(1), member: 'Sam', by: 'Sam' }] as GroupView['lines'] } }),
 };
 
 // What POST /api/link/check answers in a state; any other state's link is up.
@@ -302,7 +477,45 @@ export const LINKS: Record<string, FriendLink> = {
   'link-offline': { state: 'offline', machine: 'mediapeer-alex', expired: false, lastSeen: at(60 * 20) },
   'link-not-answering': { state: 'not-answering', machine: 'mediapeer-alex' },
 };
-const linkOf = (state: string, v: View): FriendLink => LINKS[state] ?? (v.tailscale.state === 'running' ? { state: 'ok', machine: 'mediapeer-alex' } : { state: 'ok' });
+// With several friends, only Riley's link is down: Riley's machine is offline in Tailscale.
+const RILEY_LINKS: Record<string, FriendLink> = { 'friends-offline': { state: 'offline', machine: 'mediapeer-riley', expired: false, lastSeen: at(60 * 20) } };
+const linkOf = (state: string, v: View, friend?: unknown): FriendLink =>
+  (friend === RILEY.id ? RILEY_LINKS[state] : undefined) ?? LINKS[state] ?? (v.tailscale.state === 'running' ? { state: 'ok', machine: friend === RILEY.id ? 'mediapeer-riley' : 'mediapeer-alex' } : { state: 'ok' });
+
+// ---------- GET /api/duplicates (src/duplicates.ts): the titles your group holds twice, for Settings' Held twice
+
+// n titles held twice. The holders take turns among the ones the friends allow (Alex and Riley alone too), every
+// third title is a show, and each holder's copy is the same size, so your share is the extra space split among the
+// holders. The last unknown titles have a copy of unknown size; partly: the first of them has part of its space known.
+export function heldTwice(friends: { id: FriendId; name: string }[], n: number, { unknown = 0, partly = false } = {}): DuplicatesReport {
+  const [a, r] = friends.map((f) => f.id);
+  const turns: Holder[][] = a && r ? [['you', a, r], ['you', a], [a, r], ['you', r]] : a ? [['you', a]] : [];
+  const names = titles(random(7), n, ['Lost', 'Monk', 'The Iron Harbor', 'Heat']).slice(0, n);
+  const all = names.map((name, i): DuplicateTitle => {
+    const holders = turns[i % turns.length]!;
+    const show = i % 3 === 1;
+    const known = i < n - unknown ? 1 : partly && i === n - unknown ? 0.4 : 0;
+    const extraBytes = Math.round(((show ? 48 : 22) * GB * known) / (1 + i * 0.4));
+    const yoursBytes = holders.includes('you') ? Math.round(extraBytes / holders.length) : 0;
+    return { key: `${show ? 'show' : 'movie'}:tmdb:${700 + i}`, title: `${name} (${1985 + ((i * 7) % 38)})`, ...(show && { episodes: 4 + ((i * 5) % 40) }), holders, extraBytes, yoursBytes, sized: known === 1 };
+  });
+  const sum = (pick: (t: DuplicateTitle) => number) => all.reduce((total, t) => total + pick(t), 0);
+  return {
+    titles: n,
+    extraBytes: sum((t) => t.extraBytes),
+    yoursBytes: sum((t) => t.yoursBytes),
+    unsized: unknown,
+    biggest: [...all].sort((x, y) => y.extraBytes - x.extraBytes).slice(0, 20),
+    friends: friends.map(({ id, name }) => ({ id, name })),
+  };
+}
+
+const HELD_TWICE: Record<string, (friends: FriendView[]) => DuplicatesReport> = {
+  'twice-unsized': (friends) => heldTwice(friends, 14, { unknown: 4, partly: true }),
+  'twice-no-sizes': (friends) => heldTwice(friends, 9, { unknown: 9 }),
+  'twice-none': (friends) => heldTwice(friends, 0),
+};
+const heldTwiceIn = (state: string, v: View) => HELD_TWICE[state]?.(v.friends) ?? heldTwice(v.friends, v.friends.length > 1 ? 37 : v.friends.length ? 23 : 0);
 
 // Every call makes a fresh view, so a test that changes one leaks nothing into the next.
 export const STATES: Record<string, () => View> = Object.fromEntries(Object.entries(VIEWS).map(([name, make]) => [name, () => structuredClone(make())]));
@@ -310,7 +523,7 @@ export const STATES: Record<string, () => View> = Object.fromEntries(Object.entr
 // ---------- the server
 
 // posters: the poster calls, as many at once at most, and the keys asked for (the posters-flaky state fails each once).
-type Session = { view: View; library: FriendLibrary; posts: { path: string; contentType: string | undefined; body: unknown }[]; auth: 'setup' | 'login' | 'in'; login: { user: string; password: string }; running?: Running; arrFixed?: boolean; posters: { calls: number; now: number; most: number; asked: Set<string> } };
+type Session = { view: View; library: FriendLibrary; duplicates: DuplicatesReport; posts: { path: string; contentType: string | undefined; body: unknown }[]; auth: 'setup' | 'login' | 'in'; login: { user: string; password: string }; running?: Running; arrFixed?: boolean; posters: { calls: number; now: number; most: number; asked: Set<string> } };
 
 // ---------- jobs
 
@@ -328,6 +541,9 @@ const JOBS: Record<JobKind, [Progress['step'], number][]> = {
   move: [['folders', 800], ['scanning', 1000]],
   unhook: [['folders', 500], ['scanning', 700], ['removing', 2000]],
   sync: [['reading', 1000], ['checking', 500]],
+  remove: [['reading', 1000], ['removing', 1500]],
+  group: [['network', 1500], ['reaching', 1500]],
+  pair: [['reaching', 2000]],
 };
 function startJob(session: Session, kind: JobKind, end: () => void): Reply {
   const running = session.running;
@@ -359,7 +575,7 @@ const CONTENT_TYPES: Record<string, string> = { '.html': 'text/html; charset=utf
 const fail = (status: number, error: string): Reply => ({ status, json: { error } });
 const ok = (json: unknown): Reply => ({ status: 200, json });
 
-// Login and Radarr/Sonarr routes, as docs/step4-screens.md has them. Radarr's key is "radarr-key" and Sonarr's
+// Login and Radarr/Sonarr routes, as docs/screens.md has them. Radarr's key is "radarr-key" and Sonarr's
 // "sonarr-key"; a saves folder is visible once it is "/data/mediapeer".
 const ARR_FOUND: Record<string, string> = { radarr: 'http://radarr:7878', sonarr: '' };
 function authPost(session: Session, path: string, b: Record<string, unknown>): Reply | undefined {
@@ -440,35 +656,98 @@ function post(session: Session, state: string, path: string, body: unknown, late
       v.tailscale = { state: 'needs-login' };
       return ok(v.tailscale);
     case 'pair/code':
-      v.friend = { state: 'waiting', expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString() };
-      return ok({ code: 'MPA4-7KQ2-9XDB-3RTN-8QWA-LM2C', expiresAt: v.friend.expiresAt });
+      v.invite = { expiresAt: new Date(Date.now() + 24 * 3_600_000).toISOString() };
+      return ok({ code: 'MPA4-7KQ2-9XDB-3RTN-8QWA-LM2C', expiresAt: v.invite.expiresAt });
     case 'pair/redeem':
       if (String(b.code).toLowerCase().includes('bad')) return fail(400, 'That code has a typo. Check it and try again.');
       if (String(b.code).toLowerCase().includes('nobody')) {
         const link: FriendLink = { state: 'not-shared', acceptedYours: false };
         return { status: 502, json: { error: linkProblem(link), reason: 'unreachable', link } };
       }
-      v.friend = { state: 'paired', name: FRIEND, online: true };
-      v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
-      v.titles = { writing: false, ...counts };
-      return ok({ state: 'paired', friend: FRIEND });
+      // The first friend is Alex; one more is Riley, whose titles the first sync with them has not read yet. Called as
+      // the page calls it, it is the pair job.
+      {
+        const pair = () => {
+          if (v.friends.length) return (v.friends = [...v.friends, { ...RILEY, online: null, titles: { movies: 0, shows: 0, episodes: 0 } }]), { state: 'paired', friend: RILEY.name, id: RILEY.id };
+          v.friends = [alex(true)];
+          v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
+          v.titles = { writing: false, ...counts };
+          return { state: 'paired', friend: FRIEND, id: ALEX.id };
+        };
+        return later ? startJob(session, 'pair', () => void pair()) : ok(pair());
+      }
     case 'link/check':
-      return v.friend.state === 'paired' || typeof b.code === 'string' ? ok(linkOf(state, v)) : fail(409, 'Not paired yet.');
+      return v.friends.length || typeof b.code === 'string' ? ok(linkOf(state, v, b.friend)) : fail(409, 'Not paired yet.');
     case 'sync':
       if (later) {
         return startJob(session, 'sync', () => {
-          if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
+          v.friends = v.friends.map((f) => ({ ...f, online: true }));
           v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
         });
       }
       if (LINKS[state]) return ok({});
-      if (v.friend.state === 'paired') v.friend = { ...v.friend, online: true };
+      v.friends = v.friends.map((f) => ({ ...f, online: true }));
       v.lastSync = { at: new Date().toISOString(), ok: true, problems: [] };
       return ok({});
     case 'write-mode':
       if (later) return startJob(session, 'add', () => (v.titles = { ...v.titles, writing: true, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) }));
       v.titles = { ...v.titles, writing: true, movieLibraryId: String(b.movieLibraryId), tvLibraryId: String(b.tvLibraryId) };
       return ok({ writeMode: { state: 'writing' } });
+    // The friend goes when the job ends; titles only they gave go with them, the view's counts with them.
+    case 'friends/remove': {
+      const gone = v.friends.find((f) => f.id === b.friend);
+      if (!gone) return fail(404, 'No friend has that id.');
+      return startJob(session, 'remove', () => {
+        v.friends = v.friends.filter((f) => f.id !== gone.id);
+        const t = v.titles;
+        v.titles = { ...t, movies: t.movies - gone.titles.movies, shows: t.shows - gone.titles.shows, episodes: t.episodes - gone.titles.episodes };
+      });
+    }
+    case 'group/preview':
+      return ok({ group: "Alex's group", by: 'Alex', members: ['Alex', 'Sam'], rejoin: false, outside: [] });
+    case 'group/invite':
+      return ok({ code: 'MPG1-fVLLbtswEPyVgGdbIJcUJerm2E0aIHGLOuilKAqKWtZE9HBJyk0Q5N-7suK0QZE9zezuDGdfmFtuoXH-WxJu-gzrJVpWX-1BPIKAhYS41zZcf2MbaoOh6thaq1jR-sNFLpSE5LnkjVv1iT0', expiresAt: new Date(NOW + 24 * 3_600_000).toISOString() });
+    // Starting and joining show the group at once, as it is arriving (groupRun.ts), until the job ends.
+    case 'group/start':
+    case 'group/join':
+      v.group = {
+        ...groupOf(false),
+        name: "Alex's group",
+        me: 'arriving-0' as MemberId,
+        admin: path.endsWith('start'),
+        members: (path.endsWith('start') ? [member('arriving-0', 'Sam', { admin: true })] : [member('arriving-1', 'Alex', { online: null }), member('arriving-2', 'Riley', { online: null }), member('arriving-0', 'Sam', { invitedBy: 'Alex' })]) as GroupView['members'],
+        lines: [],
+        canInvite: false,
+        network: 'unknown',
+        arriving: { kind: path.endsWith('start') ? 'start' : 'join', by: 'Alex' },
+      };
+      v.groupOffers = [];
+      return startJob(session, 'group', () => {
+        v.group = { ...groupOf(true), members: [member(ME, 'Sam', { admin: true })], lines: [{ kind: 'started', at: new Date().toISOString(), member: 'Sam', by: 'Sam' }] as GroupView['lines'] };
+        v.groupOffers = [];
+      });
+    case 'group/move':
+      return startJob(session, 'group', () => {
+        v.group = { ...groupOf(true), members: [member(ME, 'Sam', { admin: true })], lines: [{ kind: 'started', at: new Date().toISOString(), member: 'Sam', by: 'Sam' }] as GroupView['lines'] };
+        v.groupOffers = [];
+      });
+    case 'group/offers/decline':
+      v.groupOffers = [];
+      return ok({});
+    case 'group/remove':
+      return startJob(session, 'group', () => {
+        if (v.group) v.group = { ...v.group, members: v.group.members.filter((m) => m.id !== b.member) };
+      });
+    case 'group/leave':
+      return startJob(session, 'group', () => (v.group = null));
+    case 'group/admins':
+      if (v.group) v.group = { ...v.group, members: v.group.members.map((m) => (m.id === b.member ? { ...m, admin: true } : m)) };
+      return ok({});
+    case 'group/account/reveal':
+      return v.group?.admin ? ok({ email: v.group.account, password: 'purple-otter-41-lamp' }) : fail(409, 'This MediaPeer keeps no group login: only group admins do.');
+    case 'group/account':
+      if (v.group) v.group = { ...v.group, account: String(b.email) };
+      return ok({});
     case 'unhook':
       if (later) {
         const was = v.titles;
@@ -500,12 +779,21 @@ function post(session: Session, state: string, path: string, body: unknown, late
       const going = rows.filter((r) => r.release === 'yes');
       if (going.length === 0) return fail(409, rows[0]!.release === 'hearted' ? 'Un-heart it to let it go.' : 'Radarr manages this one.');
       v.kept = v.kept.filter((r) => !going.includes(r));
+      const gone = going.map((r) => (r.showKey ? removedEpisode(r.showKey, r.show, r.season, r.episode, 'stream-instead', 0) : removedMovie(r.itemKey, r.title, 'stream-instead', 0)));
+      v.removed = [...gone, ...v.removed];
+      for (const r of gone) if (r.showKey) v.otherEpisodes[r.showKey] = [...(v.otherEpisodes[r.showKey] ?? []).filter((e) => e.season !== r.season || e.episode !== r.episode), asOther(r)].sort((a, b) => a.season - b.season || a.episode - b.episode);
       v.saving = withRoom({ ...v.saving, usedBytes: usedBy(v.kept) });
       return ok({ releasing: going.map((r) => r.itemKey) });
     }
     case 'asks':
       v.asks = v.asks.filter((a) => a.itemKey !== b.itemKey);
       return ok({ state: b.answer });
+    case 'fill': {
+      if (v.arr.sonarr.state !== 'set-up') return fail(409, 'Set up Sonarr in Settings first.');
+      const fill = { state: 'asked' as const, askedAt: new Date(NOW).toISOString(), note: 'Sonarr is searching for it.' };
+      for (const list of Object.values(v.otherEpisodes)) for (const [i, e] of list.entries()) if (e.state === 'missing' && e.itemKey === b.itemKey) list[i] = { ...e, fill };
+      return ok({ itemKey: b.itemKey, ...fill });
+    }
     case 'settings':
       if (isRecord(b.protect)) v.protect = { ...v.protect, ...(b.protect as object) };
       if (isRecord(b.save)) v.saving = withRoom({ ...v.saving, settings: { ...v.saving.settings, ...(b.save as object) } });
@@ -533,7 +821,6 @@ function post(session: Session, state: string, path: string, body: unknown, late
 
 // The details block of Send feedback for a state, as GET /api/feedback/details builds it from a store like it.
 export function detailsFor(v: View): string {
-  const paired = v.friend.state === 'paired';
   const copies: Record<CopyKind, number> = { forever: 0, hearted: 0, watching: 0 };
   for (const r of v.kept) if (r.copy.state !== 'none') copies[r.kind]++;
   return detailsText({
@@ -541,10 +828,8 @@ export function detailsFor(v: View): string {
     node: '22.18.0',
     os: 'linux',
     server: v.server.state === 'linked' ? { kind: v.server.kind, version: v.server.kind === 'emby' ? '4.10.2.0' : '10.11.5' } : null,
-    friendServer: paired ? { kind: 'jellyfin', version: '10.11.5' } : null,
+    friends: v.friends.map((f) => ({ server: { kind: 'jellyfin', version: '10.11.5' }, online: f.online })),
     linked: v.server.state === 'linked',
-    paired,
-    friendOnline: v.friend.state === 'paired' ? v.friend.online : null,
     writing: v.titles.writing,
     radarr: v.arr.radarr.state === 'set-up',
     sonarr: v.arr.sonarr.state === 'set-up',
@@ -566,10 +851,30 @@ function get(session: Session, path: string): Reply {
     return ok(session.view);
   }
   if (path === 'library') return ok(session.library);
+  if (path === 'duplicates') return ok(session.duplicates);
   if (path === 'libraries') return ok(LIBRARIES);
   if (path === 'users') return ok(USERS);
   if (path === 'feedback/details') return ok({ repo: FEEDBACK_REPO, details: detailsFor(session.view) });
+  const leaving = /^group\/members\/([^/]+)\/removal$/.exec(path);
+  if (leaving) {
+    const m = session.view.group?.members.find((x) => x.id === leaving[1]);
+    const f = session.view.friends.find((x) => x.id === m?.friend);
+    return m ? ok({ id: m.id, name: m.name, leaving: f ? f.titles.movies + f.titles.episodes : 0, staying: 0, copies: 0, asking: 0 }) : fail(404, 'No member has that id.');
+  }
+  const removal = /^friends\/([^/]+)\/removal$/.exec(path);
+  if (removal) return removalOf(session.view, removal[1]!);
   return fail(404, 'Not found.');
+}
+
+// GET /api/friends/<id>/removal: the titles only they give leave (movies and episodes), the ones another friend also
+// gives stay, and every saved copy stays; two hearted titles with no copy would be asked about.
+function removalOf(v: View, id: string): Reply {
+  const friend = v.friends.find((f) => f.id === id);
+  if (!friend) return fail(404, 'No friend has that id.');
+  const leaving = friend.titles.movies + friend.titles.episodes;
+  const staying = v.friends.length > 1 ? 4_219 : 0;
+  const copies = v.kept.filter((r) => r.copy.state === 'saved').length;
+  return ok({ id, name: friend.name, leaving, staying, copies, asking: leaving ? 2 : 0 });
 }
 
 function posterSvg(title: string, key: string): string {
@@ -598,7 +903,8 @@ export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STA
     let s = sessions.get(state);
     if (!s) {
       const auth = state === 'first-visit' ? 'setup' : state === 'logged-out' ? 'login' : 'in';
-      sessions.set(state, (s = { view: STATES[state]!(), library: makeLibrary(), posts: [], auth, login: { user: 'Sam', password: 'correct horse' }, posters: { calls: 0, now: 0, most: 0, asked: new Set() } }));
+      const view = STATES[state]!();
+      sessions.set(state, (s = { view, library: makeLibrary(undefined, undefined, view.friends.length > 1 ? [ALEX, RILEY] : [ALEX]), duplicates: heldTwiceIn(state, view), posts: [], auth, login: { user: 'Sam', password: 'correct horse' }, posters: { calls: 0, now: 0, most: 0, asked: new Set() } }));
     }
     return s;
   };

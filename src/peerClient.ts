@@ -1,7 +1,7 @@
 import { request } from 'node:http';
 import { Readable } from 'node:stream';
 import { isContainer, isRecord, pickIds } from './domain.ts';
-import type { Catalog, Details, Episode, Movie, Peer, Show } from './domain.ts';
+import type { Catalog, Details, Episode, Friend, Movie, Show } from './domain.ts';
 
 // Every call this MediaPeer makes to the friend's MediaPeer, with the token the friend gave at pairing, and the parse of
 // what it answers. Pairing itself (pairing.ts) is the one call without a token.
@@ -36,17 +36,26 @@ export function proxyFetch(via: { host: string; port: number }, url: URL, init: 
 }
 
 // path: on the friend's MediaPeer, such as /api/peer/catalog. init's headers are sent beside the token.
-export function peerFetch(peer: Pick<Peer, 'url' | 'outboundToken'>, path: string, init: FriendInit = {}): Promise<Response> {
+export function peerFetch(peer: Pick<Friend, 'url' | 'outboundToken'>, path: string, init: FriendInit = {}): Promise<Response> {
   return friendFetch(new URL(path, peer.url), { ...init, headers: { Authorization: `Bearer ${peer.outboundToken}`, ...init.headers } });
 }
 
-export async function fetchFriendCatalog(peer: Peer): Promise<Catalog> {
+// The friend's MediaPeer answered 401: it no longer knows this one's token, as when it removed this MediaPeer or was
+// installed again.
+export class ForgotYou extends Error {
+  constructor() {
+    super('answered HTTP 401');
+  }
+}
+
+export async function fetchFriendCatalog(peer: Friend): Promise<Catalog> {
   let res: Response;
   try {
     res = await peerFetch(peer, '/api/peer/catalog', { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(300_000) });
   } catch (err) {
     throw new Error(`offline or unreachable at ${peer.url} (${(err as Error).message})`);
   }
+  if (res.status === 401) throw new ForgotYou();
   if (!res.ok) throw new Error(`answered HTTP ${res.status}`);
   return parseCatalog(await res.json());
 }
@@ -55,7 +64,7 @@ const TITLES_PER_ASK = 500;
 
 // Which of these titles the friend's MediaPeer still has, asked now. Throws when there is no answer: it is offline, or
 // it is a MediaPeer from before this call (it answers 404).
-export async function askFriend(peer: Peer, keys: string[]): Promise<Set<string>> {
+export async function askFriend(peer: Friend, keys: string[]): Promise<Set<string>> {
   const has = new Set<string>();
   for (let i = 0; i < keys.length; i += TITLES_PER_ASK) {
     const batch = keys.slice(i, i + TITLES_PER_ASK);
@@ -71,6 +80,7 @@ export async function askFriend(peer: Peer, keys: string[]): Promise<Set<string>
     } catch (err) {
       throw new Error(`offline or unreachable at ${peer.url} (${(err as Error).message})`);
     }
+    if (res.status === 401) throw new ForgotYou();
     if (!res.ok) throw new Error(`answered HTTP ${res.status}`);
     const raw: unknown = await res.json().catch(() => undefined);
     if (!isRecord(raw) || !Array.isArray(raw.has)) throw new Error('sent an answer this version does not understand');
@@ -147,6 +157,7 @@ function parseEpisode(e: unknown): Episode | undefined {
     title: text(e.title),
     dateAdded,
     isDisc: e.isDisc === true,
+    ...(typeof e.sizeBytes === 'number' && e.sizeBytes >= 0 && { sizeBytes: e.sizeBytes }),
     container: isContainer(e.container) ? e.container : undefined,
   };
 }

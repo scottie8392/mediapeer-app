@@ -4,7 +4,7 @@ import { BlockList, isIPv4 } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
-// The one admin login of the page (docs/step4-screens.md, round 4). hash: scrypt of the password with salt, both hex.
+// The one admin login of the page (docs/screens.md). hash: scrypt of the password with salt, both hex.
 export type Login = { user: string; salt: string; hash: string };
 // A session as the store keeps it: id is the SHA-256 of the cookie's token, so the store never holds a usable token.
 export type Session = { id: string; expiresAt: string };
@@ -90,8 +90,8 @@ export type Refusal = { status: 401 | 403 | 429; error: string; login?: true; re
 export type GateRequest = { method: string; path: string; remote: string | undefined; cookie: string | undefined; authorization: string | undefined };
 export type GateState = { access: Access; sessions: Session[]; cliToken: string; now: number; waitSeconds(address: string): number };
 
-const PUBLIC = new Set(['GET /api/auth', 'POST /api/auth/setup', 'POST /api/auth/login', 'POST /api/auth/logout']);
-const THROTTLED = new Set(['POST /api/auth/login', 'POST /api/auth/password']);
+const PUBLIC = new Set(['GET /api/auth', 'POST /api/auth/setup', 'POST /api/auth/login', 'POST /api/auth/logout', 'POST /api/auth/forgot', 'POST /api/auth/recover']);
+const THROTTLED = new Set(['POST /api/auth/login', 'POST /api/auth/password', 'POST /api/auth/recover']);
 export const isPublic = (method: string, path: string) => PUBLIC.has(`${method} ${path}`) || ((method === 'GET' || method === 'HEAD') && (path === '/' || path.startsWith('/web/')));
 
 // Every request to the admin listener passes here first. The path is the one the router uses.
@@ -124,3 +124,28 @@ export function checkNewPassword(password: string): void {
 }
 
 export class LoginRefused extends Error {}
+
+// Forgot the login: a one-time code printed to MediaPeer's log, which only whoever runs the box can read (the way
+// Jellyfin's "Forgot password" proves it). Only the code's hash is kept, in memory; it works once, for 15 minutes,
+// and 5 wrong tries end it.
+export type ResetCode = { hash: Buffer; issuedAt: number; tries: number };
+export const RESET_MS = 15 * 60_000;
+export const RESET_AGAIN_MS = 30_000;
+const RESET_TRIES = 5;
+// Crockford's base32: no I, L, O or U, so the code reads back from a log without mix-ups. 8 characters, 40 bits.
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const normalCode = (code: string) => code.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+
+export function makeResetCode(now: number): { code: string; reset: ResetCode } {
+  const chars = [...randomBytes(8)].map((b) => CODE_ALPHABET[b % 32]).join('');
+  const code = `${chars.slice(0, 4)}-${chars.slice(4)}`;
+  return { code, reset: { hash: sha256(normalCode(code)), issuedAt: now, tries: 0 } };
+}
+
+// 'ok' uses the code up; 'wrong' counts a try; 'none' means there is no live code (expired, used, or too many tries).
+export function checkResetCode(reset: ResetCode | undefined, code: string, now: number): 'ok' | 'wrong' | 'none' {
+  if (!reset || now - reset.issuedAt > RESET_MS || reset.tries >= RESET_TRIES) return 'none';
+  if (timingSafeEqual(sha256(normalCode(code)), reset.hash)) return 'ok';
+  reset.tries += 1;
+  return reset.tries >= RESET_TRIES ? 'none' : 'wrong';
+}

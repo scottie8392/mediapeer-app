@@ -12,6 +12,7 @@ import { hook, NotReady } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { startSyncLoop } from './loop.ts';
 import { SERVER_URLS } from './mediaserver.ts';
+import { passOn } from './groupRun.ts';
 import { createPeerApp } from './peerApp.ts';
 import { callFriendsThrough } from './peerClient.ts';
 import type { SaveConfig } from './saver.ts';
@@ -32,7 +33,7 @@ function rootConfig(env: NodeJS.ProcessEnv, name: string): PointerConfig | undef
   return { root, rootOnServer };
 }
 
-// Seconds between quick checks of hearts and watching (docs/step4-screens.md, round 5): 60 unless set; 0 turns them off.
+// Seconds between quick checks of hearts and watching (docs/screens.md): 60 unless set; 0 turns them off.
 function quickMs(env: NodeJS.ProcessEnv): number {
   const raw = env.MEDIAPEER_QUICK_SECONDS?.trim() || '60';
   const seconds = Number(raw);
@@ -166,9 +167,12 @@ export async function serve(): Promise<void> {
   const playBase = playBaseOf(env, port, tailscale, () => store.get('playHost'));
   // The mediapeer command's way in: 127.0.0.2 when the own Tailscale node's connections arrive on 127.0.0.1.
   writeFileSync(join(dataDir, 'admin-url'), `http://${tailscale ? '127.0.0.2' : '127.0.0.1'}:${adminPort}\n`);
-  const loop = startSyncLoop(store, { playBase, intervalMs: syncMs(env), quickMs: quick, roots: folders.roots });
   const findUrls = [...(env.MEDIAPEER_SERVER_URL ? [env.MEDIAPEER_SERVER_URL] : []), ...SERVER_URLS];
-  const config = { name, publicUrl, peerPort: port, playBase, tailscale, cliToken, folders, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env) };
+  const tailscaleApi = env.MEDIAPEER_TAILSCALE_API?.trim() || undefined;
+  if (tailscaleApi && !URL.canParse(tailscaleApi)) throw new UsageError('MEDIAPEER_TAILSCALE_API is a full address, such as https://api.tailscale.com.');
+  const config = { name, publicUrl, peerPort: port, playBase, tailscale, cliToken, folders, serviceUserName: env.MEDIAPEER_SERVICE_USER || undefined, findUrls, quickSeconds: quick / 1000, feedbackRepo: feedbackRepo(env), tailscaleApi };
+  // Each full sync first passes the group's log on (groupRun.ts).
+  const loop = startSyncLoop(store, { playBase, intervalMs: syncMs(env), quickMs: quick, roots: folders.roots, beforeSync: (report) => passOn({ store, config, loop }, report) });
   // Before the first sync: look again for where the server sees the media share, since a change in the Docker form
   // (a share fixed, or another one) restarts MediaPeer. A check that fails keeps what an earlier one found. Then, if
   // write mode is on from an earlier run, hook again, so a save folder set since then joins the same libraries.

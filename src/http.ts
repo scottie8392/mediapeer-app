@@ -8,6 +8,8 @@ import type { Folders } from './folders.ts';
 import { NotReady } from './hookup.ts';
 import type { SyncLoop } from './loop.ts';
 import { MediaServerError, UnknownLibrary, WriteRefused } from './mediaserver.ts';
+import { GroupCodeError } from './group.ts';
+import { GroupApiError } from './groupNet.ts';
 import { PairingError } from './pairing.ts';
 import type { PairingFailure } from './pairing.ts';
 import { RootRefused } from './pointers.ts';
@@ -39,23 +41,27 @@ export type Config = {
   arrFindUrls?: Record<Which, string[]>;
   quickSeconds?: number;
   feedbackRepo?: string;
+  // Tailscale's API, for a group (groupNet.ts): https://api.tailscale.com unless set, as tests do.
+  tailscaleApi?: string;
 };
 
-export type Loop = Pick<SyncLoop, 'syncNow' | 'progress' | 'quickCheck' | 'serial' | 'kickSaver'>;
+export type Loop = Pick<SyncLoop, 'syncNow' | 'progress' | 'copies' | 'quickCheck' | 'serial' | 'kickSaver'>;
 export type Reply = { status: number; json?: unknown; file?: { data: Buffer; type: string }; headers?: Record<string, string> };
-// prefer: the Prefer header; "respond-async" asks long work to answer at once (adminApp.ts, jobs.ts).
-type Request = { body: unknown; authorization: string | undefined; who: Who; remote: string | undefined; prefer: string | undefined };
+// prefer: the Prefer header; "respond-async" asks long work to answer at once (adminApp.ts, jobs.ts). params: the
+// <name> segments of the route's path.
+type Request = { body: unknown; authorization: string | undefined; who: Who; remote: string | undefined; prefer: string | undefined; params: Record<string, string> };
 export type Handler = (req: Request) => Promise<Reply>;
 export type Streamer = (req: IncomingMessage, res: ServerResponse, path: string) => Promise<void>;
 
 export class BadRequest extends Error {}
+export class NotFound extends Error {}
 
 const PAIRING_STATUS: Record<PairingFailure, number> = {
   'bad-code': 400,
   'bad-request': 400,
   'wrong-secret': 403,
   'no-code': 409,
-  'already-paired': 409,
+  'own-code': 400,
   expired: 410,
   unreachable: 502,
 };
@@ -78,15 +84,28 @@ export function listen(routes: Record<string, Handler>, streamers: Record<string
     }
     let reply: Reply;
     try {
-      const handler = routes[`${req.method} ${path}`];
+      const [handler, params] = route(routes, `${req.method} ${path}`);
       reply = handler
-        ? await handler({ body: await readJson(req), authorization: req.headers.authorization, who: verdict, remote: req.socket.remoteAddress, prefer: [req.headers.prefer].flat().join(',') || undefined })
+        ? await handler({ body: await readJson(req), authorization: req.headers.authorization, who: verdict, remote: req.socket.remoteAddress, prefer: [req.headers.prefer].flat().join(',') || undefined, params })
         : { status: 404, json: { error: 'Not found.' } };
     } catch (err) {
       reply = errorReply(err);
     }
     send(res, reply);
   });
+}
+
+// A route's path may have <name> segments, such as GET /api/friends/<id>/removal: each matches one segment.
+function route(routes: Record<string, Handler>, key: string): [Handler | undefined, Record<string, string>] {
+  if (routes[key]) return [routes[key], {}];
+  const parts = key.split('/');
+  for (const [pattern, handler] of Object.entries(routes)) {
+    const want = pattern.split('/');
+    if (!pattern.includes('<') || want.length !== parts.length) continue;
+    const params: Record<string, string> = {};
+    if (want.every((w, i) => (/^<\w+>$/.test(w) ? (params[w.slice(1, -1)] = parts[i]!) !== '' : w === parts[i]))) return [handler, params];
+  }
+  return [undefined, {}];
 }
 
 // The page's files are never framed by another site, and never read as another type.
@@ -100,8 +119,10 @@ export function send(res: ServerResponse, reply: Reply): void {
 }
 
 function errorReply(err: unknown): Reply {
-  if (err instanceof PairingError) return { status: PAIRING_STATUS[err.reason], json: { error: err.message, reason: err.reason } };
-  if (err instanceof BadRequest || err instanceof UnknownLibrary || err instanceof LoginRefused) return { status: 400, json: { error: err.message } };
+  if (err instanceof PairingError) return { status: PAIRING_STATUS[err.reason], json: { error: err.message, reason: err.reason, ...(err.link && { link: err.link }) } };
+  if (err instanceof GroupApiError) return { status: 502, json: { error: err.message } };
+  if (err instanceof BadRequest || err instanceof GroupCodeError || err instanceof UnknownLibrary || err instanceof LoginRefused) return { status: 400, json: { error: err.message } };
+  if (err instanceof NotFound) return { status: 404, json: { error: err.message } };
   if (err instanceof NotReady || err instanceof RootRefused || err instanceof AskRefused) return { status: 409, json: { error: err.message } };
   if (err instanceof MediaServerError) {
     const status = err.status === 401 || err.status === 403 ? 403 : 502;

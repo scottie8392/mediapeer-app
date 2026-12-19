@@ -1,24 +1,59 @@
 import { isId, SKIP_REASONS } from './domain.ts';
-import type { Catalog, DryRun, Episode, Item, Movie, PointerPlan, SeriesIds, Skip, SkipReason } from './domain.ts';
+import type { Catalog, DryRun, Episode, FriendId, Item, Movie, PointerPlan, PointerRecord, SeriesIds, Skip, SkipReason } from './domain.ts';
 
-export function dryRun(own: Catalog, friend: Catalog, opts: { playBase: string }): DryRun {
+// One pointer per title, whichever friends have it (docs/several-friends.md, "Which friend a title comes from").
+// friends: each friend's catalog, in the order they were connected. The first friend that has a title gives its
+// pointer; each later one is a source. recorded: the pointers written now. A title that has one keeps its path and
+// item key, whichever friend has it now, so the server keeps its item, hearts and watch position. last: the plan
+// they were written from, which knows each one by every key its friends know the title by.
+export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }[], opts: { playBase: string; recorded?: PointerRecord[]; last?: DryRun }): DryRun {
   const owned = new Set([...own.movies.flatMap(movieKeys), ...own.episodes.flatMap(episodeKeys)]);
-  const seen = new Set<string>();
+  const recorded = opts.recorded ?? [];
+  const written = new Map(recorded.map((r) => [r.itemKey, r]));
+  const byPath = new Map(recorded.map((r) => [r.relPath, r]));
+  for (const p of opts.last?.pointers ?? []) {
+    const record = byPath.get(p.relPath);
+    if (record) for (const key of [...itemKeys(p.item), ...p.sources.map((s) => s.key)]) if (!written.has(key)) written.set(key, record);
+  }
   const base = opts.playBase.replace(/\/+$/, '');
   const pointers: PointerPlan[] = [];
+  const planned = new Map<string, PointerPlan>();
+  const paths = new Set<string>();
   const skipped: Skip[] = [];
+  // Every key of the earlier friends' titles: a title one of them was skipped for is not listed again.
+  const earlier = new Set<string>();
 
-  for (const item of [...sortMovies(friend.movies), ...sortEpisodes(friend.episodes)]) {
-    const keys = itemKeys(item);
-    const reason = skipReason(item, keys, owned, seen);
-    if (reason) {
-      skipped.push({ item, reason });
-      continue;
+  for (const { id, catalog } of friends) {
+    const seen = new Set<string>();
+    const items = [...sortMovies(catalog.movies), ...sortEpisodes(catalog.episodes)];
+    for (const item of items) {
+      const keys = itemKeys(item);
+      const reason = skipReason(item, keys, owned, seen);
+      if (reason) {
+        if (!keys.some((k) => earlier.has(k))) skipped.push({ item, reason });
+        continue;
+      }
+      for (const key of keys) seen.add(key);
+      const source = { friend: id, key: primaryKey(item) };
+      const had = keys.map((k) => planned.get(k)).find((p) => p !== undefined);
+      if (had) {
+        had.sources.push(source);
+        for (const key of keys) if (!planned.has(key)) planned.set(key, had);
+        continue;
+      }
+      const record = keys.map((k) => written.get(k)).find((r) => r !== undefined);
+      const relPath = record?.relPath ?? (item.kind === 'movie' ? moviePath(item) : episodePath(item));
+      if (paths.has(relPath)) {
+        skipped.push({ item, reason: 'duplicate' });
+        continue;
+      }
+      const itemKey = record?.itemKey ?? source.key;
+      const plan = { relPath, itemKey, playUrl: base + playPathOf(itemKey), mtime: item.dateAdded, item, sources: [source] };
+      pointers.push(plan);
+      paths.add(relPath);
+      for (const key of keys) planned.set(key, plan);
     }
-    for (const key of keys) seen.add(key);
-    const relPath = item.kind === 'movie' ? moviePath(item) : episodePath(item);
-    const itemKey = primaryKey(item);
-    pointers.push({ relPath, itemKey, playUrl: base + playPathOf(itemKey), mtime: item.dateAdded, item });
+    for (const item of items) for (const key of itemKeys(item)) earlier.add(key);
   }
 
   pointers.sort((a, b) => compare(a.relPath, b.relPath));

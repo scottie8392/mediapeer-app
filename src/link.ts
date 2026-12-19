@@ -1,5 +1,6 @@
 import { BlockList, isIPv4 } from 'node:net';
 import { friendFetch } from './peerClient.ts';
+import type { Report } from './jobs.ts';
 import type { Tailscale } from './tailscale.ts';
 
 // The link to the friend's MediaPeer, checked the way a call to it goes, so a call that cannot work is refused at
@@ -19,37 +20,61 @@ export type FriendLink =
   | { state: 'ok'; machine?: string };
 
 // Through Tailscale's proxy a call to a port nothing answers waits until it is given up, so this is how long that is.
-const ANSWER_MS = 8_000;
+// Within it, each try is short: a first connection lost while Tailscale sets up the path waits on TCP's own retries
+// (7 s and more), and a new try gets through as soon as the path is there.
+const ANSWER_MS = 10_000;
+const TRY_MS = 2_500;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const TAILNET = new BlockList();
 TAILNET.addSubnet('100.64.0.0', 10, 'ipv4');
 TAILNET.addSubnet('fd7a:115c:a1e0::', 48, 'ipv6');
 
-export async function checkLink(url: string, tailscale: Tailscale | undefined): Promise<FriendLink> {
+// report: each try at the friend's MediaPeer, as a pairing's job shows it.
+const tailnetAddress = (url: string) => {
+  const ip = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  return TAILNET.check(ip, isIPv4(ip) ? 'ipv4' : 'ipv6');
+};
+
+export async function checkLink(url: string, tailscale: Tailscale | undefined, report: Report = () => undefined): Promise<FriendLink> {
   const ip = new URL(url).hostname.replace(/^\[|\]$/g, '');
   let machine: string | undefined;
-  if (tailscale && TAILNET.check(ip, isIPv4(ip) ? 'ipv4' : 'ipv6')) {
+  if (tailscale && tailnetAddress(url)) {
     if ((await tailscale.state()).state !== 'running') return { state: 'not-signed-in' };
     const peer = await tailscale.peer(ip);
     if (peer.seen !== 'yes') return { state: 'not-shared', acceptedYours: peer.seen === 'sharee' };
     machine = peer.name;
-    if (!(await tailscale.ping(ip))) {
+    // The call and a ping at once: a MediaPeer that answers needs no ping, and one that does not is explained by it.
+    // Tries stop once the ping has failed at a machine Tailscale says is offline: it is not there, and the ping says
+    // why. A machine Tailscale says is online may be on a path still being set up, as at a first contact.
+    let unreached = false;
+    const pinged = tailscale.ping(ip).then((ok) => ((unreached = !ok && (!peer.online || peer.expired)), ok));
+    const answered = answers(url, report, () => unreached);
+    if (await answered) return { state: 'ok', machine };
+    if (!(await pinged)) {
       if (peer.online && !peer.expired) return { state: 'no-path', machine };
       return { state: 'offline', machine, expired: peer.expired, ...(peer.lastSeen && { lastSeen: peer.lastSeen }) };
     }
+    return { state: 'not-answering', machine };
   }
-  return { state: (await answers(url)) ? 'ok' : 'not-answering', ...(machine && { machine }) };
+  return { state: (await answers(url, report)) ? 'ok' : 'not-answering' };
 }
 
 // A MediaPeer answers JSON even to a call without its token; anything else came from the way there.
-async function answers(url: string): Promise<boolean> {
-  try {
-    const res = await friendFetch(new URL('/api/peer/catalog', url), { signal: AbortSignal.timeout(ANSWER_MS) });
-    await res.json();
-    return true;
-  } catch {
-    return false;
+async function answers(url: string, report: Report, stop = () => false): Promise<boolean> {
+  for (let tries = 0, end = Date.now() + ANSWER_MS; Date.now() < end && !stop(); tries++, await sleep(250)) {
+    report({ step: 'reaching', done: tries });
+    try {
+      const res = await friendFetch(new URL('/api/peer/catalog', url), { signal: AbortSignal.timeout(Math.max(1, Math.min(TRY_MS, end - Date.now()))) });
+      await res.json();
+      return true;
+    } catch (err) {
+      // A try that ran out of time, or that Tailscale's proxy could not take there yet, is tried again; on the LAN a
+      // refusal is the answer.
+      if ((err as Error).name !== 'TimeoutError' && !tailnetAddress(url)) return false;
+    }
   }
+  return false;
 }
 
 export const RULES_ITEM = "Changed Tailscale's access rules?";

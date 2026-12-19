@@ -16,7 +16,13 @@ TS_VERSION=1.106.5
 TS_URL=https://pkgs.tailscale.com/stable/tailscale_${TS_VERSION}_amd64.tgz
 TS_SHA=260dac5f494b7cac5f15afcf52231295e225d7d4200d3cee5af8ba53bc6ccf60   # pkgs.tailscale.com's .sha256
 PORT=18300        # Headscale's HTTP on 127.0.0.1; the gRPC API takes the next port
-DERP_PORT=18302   # a DERP region nothing answers: Headscale needs one, and the nodes find each other directly
+# The relay (DERP) and STUN are Headscale's own, on its port and STUN_PORT. The relay runs on plain HTTP, so each
+# tailscaled is started with TS_DEBUG_USE_DERP_HTTP=1. With no relay, a first contact waited for a direct path: the
+# first WireGuard handshake went to the dead relay and the next came 5 s later, so a join took 7 to 18 s and a first
+# connection 6 to 10 s, which Tailscale's own network, with its relays, does not show (2026-12-19). STUN must answer
+# too: a node that sent no STUN probe rebinds its socket at every endpoint update, dropping its direct paths
+# (magicsock noV4Send, v1.106.5).
+STUN_PORT=18303
 DIST=$CACHE/dist/tailnet
 HEADSCALE=$DIST/headscale
 BIN=$DIST/tailscale_${TS_VERSION}_amd64
@@ -34,20 +40,6 @@ install_tailnet() {
 serve() {
   local dir=$1
   mkdir -p "$dir"
-  cat > "$dir/derp.yaml" <<EOF
-regions:
-  900:
-    regionid: 900
-    regioncode: test
-    regionname: Nobody answers
-    nodes:
-      - name: 900a
-        regionid: 900
-        hostname: 127.0.0.1
-        ipv4: 127.0.0.1
-        stunport: -1
-        derpport: $DERP_PORT
-EOF
   cat > "$dir/config.yaml" <<EOF
 server_url: http://127.0.0.1:$PORT
 listen_addr: 127.0.0.1:$PORT
@@ -61,9 +53,16 @@ prefixes:
   allocation: sequential
 derp:
   server:
-    enabled: false
+    enabled: true
+    region_id: 900
+    region_code: test
+    region_name: Headscale's own relay
+    stun_listen_addr: 127.0.0.1:$STUN_PORT
+    private_key_path: $dir/derp_private.key
+    automatically_add_embedded_derp_region: true
+    ipv4: 127.0.0.1
   urls: []
-  paths: [$dir/derp.yaml]
+  paths: []
   auto_update_enabled: false
 disable_check_updates: true
 database:
@@ -75,6 +74,10 @@ log:
 dns:
   magic_dns: false
   override_local_dns: false
+# The policy lives in Headscale's database, so a test can set it (tailnet.sh policy): until then every node reaches
+# every other, as with no policy file.
+policy:
+  mode: database
 unix_socket: $dir/headscale.sock
 unix_socket_permission: "0700"
 EOF

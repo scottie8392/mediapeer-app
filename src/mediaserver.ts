@@ -81,13 +81,16 @@ function sameQuery(query: Query, expected: Query): boolean {
 }
 
 const PAGE_SIZE = 10_000;
+// A file's size, measured 2026-12-19 on the test servers: Emby 4.10 sends it as Size when asked, about 10 bytes an
+// item, for a movie or episode with a real file (a .strm has none). Jellyfin 12.4 ignores Size and sends it only
+// inside MediaSources, which costs 0.9 to 1.7 KB an item on the test clip and 1 to 10 KB on real files. So a
+// Jellyfin read keeps the sizes of the last one by item id, and looks up only the missing ones (Sizes).
 const ITEM_FIELDS: Record<ServerKind, string> = {
-  emby: 'ProviderIds,DateCreated,Path,ProductionYear',
+  emby: 'ProviderIds,DateCreated,Path,ProductionYear,Size',
   jellyfin: 'ProviderIds,DateCreated,Path',
 };
 // Movies and series also bring what the library screen shows. Measured 2026-12-11: Emby 4.10 sends the two ratings
-// only when asked for; Jellyfin 12.4 always sends them and ignores the names. Neither sends a file size without
-// MediaSources, which costs 1 to 10 KB an item, so sizes stay unknown.
+// only when asked for; Jellyfin 12.4 always sends them and ignores the names.
 const DETAIL_FIELDS = ',Genres,CommunityRating,OfficialRating';
 const DISC_TYPES = new Set(['Iso', 'BluRay', 'Dvd']);
 // The version the media server sees in its devices list: package.json's, so it follows each release.
@@ -168,12 +171,24 @@ export function primaryImage(conn: Connection, itemId: string, signal: AbortSign
 // Items under MediaPeer's own folders (its pointers and saved copies), by their path on the server.
 export type Placed = Map<string, string>;
 
+// File sizes a Jellyfin read does not get with its items (ITEM_FIELDS): the ones known from an earlier read of the
+// same server, by item id, and how many of the rest it may look up now. Later reads look up the others.
+export type Sizes = { known: ReadonlyMap<string, number>; lookUpAtMost: number };
+const NO_SIZES: Sizes = { known: new Map(), lookUpAtMost: 0 };
+
+// The sizes a catalog holds, by item id: what the next read of the same server starts from.
+export function sizesIn(catalog: Catalog | undefined): Map<string, number> {
+  const known = new Map<string, number>();
+  for (const items of [catalog?.movies ?? [], catalog?.episodes ?? []]) for (const item of items) if (item.sizeBytes !== undefined) known.set(item.itemId, item.sizeBytes);
+  return known;
+}
+
 export type ReadClient = {
   info(): Promise<ServerInfo>;
   libraries(): Promise<Library[]>;
-  catalog(onlyLibraryIds?: string[], skipUnder?: string): Promise<Catalog>;
+  catalog(onlyLibraryIds?: string[], skipUnder?: string, sizes?: Sizes): Promise<Catalog>;
   // The own server's catalog without the pointers, and the ids of the items under MediaPeer's folders.
-  ownCatalog(skipUnder: string | undefined, placedUnder: string[]): Promise<{ catalog: Catalog; placed: Placed }>;
+  ownCatalog(skipUnder: string | undefined, placedUnder: string[], sizes?: Sizes): Promise<{ catalog: Catalog; placed: Placed }>;
   user(): Promise<{ id: string; name: string }>;
   viewIds(): Promise<string[]>;
   // Of these item ids, the ones the server still lists as a file, asked the same way the catalog is read.
@@ -496,7 +511,33 @@ function reader(conn: Connection, call: Call): ReadClient {
     return libraryIds.filter((id) => views.has(id));
   }
 
-  async function read(onlyLibraryIds: string[] | undefined, skipUnder: string | undefined, placedUnder: string[]): Promise<{ catalog: Catalog; placed: Placed }> {
+  // The items with these ids, asked for IDS_PER_CALL at a time the way the catalog is read, each passed to visit.
+  async function eachById(ids: string[], query: Query, visit: (id: string, item: Record<string, unknown>) => void): Promise<void> {
+    for (let i = 0; i < ids.length; i += IDS_PER_CALL) {
+      const page = await listCall('GET', '/Items', { Ids: ids.slice(i, i + IDS_PER_CALL).join(','), Recursive: true, EnableImages: false, EnableUserData: false, UserId: conn.serverKey ? undefined : conn.userId, ...query });
+      for (const item of isRecord(page) ? list(page.Items).filter(isRecord) : []) if (typeof item.Id === 'string' && item.LocationType !== 'Virtual') visit(item.Id, item);
+    }
+  }
+
+  // On Jellyfin, the sizes it did not send: the known ones, then up to lookUpAtMost of the rest looked up. A .strm,
+  // or a file with no extension, is never looked up: it has no size to find, and would take the place of one that has.
+  async function fillSizes(items: (Movie | Episode)[], { known, lookUpAtMost }: Sizes): Promise<void> {
+    if (conn.kind !== 'jellyfin') return;
+    const missing = new Map<string, Movie | Episode>();
+    for (const item of items) {
+      if (item.sizeBytes !== undefined) continue;
+      const size = known.get(item.itemId);
+      if (size !== undefined) item.sizeBytes = size;
+      else if (item.container && missing.size < lookUpAtMost) missing.set(item.itemId, item);
+    }
+    await eachById([...missing.keys()], { Fields: 'MediaSources' }, (id, raw) => {
+      const item = missing.get(id);
+      const size = sizeOf(raw);
+      if (item && size !== undefined) item.sizeBytes = size;
+    });
+  }
+
+  async function read(onlyLibraryIds: string[] | undefined, skipUnder: string | undefined, placedUnder: string[], sizes: Sizes): Promise<{ catalog: Catalog; placed: Placed }> {
     const takenAt = new Date().toISOString();
     const server = await info();
     // With no user to scope it, the server key reads only the libraries the user sees.
@@ -516,6 +557,7 @@ function reader(conn: Connection, call: Call): ReadClient {
     const rawEpisodes = kept(await items('Episode', parents));
     await hiddenSeries(rawEpisodes, series);
     const episodes = rawEpisodes.flatMap((e) => parseEpisode(e, series) ?? []);
+    await fillSizes([...movies, ...episodes], sizes);
     // Only the shows of the episodes listed: a series of pointers alone stays out.
     const shows = [...new Set(rawEpisodes.map((e) => str(e.SeriesId)))].flatMap((id) => (id && series.get(id)) || []);
     return { catalog: { server, takenAt, movies, episodes, shows }, placed };
@@ -527,8 +569,8 @@ function reader(conn: Connection, call: Call): ReadClient {
       const raw = await call('GET', '/Library/VirtualFolders');
       return list(raw).flatMap((lib) => parseLibrary(conn.kind, lib) ?? []);
     },
-    catalog: async (onlyLibraryIds, skipUnder) => (await read(onlyLibraryIds, skipUnder, [])).catalog,
-    ownCatalog: (skipUnder, placedUnder) => read(undefined, skipUnder, placedUnder),
+    catalog: async (onlyLibraryIds, skipUnder, sizes = NO_SIZES) => (await read(onlyLibraryIds, skipUnder, [], sizes)).catalog,
+    ownCatalog: (skipUnder, placedUnder, sizes = NO_SIZES) => read(undefined, skipUnder, placedUnder, sizes),
     async user() {
       const raw = await call('GET', conn.userId ? `/Users/${conn.userId}` : '/Users/Me');
       if (!isRecord(raw) || typeof raw.Id !== 'string') throw new MediaServerError(`${conn.kind} did not say which user this token belongs to`);
@@ -537,10 +579,7 @@ function reader(conn: Connection, call: Call): ReadClient {
     viewIds,
     async listed(ids) {
       const found = new Set<string>();
-      for (let i = 0; i < ids.length; i += IDS_PER_CALL) {
-        const page = await listCall('GET', '/Items', { Ids: ids.slice(i, i + IDS_PER_CALL).join(','), Recursive: true, EnableImages: false, EnableUserData: false, UserId: conn.serverKey ? undefined : conn.userId });
-        for (const item of isRecord(page) ? list(page.Items).filter(isRecord) : []) if (typeof item.Id === 'string' && item.LocationType !== 'Virtual') found.add(item.Id);
-      }
+      await eachById(ids, {}, (id) => found.add(id));
       return found;
     },
   };
@@ -608,7 +647,6 @@ function policyFields(p: UserPolicy): Record<string, unknown> {
 }
 
 function parseMovie(raw: Record<string, unknown>): Movie {
-  const source = list(raw.MediaSources)[0];
   return {
     kind: 'movie',
     itemId: raw.Id as string,
@@ -617,10 +655,17 @@ function parseMovie(raw: Record<string, unknown>): Movie {
     ids: pickIds(providerIds(raw), ['tmdb', 'imdb']),
     dateAdded: isoDate(raw.DateCreated),
     isDisc: isDisc(raw),
-    sizeBytes: num(raw.Size) ?? (isRecord(source) ? num(source.Size) : undefined),
+    sizeBytes: sizeOf(raw),
     container: containerOf(str(raw.Path)),
     ...parseDetails(raw),
   };
+}
+
+// A file's size in bytes: Emby's Size, or the first media source's, as Jellyfin sends it (ITEM_FIELDS).
+function sizeOf(raw: Record<string, unknown>): number | undefined {
+  const source = list(raw.MediaSources)[0];
+  const size = num(raw.Size) ?? (isRecord(source) ? num(source.Size) : undefined);
+  return size !== undefined && size > 0 ? size : undefined;
 }
 
 function parseShow(raw: Record<string, unknown>): Show {
@@ -640,6 +685,7 @@ function parseEpisode(raw: Record<string, unknown>, shows: Map<string, Show>): E
   const episode = int(raw.IndexNumber);
   if (season === undefined || episode === undefined) return undefined;
   const end = int(raw.IndexNumberEnd);
+  const sizeBytes = sizeOf(raw);
   return {
     kind: 'episode',
     itemId: raw.Id as string,
@@ -650,6 +696,7 @@ function parseEpisode(raw: Record<string, unknown>, shows: Map<string, Show>): E
     title: str(raw.Name),
     dateAdded: isoDate(raw.DateCreated),
     isDisc: isDisc(raw),
+    ...(sizeBytes !== undefined && { sizeBytes }),
     container: containerOf(str(raw.Path)),
   };
 }

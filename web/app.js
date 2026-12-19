@@ -1,3 +1,4 @@
+import { blankGroup } from './group.js';
 import { blankFeedback, feedbackDialog, feedbackFoot, feedbackIssue, feedbackReady } from './feedback.js';
 import { releaseDialog, releaseTarget } from './kept.js';
 import { libraryResults, seasonDialog, sortsFor } from './library.js';
@@ -6,7 +7,7 @@ import { placePicks } from './settings.js';
 import { running } from './jobs.js';
 import { phaseOf, pickedLibraries, READY, stepIn } from './setup.js';
 import { posterLoader } from './posters.js';
-import { ARR_NAMES, friendName, posterImg, posterMark, serverLabel } from './ui.js';
+import { ARR_NAMES, friendName, nameOf, posterImg, posterMark, serverLabel } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const s = initialState();
@@ -142,27 +143,29 @@ async function once(key, path) {
   render();
 }
 
-// A light check of the link to the friend (src/link.ts), in seconds. key: what it is for ('friend' once paired).
-async function checkLink(key, body = {}) {
-  if (s.link?.key === key && s.link.checking) return;
-  s.link = { key, checking: true, result: null };
+// A light check of the link to a friend (src/link.ts), in seconds, kept in s.links by their id.
+async function checkLink(id) {
+  if (s.links[id]?.checking) return;
+  const link = (s.links[id] = { checking: true, result: null });
   render();
   try {
-    const result = await api('api/link/check', body);
-    if (s.link?.key === key) s.link = { key, checking: false, result, at: Date.now() };
-    if (key === 'friend' && result.state === 'ok') syncInBackground();
+    const result = await api('api/link/check', { friend: id });
+    if (s.links[id] === link) s.links[id] = { checking: false, result, at: Date.now() };
+    if (result.state === 'ok') syncInBackground(id);
   } catch (e) {
-    if (s.link?.key === key) s.link = { key, checking: false, result: null };
+    if (s.links[id] === link) s.links[id] = { checking: false, result: null };
     s.error = e.message;
   }
   render();
 }
 
+const friendById = (id) => s.view?.friends.find((f) => f.id === id);
+
 // The link is up but the last sync did not reach the friend: a new one reads their library, while the page goes on.
 // A sync started at pairing is still under way while the view says null, so none is started then.
 let syncing = false;
-function syncInBackground() {
-  if (syncing || s.view?.friend.online !== false) return;
+function syncInBackground(id) {
+  if (syncing || friendById(id)?.online !== false) return;
   syncing = true;
   api('api/sync', {})
     .catch(() => undefined)
@@ -175,17 +178,19 @@ function syncInBackground() {
 function load() {
   if (!s.view || s.auth?.state !== 'in') return;
   const phase = phaseOf(s.view);
-  if (phase === 'add' && stepIn(phase, s.wiz.step) === 4 && s.link?.key !== 'friend') checkLink('friend');
+  const first = s.view.friends[0];
+  if (phase === 'add' && stepIn(phase, s.wiz.step) === 4 && first && !s.links[first.id]) checkLink(first.id);
   // Setup's last step: whose hearts count needs the users; Radarr and Sonarr are looked for once.
   if (s.wiz.keeping) {
     once('users', 'api/users');
     findArrs();
   }
-  // Home says why the friend can't be reached, not only that the last sync could not: checked once a visit.
-  if (phase === 'app' && s.route === 'home' && s.view.friend.online === false && !s.link) checkLink('friend');
+  // Home says why a friend can't be reached, not only that the last sync could not: each checked once a visit.
+  if (phase === 'app' && s.route === 'home') for (const f of s.view.friends) if (f.online === false && !s.links[f.id]) checkLink(f.id);
   if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
   if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
   if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
+  if (phase === 'app' && s.route === 'settings' && s.view.friends.length) once('duplicates', 'api/duplicates');
   if (phase === 'app' && s.route === 'library') once('library', 'api/library');
 }
 
@@ -209,10 +214,14 @@ async function findServer() {
 async function refresh() {
   clearTimeout(pollTimer);
   try {
-    const wasOffline = s.view?.friend.online === false;
+    const before = s.view?.friends ?? [];
+    const offline = new Set(before.filter((f) => f.online === false).map((f) => f.id));
     const first = !s.view;
     s.view = await api('api/view');
-    if (wasOffline && s.view.friend.online === true) s.posters.retryNow();
+    s.viewAt = Date.now();
+    // A friend came back: the posters that failed go again now.
+    if (s.view.friends.some((f) => f.online === true && offline.has(f.id))) s.posters.retryNow();
+    if (!first) friendsJoined(before);
     jobsEnded(first);
     // Setup's last step shows while Add runs, also when the page opens then, and stays until its Continue, also through a
     // reload in this tab.
@@ -228,6 +237,18 @@ async function refresh() {
   schedule();
 }
 
+// A friend who typed in a code made here: the code is used, so Connect another friend closes. The first friend joining
+// moves setup on, as before.
+function friendsJoined(before) {
+  const known = new Set(before.map((f) => f.id));
+  const joined = s.view.friends.filter((f) => !known.has(f.id));
+  if (!joined.length) return;
+  s.code = null;
+  s.wiz.role = null;
+  s.open.delete('connect');
+  toast(`${joined.map(nameOf).join(' and ')} connected.`);
+}
+
 // A job that ended since the last read: its failure is shown, and the page moves on as the work's own call used to.
 // Jobs that ended before this page opened are old news.
 function jobsEnded(first) {
@@ -235,10 +256,32 @@ function jobsEnded(first) {
     if (job.state === 'running' || s.seenJobs.has(job.id)) continue;
     s.seenJobs.add(job.id);
     if (first) continue;
+    if (job.kind === 'group') {
+      // The group's screens show their own outcome in place: the error in the card, or a toast and fresh fields.
+      if (job.state === 'failed') s.group.error = job.error || 'That did not finish. Try again.';
+      else {
+        toast(s.group.doneText ?? 'Done.');
+        s.group = { ...blankGroup(), mode: s.group.mode };
+        s.library = null;
+      }
+      continue;
+    }
+    if (job.kind === 'pair') {
+      // A link that can't work shows the step that failed, with its fix, under the code; the friend joining says the rest.
+      if (job.state === 'failed' && job.link) s.links.code = { checking: false, result: job.link };
+      else if (job.state === 'failed') s.error = job.error || 'That did not finish. Try again.';
+      else {
+        delete s.links.code;
+        s.wiz.code = '';
+        s.open.delete('connect');
+      }
+      continue;
+    }
     if (job.state === 'failed') {
       s.error = job.error || 'That did not finish. Try again.';
       // A failed Add goes back to Ready, with Add to try again.
       if (job.kind === 'add') keeping(false);
+      if (job.kind === 'remove') s.removing = null;
     } else if (job.kind === 'add' && s.wiz.keeping) {
       // Setup's last step stays until its Continue; it says the titles are in.
     } else if (job.kind === 'add') {
@@ -253,6 +296,11 @@ function jobsEnded(first) {
       s.confirmUnhook = false;
       s.library = null;
       toast(`Taken out of your ${serverLabel(s)}. Saved copies stayed.`);
+    } else if (job.kind === 'remove') {
+      const name = s.removing ? nameOf(s.removing) : 'Your friend';
+      toast(`${name} removed.${s.view.titles.writing ? ` The titles only they had are out of your ${serverLabel(s)}.` : ''}`);
+      s.removing = null;
+      s.library = null;
     }
   }
 }
@@ -352,18 +400,23 @@ async function findArr(which) {
   }
 }
 
+// A press: its button says what it is doing, and from the first second counts the seconds, until the work ends.
 async function run(key, work) {
   if (s.busy) return;
   s.busy = key;
+  s.busySince = Date.now();
   s.error = null;
   failed.clear();
   render();
+  const tick = setInterval(render, 1000);
   try {
     await work();
   } catch (e) {
     s.error = e.message;
   } finally {
+    clearInterval(tick);
     s.busy = null;
+    s.busySince = null;
     render();
   }
 }
@@ -423,7 +476,88 @@ async function copyText(text) {
   toast('Copied');
 }
 
+// Group work that runs as the group job (src/groupRun.ts): the call answers at once, the view follows the job.
+function groupJob(key, path, body, doneText) {
+  return run(key, async () => {
+    s.group.error = null;
+    s.group.doneText = doneText;
+    try {
+      await api(path, body, true);
+    } catch (e) {
+      s.group.error = e.message;
+    }
+    await refresh();
+  });
+}
+
+// A group call whose error shows in the group's card.
+function groupCall(key, work) {
+  return run(key, async () => {
+    s.group.error = null;
+    try {
+      await work();
+    } catch (e) {
+      s.group.error = e.message;
+    }
+    await refresh();
+  });
+}
+
+const groupActions = {
+  'group-mode': (el) => Object.assign(s.group, { mode: el.dataset.mode, error: null, preview: null }),
+  'group-preview': () => groupCall('group-preview', async () => (s.group.preview = await api('api/group/preview', { code: s.group.code.trim() }))),
+  'group-cancel': () => Object.assign(s.group, { preview: null, error: null }),
+  'group-join': () => groupJob('group-join', 'api/group/join', { code: s.group.code.trim(), consent: true }, "You're in the group. The members' titles are on their way."),
+  'group-offer-join': (el) => groupJob('group-join', 'api/group/join', { from: el.dataset.from, consent: true }, "You're in the group. Nothing in your libraries changed."),
+  'group-offer-decline': (el) => groupCall('group-decline', () => api('api/group/offers/decline', { from: el.dataset.from })),
+  // The link opens in a new tab by itself; the step ticks when the person comes back to this page.
+  'group-open': (el) => void (s.group.pendingStep = el.dataset.step),
+  'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: s.group.email.trim() || undefined, password: s.group.password || undefined }, 'Your group is ready. MediaPeer forgot the access token: you can delete it in Tailscale.'),
+  'group-invite': () => groupCall('group-invite', async () => (s.group.invite = await api('api/group/invite', {}))),
+  'group-invite-close': () => (s.group.invite = null),
+  'group-remove-ask': async (el) => {
+    const id = el.dataset.member;
+    const asked = (s.group.removal = { id, counts: null });
+    render();
+    try {
+      const counts = await api(`api/group/members/${encodeURIComponent(id)}/removal`);
+      if (s.group.removal === asked) s.group.removal = { ...asked, counts };
+    } catch (e) {
+      s.group.removal = null;
+      s.group.error = e.message;
+    }
+    render();
+  },
+  'group-remove-cancel': () => (s.group.removal = null),
+  'group-remove': (el) => groupJob('group-remove', 'api/group/remove', { member: el.dataset.member }, 'Removed from the group. Everyone sees that you did it.'),
+  'group-admin-ask': (el) => (s.group.makeAdmin = el.dataset.member),
+  'group-admin-cancel': () => (s.group.makeAdmin = null),
+  'group-admin': (el) =>
+    groupCall('group-admin', async () => {
+      await api('api/group/admins', { member: el.dataset.member });
+      s.group.makeAdmin = null;
+      toast('Done. They are a group admin now.');
+    }),
+  'group-leave-ask': () => (s.group.leaving = true),
+  'group-leave-cancel': () => Object.assign(s.group, { leaving: false, handTo: '' }),
+  'group-leave': () => groupJob('group-leave', 'api/group/leave', s.group.handTo ? { handTo: s.group.handTo } : { withoutAdmin: true }, 'You left the group.'),
+  'group-reveal-ask': () => (s.group.revealAsk = true),
+  'group-reveal-cancel': () => (s.group.revealAsk = false),
+  'group-reveal': () => groupCall('group-reveal', async () => Object.assign(s.group, { login: await api('api/group/account/reveal', {}), revealAsk: false })),
+  'group-hide': () => (s.group.login = null),
+  'group-edit': () => Object.assign(s.group, { editing: true, login: null, password: '' }),
+  'group-edit-cancel': () => Object.assign(s.group, { editing: false, password: '' }),
+  'group-account': () =>
+    groupCall('group-account', async () => {
+      await api('api/group/account', { email: s.group.email.trim() || s.view.group?.account || '', password: s.group.password });
+      Object.assign(s.group, { editing: false, password: '' });
+      toast('Saved on this server.');
+    }),
+  'group-move': () => groupJob('group-move', 'api/group/move', { token: s.group.token.trim() }, 'The group moved. Members who were offline need a new invite from you.'),
+};
+
 const actions = {
+  ...groupActions,
   next: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) + 1),
   back: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) - 1),
   pick: (el) => {
@@ -443,21 +577,17 @@ const actions = {
   link: () => linkServer('link'),
   adopt: () => linkServer('adopt', s.wiz.adopt.id),
   'adopt-back': () => (s.wiz.adopt = null),
-  // Connect checks the link first (POST /api/pair/redeem): its steps show while it runs, and the one that failed stays.
+  // Connect answers at once and reaches the friend as the pair job (POST /api/pair/redeem): the link's steps and the
+  // tries show while it runs, and a step that failed stays with its fix. On Sharing, Connect another friend closes when
+  // the friend joins; in setup the next step shows.
   redeem: () =>
     run('redeem', async () => {
-      s.link = { key: 'code', checking: true, result: null };
-      render();
+      delete s.links.code;
       try {
-        const { friend } = await api('api/pair/redeem', { code: s.wiz.code.trim() });
-        s.link = null;
-        toast(`Connected with ${friend}.`);
+        await api('api/pair/redeem', { code: s.wiz.code.trim() }, true);
       } catch (e) {
-        if (!e.json?.link) {
-          s.link = null;
-          throw e;
-        }
-        s.link = { key: 'code', checking: false, result: e.json.link };
+        if (!e.json?.link) throw e;
+        s.links.code = { checking: false, result: e.json.link };
       }
       await refresh();
     }),
@@ -490,7 +620,7 @@ const actions = {
       await refresh();
       if (failed && s.view?.folders.state === 'found') throw failed;
     }),
-  'link-check': () => checkLink('friend'),
+  'link-check': (el) => checkLink(el.dataset.friend),
   recheck: () =>
     run('recheck', async () => {
       await api('api/sync', {}, true);
@@ -609,12 +739,51 @@ const actions = {
       toast(el.dataset.answer === 'yes' ? 'Asked for it. It downloads in the background.' : 'OK. MediaPeer lets it go.');
       await refresh();
     }),
+  // Fill with Sonarr on a missing episode: the row shows what Sonarr said, yes or no.
+  fill: (el) =>
+    run(`fill:${el.dataset.key}`, async () => {
+      const fill = await api('api/fill', { itemKey: el.dataset.key });
+      if (fill.state === 'asked') toast('Asked Sonarr. It looks for the episode in the background.');
+      await refresh();
+    }),
   fold: (el) => (s.open.has(el.dataset.key) ? s.open.delete(el.dataset.key) : s.open.add(el.dataset.key)),
   move: () =>
     run('move', async () => {
       await api('api/titles/move', placePicks(s), true);
       await refresh();
     }),
+  // Remove…: the confirm counts what goes (GET /api/friends/<id>/removal) before Remove can be pressed.
+  'remove-ask': async (el) => {
+    const friend = s.view.friends.find((f) => f.id === el.dataset.friend);
+    if (!friend) return;
+    const asked = (s.removal = { id: friend.id, name: friend.name, counts: null });
+    render();
+    try {
+      const counts = await api(`api/friends/${encodeURIComponent(friend.id)}/removal`);
+      if (s.removal === asked) s.removal = { ...asked, counts };
+    } catch (e) {
+      if (s.removal === asked) s.removal = null;
+      s.error = e.message;
+    }
+    render();
+  },
+  'remove-cancel': () => (s.removal = null),
+  remove: () =>
+    run('remove', async () => {
+      if (!s.removal) return;
+      const { id, name } = s.removal;
+      await api('api/friends/remove', { friend: id }, true);
+      s.removing = { id, name };
+      s.removal = null;
+      await refresh();
+    }),
+  'connect-open': () => {
+    s.open.add('connect');
+    s.wiz.role = s.code && s.view.invite ? 'first' : null;
+    s.wiz.code = '';
+    delete s.links.code;
+  },
+  'connect-close': () => s.open.delete('connect'),
   'unhook-ask': () => (s.confirmUnhook = true),
   'unhook-cancel': () => (s.confirmUnhook = false),
   unhook: () =>
@@ -631,7 +800,7 @@ const actions = {
     s.shown = PAGE;
   },
   'clear-filters': () => {
-    s.filters = { ...s.filters, q: '', genre: '', decade: '', kid: false };
+    s.filters = { ...s.filters, q: '', genre: '', decade: '', kid: false, from: '' };
     s.shown = PAGE;
   },
   'welcome-close': () => (s.welcome = false),
@@ -643,6 +812,28 @@ const actions = {
     return credCall('setup', 'api/auth/setup', { user: s.cred.user.trim(), password: s.cred.password }, loggedIn);
   },
   login: () => credCall('login', 'api/auth/login', { user: s.cred.user.trim(), password: s.cred.password }, loggedIn),
+  forgot: () => {
+    s.forgot = 'ask';
+    s.cred = blankCred(s.cred.user);
+  },
+  'forgot-back': () => {
+    s.forgot = null;
+    s.cred = blankCred();
+  },
+  'forgot-send': () =>
+    credCall('forgot-send', 'api/auth/forgot', {}, () => {
+      s.forgot = 'code';
+      toast("A code is in MediaPeer's log.");
+    }),
+  recover: () => {
+    s.cred.error = s.cred.code.trim() ? newPasswordProblem() : 'Type the code from the log.';
+    if (s.cred.error) return;
+    return credCall('recover', 'api/auth/recover', { code: s.cred.code, password: s.cred.password }, async () => {
+      s.forgot = null;
+      await loggedIn();
+      toast(`Password changed. Your username is ${s.auth.user}. Anywhere else you were logged in is logged out.`);
+    });
+  },
   password: () => {
     s.cred.error = s.cred.current ? newPasswordProblem() : 'Type your current password.';
     if (s.cred.error) return;
@@ -788,6 +979,9 @@ document.addEventListener('change', (e) => {
   } else if (d.wshare !== undefined) {
     s.wiz.share = el.checked ? [...s.wiz.share, d.wshare] : s.wiz.share.filter((id) => id !== d.wshare);
     render();
+  } else if (d.g !== undefined) {
+    s.group[d.g] = el.value;
+    render();
   } else if (d.w) {
     s.wiz[d.w] = el.value;
     if (el.tagName === 'SELECT') render();
@@ -807,6 +1001,10 @@ document.addEventListener('input', (e) => {
     s.filters = { ...s.filters, q: el.value };
     s.shown = PAGE;
     renderResults();
+  } else if (el.dataset.g !== undefined) {
+    s.group[el.dataset.g] = el.value;
+    // A token pasted in full is enough: the button needs no extra look.
+    if (el.dataset.g === 'token') render();
   } else if (el.dataset.w && el.tagName === 'INPUT') {
     s.wiz[el.dataset.w] = el.value;
   } else if (el.dataset.c) {
@@ -847,12 +1045,21 @@ $('release').addEventListener('close', () => {
   render();
 });
 
+// Back from a site the group's start page opened: that step is done (web/group.js, startPage).
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !s.group.pendingStep) return;
+  s.group.opened = { ...s.group.opened, [s.group.pendingStep]: true };
+  s.group.pendingStep = null;
+  render();
+});
+
 window.addEventListener('hashchange', () => {
   if (!s.view) return;
   s.route = routeOf(s.view, location.hash);
   s.error = null;
   failed.clear();
   s.confirmUnhook = false;
+  s.removal = null;
   s.place = null;
   s.arrForm = null;
   s.accessError = null;

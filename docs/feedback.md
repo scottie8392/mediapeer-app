@@ -1,6 +1,6 @@
 # Send feedback or a bug from the page (2026-12-12)
 
-Asked for after step 4: a way to send feedback or report a bug from the page.
+A way to send feedback or report a bug from the page.
 
 ## How it works
 
@@ -25,11 +25,10 @@ This is what self-hosted apps like Radarr and Sonarr do. MediaPeer sends nothing
 The details are built on the server by `GET /api/feedback/details`, so the page can't add more than this list:
 
 - MediaPeer version (package.json), Node version, OS platform
-- media server kind and version, and the friend's server kind and version if known
+- media server kind and version, and each friend's server kind and version if known
 - state words only:
   - linked or not
-  - paired or not
-  - friend online or offline
+  - how many friends, and how many the last sync reached (online), did not reach (offline) or has not asked yet
   - write mode on or off
   - Radarr and Sonarr set up or not
   - quick check seconds

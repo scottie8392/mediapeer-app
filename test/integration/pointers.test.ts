@@ -10,6 +10,7 @@ import type { Catalog, Episode, Movie, ServerKind } from '../../src/domain.ts';
 import { authenticate } from '../../src/mediaserver.ts';
 import { readSharedCatalog, sharedIndex } from '../../src/resolver.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
+import { asFriend } from '../fakes/friend.ts';
 
 const run = promisify(execFile);
 const SERVERS = new URL('../servers/', import.meta.url).pathname;
@@ -164,7 +165,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         const stored = ours.store.get('setup');
         assert.ok(stored.state === 'linked' && stored.apiKey === keys[0]!.AccessToken);
         await get('/Library/VirtualFolders', keys[0]!.AccessToken);
-        ours.store.put({ pairing: { state: 'paired', peer: { name: 'Friend', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+        ours.store.put({ friends: [asFriend({ name: 'Friend', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
 
         const familyAtHook = plantInFamily('Planted A');
         const hooked = await ours.call('POST', '/api/write-mode', { movieLibraryId: lib('Movies').id, tvLibraryId: lib('Shows').id });
@@ -210,6 +211,8 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         const again = await ours.call('POST', '/api/sync');
         assert.deepEqual(again.body.pointers, { ok: true, written: 0, rewritten: 0, removed: 0, refused: [], scanned: false }, 'scanned-in pointers do not count as owned');
         assert.ok(!ours.store.get('ownCatalog')!.movies.some((m) => m.title === 'Inception'));
+        const clip = readFileSync(join(CACHE, 'run', kind, 'media', 'Movies', 'The Matrix (1999) [tmdbid-603]', 'The Matrix (1999).mkv'));
+        assert.equal(ours.store.get('ownCatalog')!.movies.find((m) => m.ids.tmdb === '603')?.sizeBytes, clip.length, "your own file's size, as the server knows it");
 
         await ours.close();
         ours = await startMediaPeer('Ours', { pointers, dir: dataDir, playBase: 'http://tower2:8788' });

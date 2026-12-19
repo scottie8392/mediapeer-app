@@ -1,6 +1,6 @@
 {
   "name": "mediapeer",
-  "version": "0.5.0-beta.8",
+  "version": "0.5.0-beta.9",
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
   },
   "scripts": {
     "start": "node src/cli.ts serve",
-    "test": "node --test --test-timeout=60000 \"test/unit/**/*.test.ts\" \"test/web/**/*.test.ts\"",
-    "test:integration": "node --test --test-concurrency=1 \"test/integration/**/*.test.ts\"",
+    "test": "test/memcap.sh --mb 4096 --secs 900 --name 'npm test' -- node --test --test-concurrency=8 --test-timeout=60000 \"test/unit/**/*.test.ts\" \"test/web/**/*.test.ts\"",
+    "test:integration": "test/memcap.sh --mb 6144 --secs 5400 --name 'npm run test:integration' -- node --test --test-concurrency=1 \"test/integration/**/*.test.ts\"",
     "typecheck": "npx -y -p typescript@5.9 -p @types/node@22 -c 'tsc -p . --typeRoots \"$(dirname \"$(dirname \"$(command -v tsc)\")\")/@types\"'"
   }
 }

@@ -4,7 +4,8 @@ import type { PeerSeen, Tailscale, TailscaleState } from '../../src/tailscale.ts
 
 // A Tailscale node without tailscaled: its state, its peers by address and which of them answer a ping are whatever
 // the test sets. calls: each login, logout, peer and ping asked of it, in order.
-export function fakeTailscale(initial: TailscaleState, opts: { peers?: Record<string, PeerSeen>; pings?: Set<string> } = {}) {
+// join: what joining a network with a key does, by default running at a new address; peerList: what peers() answers.
+export function fakeTailscale(initial: TailscaleState, opts: { peers?: Record<string, PeerSeen>; pings?: Set<string>; join?: (key: string) => TailscaleState; peerList?: string[] } = {}) {
   let now = initial;
   const calls: string[] = [];
   const peers = opts.peers ?? {};
@@ -23,6 +24,11 @@ export function fakeTailscale(initial: TailscaleState, opts: { peers?: Record<st
       if (now.state === 'needs-login') now = { state: 'needs-login', loginUrl: 'https://login.tailscale.com/a/abc123' };
       return now;
     },
+    join: async (key) => {
+      calls.push(`join ${key}`);
+      return (now = opts.join ? opts.join(key) : { state: 'running', address: '100.70.0.1', name: 'mediapeer', deviceId: 'n1' });
+    },
+    peerIps: async () => opts.peerList ?? [],
     logout: async () => {
       calls.push('logout');
       return (now = { state: 'needs-login' });

@@ -4,10 +4,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ServerKind } from '../../src/domain.ts';
-import { carried } from '../../src/carry.ts';
+import { applyCarries, carried } from '../../src/carry.ts';
 import { checkRequest, WriteRefused } from '../../src/mediaserver.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import { LIBS, rawMovie, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem } from '../fakes/mediaServer.ts';
 
@@ -26,7 +26,7 @@ async function scenario(kind: ServerKind) {
   const alex = await startMediaPeer('Alex', { pointers: { root: join(dir, 'pointers'), rootOnServer: ON_SERVER }, dir: join(dir, 'data') });
   const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const pointerItem = (title: string, year: number, tmdb: string): FakeItem => {
     const relPath = alex.store.pointers().find((p) => p.itemKey === `movie:tmdb:${tmdb}`)!.relPath;
@@ -164,4 +164,28 @@ test("an exact carry (a copy going back to streaming) writes the copy's heart as
   const newer = { ...none, positionTicks: 100, lastPlayed: LATER };
   assert.deepEqual(carried({ ...stale, lastPlayed: EARLIER }, newer, true), { ...newer, favorite: true }, 'played later where it goes: its play stays, the heart is the copy\'s');
   assert.equal(carried({ ...none, favorite: true }, { ...none, favorite: true }, true), undefined, 'nothing to change');
+});
+
+// Your server is untouched: a carry may add a heart or progress to your own file of a title, never take a heart away
+// or reset progress you have. Only the pointer MediaPeer wrote gets a copy's data exactly as it was (un-hearted too).
+test('an exact carry never takes a heart or progress from your own file; only the pointer gets the copy\'s data as it is', async () => {
+  const unhearted = { favorite: false, played: false, playCount: 0, positionTicks: 0 };
+  const carry = { itemKey: 'movie:tmdb:949', fromItemId: 'copy', users: [{ userId: 'u1', data: unhearted }], takenAt: new Date().toISOString(), exact: true as const };
+  const yours = { favorite: true, played: true, playCount: 2, positionTicks: 4_000, lastPlayed: EARLIER };
+  const onPointer = { favorite: true, played: false, playCount: 0, positionTicks: 9_000 };
+  const data = new Map<string, typeof yours | typeof onPointer>([['own-file', yours], ['pointer', onPointer]]);
+  const writes: [string, unknown][] = [];
+  const client = {
+    userIds: async () => ['u1'],
+    userData: async (_u: string, id: string) => data.get(id),
+    setUserData: async (_u: string, id: string, next: unknown) => void writes.push([id, next]),
+  };
+  const store = { carries: { all: () => [carry], drop: () => undefined } } as never;
+  const own = { movies: [{ kind: 'movie', itemId: 'own-file', title: 'Heat', year: 1995, ids: { tmdb: '949' }, dateAdded: EARLIER, isDisc: false }], episodes: [], series: [] } as never;
+  await applyCarries(store, () => client, own, new Date(), [{ itemKey: 'movie:tmdb:949', itemId: 'pointer' }]);
+  assert.deepEqual(writes, [['pointer', { ...onPointer, favorite: false, positionTicks: 0 }]], 'your own file is left as it is');
+
+  // A plain carry onto your file adds, and never lowers: a later position on the old item, a heart; your played stays.
+  const added = carried({ favorite: true, played: false, playCount: 1, positionTicks: 100, lastPlayed: LATER }, { favorite: false, played: true, playCount: 3, positionTicks: 5_000, lastPlayed: EARLIER })!;
+  assert.deepEqual(added, { favorite: true, played: true, playCount: 3, positionTicks: 5_000, lastPlayed: LATER });
 });

@@ -2,11 +2,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import type { ServerKind } from './domain.ts';
+import type { FriendId, ServerKind } from './domain.ts';
 import { renderDryRunPage } from './dryRunPage.ts';
 import { readOnlyClient } from './mediaserver.ts';
 import { dryRun } from './plan.ts';
 import { serve, UsageError } from './serve.ts';
+
+// The dry-run's one friend: a media server read directly, not a MediaPeer connected with this one.
+const CLI_FRIEND = '00000000' as FriendId;
 
 const USAGE = `Usage:
   mediapeer serve
@@ -22,6 +25,8 @@ const USAGE = `Usage:
   mediapeer folders-check
   mediapeer pair-code
   mediapeer pair-redeem --code CODE
+  mediapeer friends
+  mediapeer remove-friend --friend ID
   mediapeer sync
   mediapeer write-mode --movies LIBRARY_ID --tv LIBRARY_ID [--only-keys-file FILE]
   mediapeer unhook
@@ -70,6 +75,16 @@ const ADMIN_COMMANDS: Record<string, AdminCommand> = {
   'folders-check': { method: 'POST', path: '/api/folders/check' },
   'pair-code': { method: 'POST', path: '/api/pair/code' },
   'pair-redeem': { method: 'POST', path: '/api/pair/redeem', options: { code: STRING }, body: (v) => ({ code: v.code }) },
+  friends: { method: 'GET', path: '/api/friends' },
+  'remove-friend': {
+    method: 'POST',
+    path: '/api/friends/remove',
+    options: { friend: STRING },
+    body: (v) => {
+      if (!v.friend) throw new UsageError('--friend is required: the id "mediapeer friends" lists.');
+      return { friend: v.friend };
+    },
+  },
   sync: { method: 'POST', path: '/api/sync' },
   'write-mode': {
     method: 'POST',
@@ -146,7 +161,7 @@ async function dryRunCommand(args: string[]): Promise<void> {
   const own = connection(values['own-kind'], values['own-url'], values['own-key-file'], '--own');
   const friend = connection(values['friend-kind'], values['friend-url'], values['friend-token-file'], '--friend');
   const [ownCatalog, friendCatalog] = await Promise.all([readOnlyClient(own).catalog(), readOnlyClient(friend).catalog()]);
-  const result = dryRun(ownCatalog, friendCatalog, { playBase: values['play-base'] ?? `http://${hostname()}:8788` });
+  const result = dryRun(ownCatalog, [{ id: CLI_FRIEND, catalog: friendCatalog }], { playBase: values['play-base'] ?? `http://${hostname()}:8788` });
 
   const summary =
     `Own ${ownCatalog.server.kind} "${ownCatalog.server.name}": ${ownCatalog.movies.length} movies, ${ownCatalog.episodes.length} episodes. ` +

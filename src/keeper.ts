@@ -1,11 +1,11 @@
 import { lstatSync, realpathSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CopyKind, KeptBecause, Reason, SaveRecord, SaveStatus } from './domain.ts';
+import type { CopyKind, KeptBecause, Reason, RemovedWhy, SaveRecord, SaveStatus } from './domain.ts';
 import { checkFoldersSync, insideRoot, MARKER, Refused } from './pointers.ts';
 import { wantReasons } from './protector.ts';
 import type { Care } from './protector.ts';
 
-// What a copy is for (docs/step4-screens.md, round 3). You saved it, the friend lost it, its file is not MediaPeer's, or
+// What a copy is for (docs/screens.md). You saved it, the friend lost it, its file is not MediaPeer's, or
 // Radarr or Sonarr has it now: kept for good. Otherwise kept while hearted when a heart keeps it, else until watched.
 export function copyKind(record: SaveRecord): CopyKind {
   if (record.by === 'manual' || record.keptBecause !== undefined || record.status.state === 'handed-over') return 'forever';
@@ -19,6 +19,15 @@ export function keepReasons(care: Care, had: Reason[]): Reason[] {
   const reasons = wantReasons(care);
   if (!reasons.includes('watching') && had.includes('watching') && !care.played && !care.stale && !care.released) reasons.push('watching');
   return reasons;
+}
+
+// What let a copy go once nothing keeps it (keepReasons gave none), for Recently removed: Stream instead; else, when it
+// was kept for watching, played or nobody played it for WATCHING_DAYS; else its heart was taken away.
+export function endedBy(care: Care, had: Reason[]): RemovedWhy {
+  if (care.released) return 'stream-instead';
+  if (had.includes('watching') && care.played) return 'watched';
+  if (had.includes('watching') && care.stale) return 'unplayed';
+  return 'unhearted';
 }
 
 // What the friend's MediaPeer said this sync about one of its titles: it has it (true), it does not (false), or
@@ -113,7 +122,7 @@ export function planKeep({ records, care, friend, file }: KeepInput): KeepPlan {
     const forever = (keptBecause: KeptBecause) => plan.forever.push({ ...record, reasons: [], keptBecause, status: saved });
     if (!has) forever('friend-lost');
     else if (!sameFile(facts, saved.bytes, mtimeMs)) forever('file-changed');
-    else if (s.state === 'saved') plan.remove.push({ ...record, status: { state: 'removing', bytes: saved.bytes, savedAt: saved.savedAt, mtimeMs: mtimeMs! } });
+    else if (s.state === 'saved') plan.remove.push({ ...record, status: { state: 'removing', bytes: saved.bytes, savedAt: saved.savedAt, mtimeMs: mtimeMs!, why: endedBy(c, record.reasons) } });
   }
   return plan;
 }

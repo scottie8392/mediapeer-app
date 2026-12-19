@@ -1,27 +1,28 @@
 import type { Roots } from './folders.ts';
 import { fileOf, sameFile, saveFolder } from './keeper.ts';
 import { careClient } from './mediaserver.ts';
-import { askFriend } from './peerClient.ts';
+import type { Friend } from './domain.ts';
 import { careOf, countedUsers, readCare, readSignals } from './protector.ts';
+import { askingFriends } from './sources.ts';
 import type { Store } from './store.ts';
 import { heldOf } from './sync.ts';
 
-// The answer to Stream instead (docs/step4-screens.md, round 6): the copies now on their way back to streaming, or why none is.
+// The answer to Stream instead (docs/screens.md): the copies now on their way back to streaming, or why none is.
 export type ReleaseOutcome = { ok: true; releasing: string[] } | { ok: false; status: 404 | 409 | 503; error: string };
 
 // Stream instead: lets copies in MediaPeer's folder go back to streaming, by the round 3 removal path. Each must be
 // a copy there (not one Radarr or Sonarr manages), nobody counted may heart it, its file must be the one MediaPeer
-// wrote, and the friend's MediaPeer must say now that it has the title; otherwise nothing changes for it. Each one
+// wrote, and a friend's MediaPeer must say now that it has the title; otherwise nothing changes for it. Each one
 // let go is marked removing and no longer kept for good, and its release is kept, so watching does not copy it back
 // (applyReleases). The next quick run removes it. Run it in the lane.
 export async function releaseCopies(store: Store, { pointers, saves }: Roots, keys: string[]): Promise<ReleaseOutcome> {
   const setup = store.get('setup');
-  const pairing = store.get('pairing');
+  const friends = store.get('friends');
   const base = saves && saveFolder(saves.root);
-  if (!pointers || !saves || !base || setup.state !== 'linked' || !setup.apiKey || pairing.state !== 'paired') {
+  if (!pointers || !saves || !base || setup.state !== 'linked' || !setup.apiKey || friends.length === 0) {
     return { ok: false, status: 409, error: 'MediaPeer needs its save folder, a linked server and a paired friend to remove a copy.' };
   }
-  const friend = pairing.peer.name.charAt(0).toUpperCase() + pairing.peer.name.slice(1);
+  const named = (f: Friend) => f.name.charAt(0).toUpperCase() + f.name.slice(1);
   const records = keys.flatMap((key) => store.saves.get(key) ?? []).filter((r) => r.status.state === 'saved' || r.status.state === 'handed-over');
   if (records.length === 0) return { ok: false, status: 404, error: "No copy of that title is in MediaPeer's folder." };
   const refused: ReleaseOutcome[] = [];
@@ -40,24 +41,23 @@ export async function releaseCopies(store: Store, { pointers, saves }: Roots, ke
     else return [{ record: r, saved: s, mtimeMs }];
     return [];
   });
-  let has = new Set<string>();
-  if (candidates.length > 0) {
-    try {
-      has = await askFriend(pairing.peer, candidates.map((c) => c.record.itemKey));
-    } catch {
-      return { ok: false, status: 503, error: `${friend}'s MediaPeer did not answer, so the copy stays for now.` };
-    }
-  }
+  const silent: Friend[] = [];
+  const says = await askingFriends(store, friends, (f) => !silent.includes(f), (f) => void silent.push(f))(candidates.map((c) => c.record.itemKey));
   const releasedAt = new Date().toISOString();
   const releasing: string[] = [];
   for (const { record, saved, mtimeMs } of candidates) {
-    if (!has.has(record.itemKey)) {
-      refuse(409, `${friend} no longer has it, so the copy stays.`);
+    const said = says(record.itemKey);
+    if (said === undefined) {
+      refuse(503, `${silent.map(named).join(' and ')}'s MediaPeer did not answer, so the copy stays for now.`);
+      continue;
+    }
+    if (said === false) {
+      refuse(409, friends.length === 1 ? `${named(friends[0]!)} no longer has it, so the copy stays.` : 'None of your friends has it now, so the copy stays.');
       continue;
     }
     store.releases.put({ itemKey: record.itemKey, releasedAt, position: care.get(record.itemKey)?.position ?? 0 });
     const { keptBecause: _kept, ...rest } = record;
-    store.saves.put({ ...rest, by: 'protected', status: { state: 'removing', bytes: saved.bytes, savedAt: saved.savedAt, mtimeMs } });
+    store.saves.put({ ...rest, by: 'protected', status: { state: 'removing', bytes: saved.bytes, savedAt: saved.savedAt, mtimeMs, why: 'stream-instead' } });
     releasing.push(record.itemKey);
   }
   return releasing.length > 0 ? { ok: true, releasing } : refused[0]!;

@@ -47,7 +47,7 @@ export function parseSaveTarget(body: unknown): { itemKey: string } | { showKey:
 type Settings = { protect: ProtectSettings; save: SaveSettings; access: Access };
 
 export function parseSettings(body: unknown, protect: ProtectSettings, save: SaveSettings, access: Access): Settings {
-  const shape = 'Send {"protect": {"hearted", "watching", "userIds"}, "save": {"enabled", "mode", "limitBytes", "freeFloor", "handoff"}, "access": {"tailscaleOnly"}}; leave out what stays.';
+  const shape = 'Send {"protect": {"hearted", "watching", "userIds"}, "save": {"enabled", "mode", "limitBytes", "freeFloor", "handoff", "fillGaps"}, "access": {"tailscaleOnly"}}; leave out what stays.';
   const part = (v: unknown, keys: string[]) => {
     if (v === undefined) return {};
     if (!isRecord(v) || Object.keys(v).some((k) => !keys.includes(k))) throw new BadRequest(shape);
@@ -55,7 +55,7 @@ export function parseSettings(body: unknown, protect: ProtectSettings, save: Sav
   };
   if (!isRecord(body) || Object.keys(body).some((k) => k !== 'protect' && k !== 'save' && k !== 'access')) throw new BadRequest(shape);
   const p = part(body.protect, ['hearted', 'watching', 'userIds']);
-  const s = part(body.save, ['enabled', 'mode', 'limitBytes', 'freeFloor', 'handoff']);
+  const s = part(body.save, ['enabled', 'mode', 'limitBytes', 'freeFloor', 'handoff', 'fillGaps']);
   const a = part(body.access, ['tailscaleOnly']);
   const flag = (v: unknown, name: string, was: boolean) => {
     if (v === undefined) return was;
@@ -70,6 +70,7 @@ export function parseSettings(body: unknown, protect: ProtectSettings, save: Sav
       limitBytes: save.limitBytes,
       freeFloor: save.freeFloor,
       handoff: flag(s.handoff, 'save.handoff', save.handoff),
+      fillGaps: flag(s.fillGaps, 'save.fillGaps', save.fillGaps),
     },
     access: { tailscaleOnly: flag(a.tailscaleOnly, 'access.tailscaleOnly', access.tailscaleOnly) },
   };

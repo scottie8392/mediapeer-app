@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import type { Catalog, ServerKind } from '../../src/domain.ts';
+import type { Catalog, FriendId, ServerKind } from '../../src/domain.ts';
 import { mediaFolders } from '../../src/folders.ts';
 import { createPeerApp } from '../../src/peerApp.ts';
 import { authenticate, readOnlyClient, setupClient } from '../../src/mediaserver.ts';
@@ -18,6 +18,7 @@ import type { Takeover } from '../../src/serviceUser.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { openStore } from '../../src/store.ts';
 import { parseCatalog } from '../../src/peerClient.ts';
+import { asFriend } from '../fakes/friend.ts';
 
 const run = promisify(execFile);
 const SERVERS = new URL('../servers/', import.meta.url).pathname;
@@ -174,13 +175,13 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       const store = openStore(dir);
       store.put({
         setup: { state: 'linked', kind, url: server.url, serviceUser: second, sharedLibraryIds: [...shared, stale] },
-        pairing: { state: 'paired', peer: { name: 'Friend', url: 'http://127.0.0.1:9', outboundToken: 'unused', inboundTokenHash: sha256(token) } },
+        friends: [asFriend({ name: 'Friend', url: 'http://127.0.0.1:9', outboundToken: 'unused', inboundTokenHash: sha256(token) })],
       });
-      const idle = async () => ({ at: new Date().toISOString(), own: { ok: true as const }, friend: { ok: true as const } });
+      const idle = async () => ({ at: new Date().toISOString(), own: { ok: true as const }, friends: {}, friend: { ok: true as const } });
       const app = createPeerApp(
         store,
         { name: 'it', publicUrl: async () => 'http://127.0.0.1:9', peerPort: 9, playBase: () => 'http://127.0.0.1:9', folders: mediaFolders(store, { from: 'none' }) },
-        { syncNow: idle, progress: () => undefined, quickCheck: async () => undefined, serial: (work) => work(), kickSaver: () => undefined },
+        { syncNow: idle, progress: () => undefined, copies: () => ({ landed: [] }), quickCheck: async () => undefined, serial: (work) => work(), kickSaver: () => undefined },
       );
       await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
       try {
@@ -226,7 +227,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
 
     test('a dry-run from the peer catalog names pointers the standard way and skips the special and the disc', () => {
       const empty: Catalog = { ...peer, movies: [], episodes: [] };
-      const result = dryRun(empty, peer, { playBase: 'http://nas:8788' });
+      const result = dryRun(empty, [{ id: '5a000001' as FriendId, catalog: peer }], { playBase: 'http://nas:8788' });
       const paths = result.pointers.map((p) => p.relPath);
       assert.ok(paths.includes('Movies/The Matrix (1999) [tmdbid-603]/The Matrix (1999).strm'), paths.join('\n'));
       assert.ok(paths.includes('TV/Monk (2002) [tvdbid-78490] [tmdbid-1695]/Season 01/Monk (2002) - S01E03-E04.strm'), paths.join('\n'));
@@ -234,8 +235,8 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.equal(result.counts.episodes, 6);
       assert.equal(result.counts.skipped['disc-image'], 1);
       assert.equal(result.counts.skipped['special-season'], 1);
-      assert.deepEqual(dryRun(own, peer, { playBase: 'http://nas:8788' }).pointers, []);
-      assert.deepEqual(dryRun(peer, own, { playBase: 'http://nas:8788' }).pointers.map((p) => p.relPath), ['Movies/Frozen (2013) [tmdbid-109445]/Frozen (2013).strm']);
+      assert.deepEqual(dryRun(own, [{ id: '5a000001' as FriendId, catalog: peer }], { playBase: 'http://nas:8788' }).pointers, []);
+      assert.deepEqual(dryRun(peer, [{ id: '5a000001' as FriendId, catalog: own }], { playBase: 'http://nas:8788' }).pointers.map((p) => p.relPath), ['Movies/Frozen (2013) [tmdbid-109445]/Frozen (2013).strm']);
     });
   });
 }

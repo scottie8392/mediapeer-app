@@ -6,6 +6,7 @@ import { sha256 } from '../../src/pairing.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeLibrary } from '../fakes/mediaServer.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
+import { asFriend } from '../fakes/friend.ts';
 
 const MUSIC: FakeLibrary = { name: 'Music', itemId: '1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b', guid: '4d0f5a7e-6b8a-4c6e-9b0e-0e6b4c1d2a04', collectionType: 'music' };
 const HOME: FakeLibrary = { name: 'Home', itemId: '2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c', guid: '5d0f5a7e-6b8a-4c6e-9b0e-0e6b4c1d2a05' };
@@ -72,7 +73,7 @@ for (const kind of ['emby', 'jellyfin'] as const) {
       }
       assert.deepEqual(peer.store.get('setup'), setup, 'a refused change changes nothing');
 
-      peer.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(TOKEN) } } });
+      peer.store.put({ friends: [asFriend({ name: 'Sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(TOKEN) })] });
       const auth = { authorization: `Bearer ${TOKEN}` };
       const catalog = async () => (await peer.peer('GET', '/api/peer/catalog', undefined, auth)).body;
       assert.equal((await catalog()).episodes.length, 1);

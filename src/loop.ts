@@ -7,15 +7,16 @@ import { copyKind } from './keeper.ts';
 import { careClient } from './mediaserver.ts';
 import { countedUsers, fingerprint, readCare } from './protector.ts';
 import { startSaver } from './saver.ts';
-import type { Disk, Saver } from './saver.ts';
+import type { Disk, Saver, SaverReport } from './saver.ts';
 import type { Store } from './store.ts';
 import { syncOnce } from './sync.ts';
 
 // The sync loop: a full sync every interval and when asked, the quick check between them, and the lane both run in.
 
-// quickMs: time between quick checks (docs/step4-screens.md, round 5); 0 or none: no quick check. roots: MediaPeer's
+// quickMs: time between quick checks (docs/screens.md); 0 or none: no quick check. roots: MediaPeer's
 // folders as they are now (folders.ts), read at each sync; none: no folders.
-export type LoopOptions = { playBase: () => string; intervalMs: number; quickMs?: number; statfs?: (path: string) => Disk; handoverMs?: number; roots?: () => Roots };
+// beforeSync: runs in the lane before each full sync, as passing the group's log on (groupRun.ts) does.
+export type LoopOptions = { beforeSync?: (report: Report) => Promise<void>; playBase: () => string; intervalMs: number; quickMs?: number; statfs?: (path: string) => Disk; handoverMs?: number; roots?: () => Roots };
 
 const HANDOVER_MS = 120_000;
 const HANDOVER_WINDOW_MS = 30 * 60_000;
@@ -43,11 +44,11 @@ function nextWake(store: Store, now: number, handoverMs: number): number | undef
   return waits.length > 0 ? Math.min(...waits) : undefined;
 }
 
-// The quick check (docs/step4-screens.md, round 5): whether what decides a copy changed on the own server since the read the
+// The quick check (docs/screens.md): whether what decides a copy changed on the own server since the read the
 // last sync acted on. Reads only the own server's hearts, part-watched items and latest plays; writes nothing.
 export async function careChanged(store: Store, pointers: PointerConfig | undefined): Promise<boolean> {
   const setup = store.get('setup');
-  if (store.get('writeMode').state !== 'writing' || !pointers || setup.state !== 'linked' || !setup.apiKey || store.get('pairing').state !== 'paired') return false;
+  if (store.get('writeMode').state !== 'writing' || !pointers || setup.state !== 'linked' || !setup.apiKey || store.get('friends').length === 0) return false;
   const client = careClient({ kind: setup.kind, url: setup.url, token: setup.apiKey });
   const read = await readCare(client, await countedUsers(client, store.get('protectSettings'), setup.serviceUser.id));
   return fingerprint(read) !== store.get('careSeen');
@@ -57,9 +58,11 @@ export async function careChanged(store: Store, pointers: PointerConfig | undefi
 // changed, as after Stream instead. kickSaver: wakes the saver, which starts the first time saved copies have a
 // folder and copies outside the lane, so syncs never wait on a copy.
 // syncNow's report hears where the sync it waits on is; progress is where the full sync under way is, if one is.
+// copies: what the saver is doing, from its memory.
 export type SyncLoop = {
   syncNow(report?: Report): Promise<SyncResult>;
   progress(): Progress | undefined;
+  copies(): SaverReport;
   quickCheck(force?: boolean): Promise<SyncResult | undefined>;
   serial<T>(work: () => Promise<T>): Promise<T>;
   kickSaver(): void;
@@ -93,8 +96,9 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
       run.progress = progress;
       for (const listener of run.listeners) listener(progress);
     };
-    run.result = serial(() => {
+    run.result = serial(async () => {
       run.started = true;
+      await opts.beforeSync?.(tell).catch((err) => console.error(`MediaPeer: group: ${(err as Error).message}`));
       return syncOnce(store, opts.playBase(), roots(), 'full', tell);
     }).finally(() => {
       if (running === run) running = undefined;
@@ -108,10 +112,16 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   };
   // A sync that starts after this call, so it sees what just changed (a pairing, a setting, a landed copy): one still
   // waiting in the lane is joined; one under way is let finish and the next one started. Calls made meanwhile share it.
+  // Meanwhile the one under way reports its own steps, so a wait behind it shows what it is doing.
   const syncNow = async (report?: Report): Promise<SyncResult> => {
-    if (running?.started) {
-      report?.({ step: 'waiting' });
-      await running.result.catch(() => undefined);
+    const under = running?.started ? running : undefined;
+    if (under) {
+      if (report) {
+        under.listeners.add(report);
+        report(under.progress);
+      }
+      await under.result.catch(() => undefined);
+      if (report) under.listeners.delete(report);
     }
     return join(report);
   };
@@ -160,6 +170,7 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   return {
     syncNow,
     progress: () => (running?.started ? { ...running.progress } : undefined),
+    copies: () => saver?.report() ?? { landed: [] },
     quickCheck,
     serial,
     kickSaver,

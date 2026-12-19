@@ -3,9 +3,10 @@ import { FEEDBACK_LINK } from './feedback.js';
 import { foldersFound, foldersStep } from './folders.js';
 import { running, progressBlock } from './jobs.js';
 import { keepStep } from './keep.js';
+import { groupChoice } from './group.js';
 import { linkLines } from './link.js';
-import { signedIn, signInStep, twoWayShare } from './tailscale.js';
-import { arrOn, busyBtn, bytes, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, pill, plural, serverLabel, tooMany, waitLeft } from './ui.js';
+import { twoWayShare } from './tailscale.js';
+import { arrOn, busyBtn, bytes, cap, check, credField, esc, fmt, formError, friendName, kindName, LIB_TYPE, MARK, nameOf, pill, plural, serverLabel, several, tooMany, waitLeft, whoseHtml } from './ui.js';
 
 const STEPS = 8;
 export const READY = 6;
@@ -15,11 +16,15 @@ const PHASE_STEPS = { server: [0, 2], pair: [3, 3], add: [4, 6], app: [0, 0] };
 
 // While Add runs, setup stays on, and its last step shows how far Add is; while Take titles out runs, the page stays on
 // Settings, which shows the same.
+// With no friend and no code out, setup asks to connect: also once the last friend is removed.
 export function phaseOf(view) {
   if (view.server.state === 'needs-server') return 'server';
-  if (view.friend.state === 'unpaired') return 'pair';
-  if (view.friend.state === 'paired' && running(view, 'add')) return 'add';
-  if (view.friend.state === 'paired' && !view.titles.writing && !running(view, 'unhook')) return 'add';
+  // In a group with nobody else yet, setup is done: Home says how to invite someone.
+  if (view.group && view.friends.length === 0) return 'app';
+  const paired = view.friends.length > 0;
+  if (!paired && !view.invite) return 'pair';
+  if (paired && running(view, 'add')) return 'add';
+  if (paired && !view.titles.writing && !running(view, 'unhook')) return 'add';
   return 'app';
 }
 
@@ -32,6 +37,7 @@ export function stepIn(phase, step) {
 }
 
 export function authScreen(s) {
+  if (s.auth.state === 'login' && s.forgot) return forgotScreen(s);
   const first = s.auth.state === 'setup';
   const waiting = waitLeft(s) > 0;
   const fields = first
@@ -44,7 +50,32 @@ export function authScreen(s) {
   <div class="hello">${MARK.replace('class="mark"', 'class="mark big-mark"')}<h1>${first ? 'Choose a login for this page' : 'Log in to MediaPeer'}</h1></div>
   ${first ? '<p class="sub">Anyone who can reach this page can change MediaPeer, so pick a password only you know.</p>' : ''}
   ${fields}${formError(waiting ? tooMany(s) : s.cred.error)}
-  <div class="btns">${button}</div></form></div>`;
+  <div class="btns">${button}</div>
+  ${first ? '' : '<p class="mut"><button type="button" class="linkbtn" data-a="forgot">Forgot your username or password?</button></p>'}</form></div>`;
+}
+
+// Forgot the login: MediaPeer writes a one-time code, and the username, to its log on the server. Reading the log
+// proves this is whoever runs the server.
+function forgotScreen(s) {
+  const head = `<div class="hello">${MARK.replace('class="mark"', 'class="mark big-mark"')}<h1>Forgot your username or password?</h1></div>`;
+  const back = '<button type="button" class="linkbtn" data-a="forgot-back">Back to log in</button>';
+  const waiting = waitLeft(s) > 0;
+  if (s.forgot === 'ask') {
+    return `<div class="scr"><div class="wiz card auth">${head}
+  <p class="sub">MediaPeer will write a one-time code and your username into its log on your server. Only someone who can open your server's Docker page can read it.</p>
+  ${formError(s.cred.error)}
+  <div class="btns">${busyBtn(s, 'forgot-send', 'Put a code in the log', 'Working…', 'data-a="forgot-send"')}</div>
+  <p class="mut">${back}</p></div></div>`;
+  }
+  return `<div class="scr"><form class="wiz card auth" data-form="recover">${head}
+  <ol class="sub"><li>In Unraid, open the <b>Docker</b> tab.</li><li>Click MediaPeer's icon, then <b>Logs</b>.</li><li>Find the newest line with <b>Reset code</b>. Your username is on the same line.</li></ol>
+  <label class="lab" for="a-code">Reset code</label><input class="inp" id="a-code" data-c="code" type="text" value="${esc(s.cred.code)}" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="ABCD-1234" required>
+  <span class="mut">Works once, for 15 minutes.</span>
+  ${credField(s, 'a-pass', 'password', 'New password', 'password', 'new-password', 'At least 10 characters.')}
+  ${credField(s, 'a-again', 'again', 'New password again', 'password', 'new-password')}
+  ${formError(waiting ? tooMany(s) : s.cred.error)}
+  <div class="btns">${busyBtn(s, 'recover', 'Save and log in', 'Saving…', `type="submit"${waiting ? ' disabled' : ''}`)}</div>
+  <p class="mut"><button type="button" class="linkbtn" data-a="forgot-send">Put a new code in the log</button> · ${back}</p></form></div>`;
 }
 
 // Once linked, nothing goes further until the media server sees MediaPeer's folder: pairing would lead to titles
@@ -145,17 +176,19 @@ function usedOn(iso, now) {
   return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(!sameYear && { year: 'numeric' }) });
 }
 
-// With its own Tailscale, MediaPeer signs in first: the pairing code carries its Tailscale address.
+// Setup's connect step is the group's first choice: join one (the default), or start one (docs/groups.md). A group
+// needs MediaPeer's own Tailscale; a MediaPeer without it connects with one friend by a code, as in beta 8, and so can
+// any MediaPeer outside a group from Sharing.
 function pairStep(s) {
-  if (!signedIn(s.view)) return signInStep(s);
+  return s.view.tailscale.state === 'off' ? codeStep(s) : groupChoice(s);
+}
+
+// The connect step of beta 8, by a code: with its own Tailscale, MediaPeer signs in first.
+export function codeStep(s) {
   const w = s.wiz;
-  const role = (id, title, text) =>
-    `<button type="button" class="card choice${w.role === id ? ' on' : ''}" data-a="role" data-role="${id}" aria-pressed="${w.role === id}"><b>${w.role === id ? '● ' : '○ '}${title}</b><span class="mut">${text}</span></button>`;
-  // While Connect runs, the steps of the link check it starts with; when the link can't work, the step that failed.
-  const link = s.link?.key === 'code' ? `<div class="card">${linkLines(s, s.link, 'your friend')}</div>` : '';
-  const join = `<form class="stack" data-form="redeem"><label class="lab" for="w-code">Your friend's code</label><input class="inp" id="w-code" data-w="code" value="${esc(w.code)}" autocomplete="off" spellcheck="false" placeholder="Paste the code here" required>
-  ${link}<div class="btns">${busyBtn(s, 'redeem', s.link?.key === 'code' && !s.link.checking ? 'Try again' : 'Connect', 'Connecting…', 'type="submit"')}</div></form>`;
-  const first = `<div class="card"><span class="mut">Make a code and text it to your friend. It works once and lasts 24 hours. Nothing is added to your ${serverLabel(s)} until they type it in and you say so.</span>
+  const role = (id, title, text) => roleChoice(s, id, title, text);
+  const join = joinForm(s);
+  const first = `<div class="card"><span class="mut">Make a code and text it to your friend. It works once and lasts 24 hours. ${s.view.titles.writing ? `When they type it in, their titles go into the ${serverLabel(s)} libraries you picked before, at the next sync.` : `Nothing is added to your ${serverLabel(s)} until they type it in and you say so.`}</span>
   <div>${busyBtn(s, 'make-code', 'Make my code', 'Making a code…', 'data-a="make-code"')}</div></div>`;
   return `<h1>Connect with a friend</h1><p class="sub">One of you makes a code, the other types it in. Whoever sets up first makes the code.</p>
   ${twoWayShare(s)}
@@ -164,24 +197,46 @@ function pairStep(s) {
   ${w.role === 'join' ? join : w.role === 'first' ? first : ''}`;
 }
 
+// Who types in a code and who makes one: setup's pair step, and Connect another friend on Sharing.
+export const roleChoice = (s, id, title, text) =>
+  `<button type="button" class="card choice${s.wiz.role === id ? ' on' : ''}" data-a="role" data-role="${id}" aria-pressed="${s.wiz.role === id}"><b>${s.wiz.role === id ? '● ' : '○ '}${title}</b><span class="mut">${text}</span></button>`;
+
+// The friend's code. While Connect runs (the pair job), the steps of the link check it starts with, and its tries; when
+// the link can't work, the step that failed.
+export function joinForm(s) {
+  const working = running(s.view, 'pair');
+  const code = working ? { checking: true, result: null } : s.links.code;
+  const link = code ? `<div class="card">${linkLines(s, code, 'your friend')}${working ? progressBlock(s, 'pair', working.progress, working) : ''}</div>` : '';
+  const button = working ? '' : `<div class="btns">${busyBtn(s, 'redeem', code && !code.checking ? 'Try again' : 'Connect', 'Connecting…', 'type="submit"')}</div>`;
+  return `<form class="stack" data-form="redeem"><label class="lab" for="w-code">Your friend's code</label><input class="inp" id="w-code" data-w="code" value="${esc(s.wiz.code)}" autocomplete="off" spellcheck="false" placeholder="Paste the code here" required${working ? ' readonly' : ''}>
+  ${link}${button}</form>`;
+}
+
 // The friend's titles are counted by the first full sync with them, which runs in the background after pairing.
-export const countsIn = (view) => view.friend.state === 'paired' && view.friend.online === true;
+export const countsIn = (view) => view.friends.length > 0 && view.friends.every((f) => f.online === true);
+
+// Setup's connection check is for the friend it connected with: the first.
+const firstCheck = (s) => (s.view.friends[0] ? (s.links[s.view.friends[0].id] ?? null) : null);
 
 // A light check of the link (POST /api/link/check), in seconds: Continue needs only that. The full sync that counts
 // the friend's titles goes on in the background.
-export const linkUp = (s) => countsIn(s.view) || (s.link?.key === 'friend' && !s.link.checking && s.link.result?.state === 'ok');
+export const linkUp = (s) => countsIn(s.view) || (firstCheck(s)?.checking === false && firstCheck(s).result?.state === 'ok');
 
+// The link checked is the first friend's, the one setup connected with; the counts are every friend's.
 function checksStep(s) {
   const v = s.view;
-  const f = esc(friendName(v));
+  const first = v.friends[0];
+  const f = esc(nameOf(first));
+  const fs = whoseHtml(v);
   const t = v.titles;
-  const link = s.link?.key === 'friend' ? s.link : null;
+  const link = firstCheck(s);
   const up = linkUp(s);
   const lines = countsIn(v) && !link?.checking ? check('ok', `${f}'s MediaPeer answered`) : linkLines(s, link, f);
-  const library = !up ? '' : countsIn(v) ? check('ok', `${f} shares ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : check('wait', `Reading ${f}'s library… You can go on meanwhile.`);
+  const shares = `${esc(cap(friendName(v)))} ${several(v) ? 'share' : 'shares'}`;
+  const library = !up ? '' : countsIn(v) ? check('ok', `${shares} ${plural(t.movies, 'movie')} and ${plural(t.shows, 'show')} you don't have (${plural(t.episodes, 'episode')})`) : check('wait', `Reading ${fs} library… You can go on meanwhile.`);
   return `<h1>Checking the connection</h1><p class="sub">Paired with <b>${f}</b>.</p>
   <div class="card"><b>Your side</b>${check('ok', `Your ${serverLabel(s)} is linked`)}${check('ok', `Your ${serverLabel(s)} sees MediaPeer's folder`)}<b>Between you and ${f}</b>${lines}${library}</div>
-  <div class="btns"><button class="btn pri" data-a="next"${up ? '' : ' disabled'}>Continue</button><button class="btn" data-a="link-check"${link?.checking ? ' disabled' : ''}>${link?.checking ? 'Checking…' : 'Check again'}</button></div>`;
+  <div class="btns"><button class="btn pri" data-a="next"${up ? '' : ' disabled'}>Continue</button><button class="btn" data-a="link-check" data-friend="${esc(first.id)}"${link?.checking ? ' disabled' : ''}>${link?.checking ? 'Checking…' : 'Check again'}</button></div>`;
 }
 
 const LIB_NAMES = { movies: [/^movies$/i, /movie|film/i], tvshows: [/^(tv shows|shows|tv)$/i, /show|tv|series/i] };
@@ -205,13 +260,14 @@ const libName = (s, id) => s.libraries?.find((l) => l.id === id)?.name ?? '';
 
 function whereStep(s) {
   const v = s.view;
-  const f = esc(friendName(v));
+  const fs = whoseHtml(v);
+  const FS = cap(whoseHtml(v));
   const sv = serverLabel(s);
   const t = v.titles;
-  if (!s.libraries) return `<h1>Where should ${f}'s titles go?</h1><p class="sub">Reading your ${sv} libraries…</p><div class="btns">${backBtn(s)}</div>`;
+  if (!s.libraries) return `<h1>Where should ${fs} titles go?</h1><p class="sub">Reading your ${sv} libraries…</p><div class="btns">${backBtn(s)}</div>`;
   const picked = pickedLibraries(s);
   const counted = countsIn(v);
-  const reading = `Reading ${f}'s library…`;
+  const reading = `Reading ${fs} library…`;
   const select = (id, field, type) => {
     const libs = s.libraries.filter((l) => l.collectionType === type);
     return `<select class="pick" id="${id}" data-w="${field}">${libs.map((l) => `<option value="${esc(l.id)}"${l.id === picked[field] ? ' selected' : ''}>Into my ${esc(l.name)}</option>`).join('')}</select>`;
@@ -220,10 +276,10 @@ function whereStep(s) {
   const gap = missing.length
     ? `<div class="badbox"><span>Your ${sv} has no ${missing.join(' or ')} library. Make one in ${sv}, then come back to this page.</span></div>`
     : '';
-  return `<h1>Where should ${f}'s titles go?</h1><p class="sub">Mixed into your own libraries, on every TV and phone. They look like your own: nothing marks them.</p>
+  return `<h1>Where should ${fs} titles go?</h1><p class="sub">Mixed into your own libraries, on every TV and phone. They look like your own: nothing marks them.</p>
   <div class="card">
-  <div class="row"><label class="grow" for="w-movies"><b>${f}'s movies</b><br><span class="mut">${counted ? `${plural(t.movies, 'movie')} you don't have` : reading}</span></label>${picked.movieLibraryId ? select('w-movies', 'movieLibraryId', 'movies') : ''}</div>
-  <div class="row"><label class="grow" for="w-tv"><b>${f}'s shows</b><br><span class="mut">${counted ? `${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')} you don't have` : reading}</span></label>${picked.tvLibraryId ? select('w-tv', 'tvLibraryId', 'tvshows') : ''}</div>
+  <div class="row"><label class="grow" for="w-movies"><b>${FS} movies</b><br><span class="mut">${counted ? `${plural(t.movies, 'movie')} you don't have` : reading}</span></label>${picked.movieLibraryId ? select('w-movies', 'movieLibraryId', 'movies') : ''}</div>
+  <div class="row"><label class="grow" for="w-tv"><b>${FS} shows</b><br><span class="mut">${counted ? `${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')} you don't have` : reading}</span></label>${picked.tvLibraryId ? select('w-tv', 'tvLibraryId', 'tvshows') : ''}</div>
   </div>${gap}
   <div class="btns">${backBtn(s)}<button class="btn pri" data-a="next"${missing.length ? ' disabled' : ''}>Continue</button></div>`;
 }
@@ -231,19 +287,20 @@ function whereStep(s) {
 function readyStep(s) {
   const v = s.view;
   const f = esc(friendName(v));
+  const fs = whoseHtml(v);
   const sv = serverLabel(s);
   const t = v.titles;
   const adding = running(v, 'add');
   if (adding) {
-    return `<h1>Adding ${f}'s titles</h1><p class="sub">They go into your ${sv} as they are added. You can leave this page: it carries on, and shows where it is when you come back.</p>
-  ${progressBlock(s, 'add', adding.progress)}`;
+    return `<h1>Adding ${fs} titles</h1><p class="sub">They go into your ${sv} as they are added. You can leave this page: it carries on, and shows where it is when you come back.</p>
+  ${progressBlock(s, 'add', adding.progress, adding)}`;
   }
   const picked = pickedLibraries(s);
   const counted = countsIn(v);
   const stat = (label, n, more = '') => `<div class="card stat"><span class="mut">${label}</span><b>${counted ? fmt(n) : '…'}</b>${counted ? more : ''}</div>`;
-  const reading = counted ? '' : check('wait', `Reading ${f}'s library… Adding is ready once it is read.`);
-  return `<h1>Ready to add ${f}'s titles</h1><p class="sub">Only what you don't already have, so no duplicates. Nothing is copied to your disk: they stream from ${f}.</p>
+  const reading = counted ? '' : check('wait', `Reading ${fs} library… Adding is ready once it is read.`);
+  return `<h1>Ready to add ${fs} titles</h1><p class="sub">Only what you don't already have, so no duplicates. Nothing is copied to your disk: they stream from ${f}.</p>
   <div class="grid">${stat("Movies you don't have", t.movies)}${stat("Shows you don't have", t.shows, `<span class="mut">${plural(t.episodes, 'episode')}</span>`)}</div>${reading}
-  <p class="mut">They go into your <b>${esc(libName(s, picked.movieLibraryId))}</b> and <b>${esc(libName(s, picked.tvLibraryId))}</b>, mixed in like your own. They keep ${f}'s dates, so they don't flood "Recently added".</p>
+  <p class="mut">They go into your <b>${esc(libName(s, picked.movieLibraryId))}</b> and <b>${esc(libName(s, picked.tvLibraryId))}</b>, mixed in like your own. They keep ${fs} dates, so they don't flood "Recently added".</p>
   <div class="btns">${backBtn(s)}${busyBtn(s, 'add', `Add to my ${sv}`, 'Adding…', `data-a="add"${counted ? '' : ' disabled'}`)}</div>`;
 }

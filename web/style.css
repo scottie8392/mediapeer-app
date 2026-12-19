@@ -112,16 +112,19 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .opt input{width:20px;height:20px;margin:0;accent-color:var(--acc);flex:none}
 .group{display:flex;flex-direction:column;gap:8px;padding:6px 0 4px}.group>.why{margin:0}
 .list{border:1px solid var(--line);border-radius:12px;background:var(--pane2);padding:0 14px}.list .row{min-height:48px;cursor:pointer}
+.list.twice .row{min-height:44px;cursor:default}.twice .row>b,.twice .row>.mut{flex:none;margin-left:auto}
 .pickopt{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--pane2);cursor:pointer}.pickopt:hover{border-color:var(--mut)}
 .pickopt.on{border-color:var(--acc);background:var(--accs)}.pickopt input{width:20px;height:20px;margin:2px 0 0;accent-color:var(--acc);flex:none}
 .pickopt b{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}.pickopt .mut{display:block;margin-top:2px}
 .th{width:40px;height:60px;border-radius:7px;flex:none;background:var(--pane2);position:relative;overflow:hidden}
 .kept .grow{display:flex;flex-direction:column}.kept .bar{margin-top:6px;max-width:320px}
 .show{border-bottom:1px solid var(--line)}.show:last-child{border-bottom:0}.show-top>.row{width:100%;border:0;background:none;text-align:left;cursor:pointer;padding:8px 0}
-.show-top>.row:hover b{color:var(--acc)}.seasons{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.show-top>.row:hover b{color:var(--acc)}.seasons{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;min-width:0}.seasons .pill{white-space:normal;border-radius:12px;min-width:0}
 .fold{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700;color:var(--mut);white-space:nowrap}.fold i{font-style:normal;font-size:20px;transition:transform .15s}[aria-expanded=true] .fold i{transform:rotate(90deg)}
 .eps{margin:0 0 8px 52px;border-left:2px solid var(--line);padding-left:14px}.eps .row{min-height:44px}
+.season-h{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;padding:12px 0 4px}.season-h:first-child{padding-top:4px}
 .bar{display:block;height:8px;border-radius:4px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--acc)}
+.run{display:flex;flex-direction:column;gap:6px;margin-top:6px}.run .bar{max-width:320px}.card>.run{margin:0 0 10px}
 .job{display:flex;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--pane2)}.job>span:first-child{font-weight:600}
 .bar.busy i{width:35%;animation:job-slide 1.4s ease-in-out infinite}@keyframes job-slide{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
 .badbox{border:1px solid var(--bad);background:var(--badbg);border-radius:14px;padding:14px;display:flex;flex-direction:column;gap:10px}
@@ -150,3 +153,6 @@ dialog::backdrop{background:rgb(0 0 0 / .6);overflow:hidden;overscroll-behavior:
  .fb-phone{display:block;text-align:center;padding:0 16px 24px}
  .row select.pick{flex:1 1 100%;width:100%}
 }
+/* A group (web/group.js): the start page's steps, each ticking itself when done. */
+.gstep{display:flex;align-items:flex-start;gap:12px;margin:14px 0}.gstep .grow>b,.gstep .grow>.mut{display:block}.gstep .grow>.mut{margin-top:2px}.gstep .btns{margin-top:8px}
+.gstep.done .grow>b{color:var(--mut)}

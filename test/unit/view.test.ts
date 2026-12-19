@@ -1,21 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { Ask, Catalog, SaveRecord, SaveSettings, Setup, SyncResult } from '../../src/domain.ts';
+import type { Ask, Catalog, FriendId, SaveRecord, SaveSettings, Setup, SyncResult } from '../../src/domain.ts';
 import { dryRun } from '../../src/plan.ts';
 import { NOT_LINKED, NOT_PAIRED } from '../../src/sync.ts';
 import { buildLibrary, buildView, shownPointers } from '../../src/view.ts';
 import type { ViewSource } from '../../src/view.ts';
-import { friendEpisode, friendMovie } from '../fakes/friend.ts';
+import { asFriend, friendEpisode, friendMovie } from '../fakes/friend.ts';
 
-const SETTINGS = { enabled: true, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true } as const;
-const PEER = { name: 'Sam', url: 'http://sam:8788', outboundToken: 'x', inboundTokenHash: 'y' };
+const SETTINGS = { enabled: true, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false } as const;
+const SAM = asFriend({ name: 'Sam', url: 'http://sam:8788', outboundToken: 'x', inboundTokenHash: 'y' });
+const RILEY = asFriend({ id: '5a000002', name: 'Riley', url: 'http://riley:8788', outboundToken: 'x', inboundTokenHash: 'z' });
 const LINKED: Setup = { state: 'linked', kind: 'emby', url: 'http://emby:8096', serviceUser: { id: 'u', name: 'mediapeer', token: 't' }, sharedLibraryIds: ['3'], apiKey: 'k' };
 
 function source(extra: Partial<ViewSource> = {}): ViewSource {
   return {
     name: 'Alex',
     setup: { state: 'needs-server' },
-    pairing: { state: 'unpaired' },
+    friends: [],
+    invites: [],
     writeMode: { state: 'dry-run' },
     saveSettings: SETTINGS,
     protectSettings: { hearted: true, watching: true },
@@ -31,7 +33,8 @@ function source(extra: Partial<ViewSource> = {}): ViewSource {
   };
 }
 
-const sync = (extra: Partial<SyncResult> = {}): SyncResult => ({ at: '2026-12-11T10:00:00.000Z', own: { ok: true }, friend: { ok: true }, ...extra });
+const NONE = { movies: 0, shows: 0, episodes: 0 };
+const sync = (extra: Partial<SyncResult> = {}): SyncResult => ({ at: '2026-12-11T10:00:00.000Z', own: { ok: true }, friends: { [SAM.id]: { ok: true } }, friend: { ok: true }, ...extra });
 
 const friend: Catalog = {
   server: { kind: 'jellyfin', name: 'sam', version: '12.4.0' },
@@ -50,7 +53,7 @@ const friend: Catalog = {
   shows: [{ itemId: 'monk', title: 'Monk', year: 2002, ids: { tvdb: '78490', tmdb: '1695' }, genres: ['Comedy', 'Crime'], rating: 7.9, officialRating: 'TV-PG' }],
 };
 const own: Catalog = { ...friend, movies: [], episodes: [], shows: [] };
-const plan = dryRun(own, friend, { playBase: 'http://alex:8788' });
+const plan = dryRun(own, [{ id: '5a000001' as FriendId, catalog: friend }], { playBase: 'http://alex:8788' });
 
 const record = (itemKey: string, relPath: string, createdAt: string, status: SaveRecord['status'], reasons: SaveRecord['reasons'] = []): SaveRecord => ({
   itemKey,
@@ -62,30 +65,61 @@ const record = (itemKey: string, relPath: string, createdAt: string, status: Sav
 });
 
 test('before setup the view says what is missing and nothing more', () => {
-  const view = buildView(source({ lastSync: sync({ own: { ok: false, error: NOT_LINKED }, friend: { ok: false, error: NOT_PAIRED } }) }));
+  const view = buildView(source({ lastSync: sync({ own: { ok: false, error: NOT_LINKED }, friends: {}, friend: { ok: false, error: NOT_PAIRED } }) }));
   assert.deepEqual(view.me, { name: 'Alex' });
   assert.deepEqual(view.server, { state: 'needs-server' });
-  assert.deepEqual(view.friend, { state: 'unpaired' });
+  assert.deepEqual([view.friends, view.invite], [[], null]);
+  assert.ok(!('friend' in view), 'the page reads friends and invite');
   assert.deepEqual(view.lastSync, { at: '2026-12-11T10:00:00.000Z', ok: true, problems: [] }, 'not linked and not paired are states, not problems');
   assert.deepEqual(view.titles, { writing: false, movies: 0, shows: 0, episodes: 0 });
   assert.deepEqual([view.kept, view.asks], [[], []]);
   assert.equal(buildView(source()).lastSync, null);
 });
 
-test('the server shows without its secrets; a code out shows only when it expires', () => {
-  const view = buildView(source({ setup: LINKED, pairing: { state: 'code-issued', secretHash: 'h', expiresAt: '2026-12-12T00:00:00.000Z' } }));
+test('the server shows without its secrets; the newest code out shows only when it expires', () => {
+  const invites = [{ secretHash: 'h', expiresAt: '2026-12-12T00:00:00.000Z' }, { secretHash: 'h2', expiresAt: '2026-12-11T00:00:00.000Z' }];
+  const view = buildView(source({ setup: LINKED, invites }));
   assert.deepEqual(view.server, { state: 'linked', kind: 'emby', url: 'http://emby:8096', sharedLibraryIds: ['3'] });
-  assert.deepEqual(view.friend, { state: 'waiting', expiresAt: '2026-12-12T00:00:00.000Z' });
+  assert.deepEqual(view.invite, { expiresAt: '2026-12-12T00:00:00.000Z' });
   assert.doesNotMatch(JSON.stringify(view), /"t"|"k"|"h"|token|apiKey|secret/);
+  assert.deepEqual(buildView(source({ friends: [SAM], invites })).invite, { expiresAt: '2026-12-12T00:00:00.000Z' }, 'with a friend, a code out is for the next one');
 });
 
-test('the friend is online after a sync that reached them, offline after one that did not, unknown before any', () => {
-  const paired = { state: 'paired', peer: PEER } as const;
-  const online = (lastSync?: SyncResult) => buildView(source({ pairing: paired, lastSync })).friend;
-  assert.deepEqual(online(sync()), { state: 'paired', name: 'Sam', online: true });
-  assert.deepEqual(online(sync({ friend: { ok: false, error: "Sam's MediaPeer: offline or unreachable" } })), { state: 'paired', name: 'Sam', online: false });
-  assert.deepEqual(online(undefined), { state: 'paired', name: 'Sam', online: null });
-  assert.deepEqual(online(sync({ friend: { ok: false, error: NOT_PAIRED } })), { state: 'paired', name: 'Sam', online: null }, 'a sync from before pairing never asked');
+test('each friend is online after a sync that reached them, offline after one that did not, unknown before any', () => {
+  const view = (lastSync?: SyncResult) => buildView(source({ friends: [SAM, RILEY], lastSync }));
+  const offline = { ok: false as const, error: "Riley's MediaPeer: offline or unreachable" };
+  assert.deepEqual(view(sync({ friends: { [SAM.id]: { ok: true }, [RILEY.id]: offline } })).friends, [
+    { id: SAM.id, name: 'Sam', online: true, titles: NONE, member: false },
+    { id: RILEY.id, name: 'Riley', online: false, titles: NONE, member: false },
+  ]);
+  assert.deepEqual(view(sync()).friends.map((f) => f.online), [true, null], 'Riley was connected after the last sync');
+  assert.deepEqual(view(undefined).friends.map((f) => f.online), [null, null]);
+});
+
+// Sam has Up, Heat and two episodes of Monk; Riley has Heat, one of those episodes of Monk, and Lost.
+const samCatalog: Catalog = { ...friend, movies: friend.movies.slice(0, 2), episodes: friend.episodes.slice(0, 2), shows: [] };
+const rileyCatalog: Catalog = { ...friend, movies: [friendMovie('Heat', 1995, '949')], episodes: [friendEpisode('Monk', 2002, '78490', 1, 2), friendEpisode('Lost', 2004, '73739', 1, 1)], shows: friend.shows };
+const both = dryRun(own, [{ id: SAM.id, catalog: samCatalog }, { id: RILEY.id, catalog: rileyCatalog }], { playBase: 'http://alex:8788' });
+
+test("each friend counts the titles only they give: what goes when they go", () => {
+  const view = buildView(source({ friends: [SAM, RILEY], dryRun: both }));
+  assert.deepEqual(view.friends.map((f) => [f.name, f.titles]), [
+    ['Sam', { movies: 1, shows: 1, episodes: 1 }],
+    ['Riley', { movies: 0, shows: 1, episodes: 1 }],
+  ], 'Up and Monk 1x1 are only Sam\'s, Lost only Riley\'s; Heat and Monk 1x2 are both\'s');
+  assert.deepEqual(view.titles, { writing: false, movies: 2, shows: 2, episodes: 3 }, 'a title both have is counted once');
+});
+
+test('the library is every friend\'s titles in one list, each from the friends that have it, in the order they connected', () => {
+  const library = buildLibrary([SAM, RILEY], both.pointers, [samCatalog, rileyCatalog], []);
+  assert.deepEqual(library.friends, [{ id: SAM.id, name: 'Sam' }, { id: RILEY.id, name: 'Riley' }], 'names and ids only');
+  assert.deepEqual(library.movies.map((m) => [m.title, m.from]).sort(), [['Heat', [SAM.id, RILEY.id]], ['Up', [SAM.id]]]);
+  assert.deepEqual(library.shows.map((s) => [s.title, s.from, s.seasons]).sort(), [
+    ['Lost', [RILEY.id], [{ season: 1, episodes: 1 }]],
+    ['Monk', [SAM.id, RILEY.id], [{ season: 1, episodes: 2 }]],
+  ], "a show is from each friend that has any of its episodes, and lists each episode once");
+  const rileyFirst = dryRun(own, [{ id: RILEY.id, catalog: rileyCatalog }, { id: SAM.id, catalog: samCatalog }], { playBase: 'http://alex:8788' });
+  assert.deepEqual(buildLibrary([RILEY, SAM], rileyFirst.pointers, [rileyCatalog, samCatalog], []).shows.find((s) => s.title === 'Monk')?.from, [RILEY.id, SAM.id], 'in the order they connected, whoever had the first episode');
 });
 
 test('a sync that went wrong anywhere lists each problem as a sentence', () => {
@@ -93,7 +127,7 @@ test('a sync that went wrong anywhere lists each problem as a sentence', () => {
     source({
       lastSync: sync({
         own: { ok: false, error: 'Could not reach the emby server at http://emby:8096: fetch failed' },
-        friend: { ok: false, error: "Sam's MediaPeer: answered HTTP 500" },
+        friends: { [SAM.id]: { ok: false, error: "Sam's MediaPeer: answered HTTP 500" }, [RILEY.id]: { ok: true } },
         handoff: { handed: 1, kept: 0, failed: 2 },
         pointers: { ok: true, written: 0, rewritten: 0, removed: 0, refused: [{ relPath: 'Movies/Up (2009)/Up (2009).strm', reason: 'something MediaPeer did not write is in the way' }], scanned: false },
         protect: { ok: false, error: 'Link your media server with an admin login first.' },
@@ -121,7 +155,7 @@ test('titles count what the friend has that you lack: movies, distinct shows and
 test('with a test limit on writing, the page counts and lists only the titles written', () => {
   const writeMode = { state: 'writing' as const, movieLibraryId: 'm', tvLibraryId: 't', onlyKeys: ['movie:tmdb:14160', 'episode:tvdb:78490:1:1'] };
   assert.deepEqual(buildView(source({ dryRun: plan, writeMode })).titles, { writing: true, movieLibraryId: 'm', tvLibraryId: 't', movies: 1, shows: 1, episodes: 1 });
-  const library = buildLibrary('Sam', shownPointers(plan, writeMode), friend, []);
+  const library = buildLibrary([SAM], shownPointers(plan, writeMode), [friend], []);
   assert.deepEqual(library.movies.map((m) => m.key), ['movie:tmdb:14160']);
   assert.deepEqual(library.shows.map((s) => [s.key, s.seasons]), [['show:tvdb:78490', [{ season: 1, episodes: 1 }]]]);
 });
@@ -204,41 +238,94 @@ test('each copy says what it is for and when it goes: saved by you, handed over,
     record('movie:tmdb:4', 'Movies/D (2004)/D (2004).mkv', '2026-12-04T00:00:00.000Z', saved(4), ['watching']),
     record('movie:tmdb:5', 'Movies/E (2005)/E (2005).mkv', '2026-12-05T00:00:00.000Z', { state: 'removing', bytes: 5, savedAt: 'x', mtimeMs: 1 }),
   ];
-  const paired = { state: 'paired' as const, peer: { name: 'sam', url: 'http://sam', outboundToken: 't', inboundTokenHash: 'h' } };
-  const rows = buildView(source({ saves, pairing: paired })).kept.map((r) => [r.itemKey, r.kind, r.goesWhen, r.release]);
+  const rows = buildView(source({ saves, friends: [{ ...SAM, name: 'sam' }] })).kept.map((r) => [r.itemKey, r.kind, r.goesWhen, r.release]);
+  const lost = (friends: typeof SAM[]) => buildView(source({ saves, friends })).kept.find((r) => r.itemKey === 'movie:tmdb:1')?.goesWhen;
+  assert.equal(lost([SAM, RILEY]), 'Yours to keep: your friends no longer have it', 'kept because no friend has it: with several, none is named');
+  assert.equal(lost([]), 'Yours to keep: your friend no longer has it', 'every friend removed since');
   assert.deepEqual(rows, [
     ['movie:tmdb:4', 'watching', 'Removed after you finish it, or after 30 days without playing', 'yes'],
     ['movie:tmdb:3', 'forever', 'Yours to keep', 'managed'],
     ['movie:tmdb:2', 'forever', 'Yours to keep: its file was changed outside MediaPeer', 'yes'],
     ['movie:tmdb:1', 'forever', 'Yours to keep: Sam no longer has it', 'yes'],
   ]);
-  const library = buildLibrary('Sam', plan.pointers, friend, [record('movie:tmdb:14160', 'x', 'x', { state: 'removing', bytes: 5, savedAt: 'x', mtimeMs: 1 })]);
+  const library = buildLibrary([SAM], plan.pointers, [friend], [record('movie:tmdb:14160', 'x', 'x', { state: 'removing', bytes: 5, savedAt: 'x', mtimeMs: 1 })]);
   assert.equal(library.movies.find((m) => m.key === 'movie:tmdb:14160')?.copy, 'none', 'the friend library shows it streaming again');
 });
 
-test("kept seasons are the friend's seasons now of each show in kept: episode files per season, specials left out", () => {
-  const kept = (itemKey: string, relPath: string) => ({ itemKey, relPath, reasons: ['watching' as const] });
-  const protectedTitles = [
-    kept('episode:tvdb:78490:2:1', 'TV/Monk (2002) [tvdbid-78490]/Season 02/Monk (2002) - S02E01.strm'),
-    kept('episode:tvdb:73739:1:1', 'TV/Lost (2004) [tvdbid-73739]/Season 01/Lost (2004) - S01E01.strm'),
-    kept('episode:tvdb:121361:1:1', 'TV/Gone (2011) [tvdbid-121361]/Season 01/Gone (2011) - S01E01.strm'),
-    kept('movie:tmdb:14160', 'Movies/Up (2009) [tmdbid-14160]/Up (2009).strm'),
+test("a copy under way shows the bytes and speed the saver holds, and the copies under way add up per show and in all", () => {
+  const lost = (e: number) => `episode:tvdb:73739:1:${e}`;
+  const path = (e: number) => `TV/Lost (2004) [tvdbid-73739]/Season 01/Lost (2004) - S01E0${e}.mkv`;
+  const saves = [
+    record(lost(1), path(1), '2026-12-10T01:00:00.000Z', { state: 'saved', bytes: 1e9, savedAt: '2026-12-10T02:00:00.000Z' }, ['watching']),
+    record(lost(2), path(2), '2026-12-10T01:00:01.000Z', { state: 'copying', bytes: 0, total: 1e9 }, ['watching']),
+    record(lost(3), path(3), '2026-12-10T01:00:02.000Z', { state: 'queued' }, ['watching']),
+    record('movie:tmdb:949', 'Movies/Heat (1995) [tmdbid-949]/Heat (1995).mkv', '2026-12-10T01:00:03.000Z', { state: 'queued' }, ['hearted']),
   ];
-  const catalog: Catalog = {
-    ...friend,
-    episodes: [
-      ...friend.episodes,
-      friendEpisode('Monk', 2002, '78490', 0, 1),
-      { ...friendEpisode('Monk', 2002, '78490', 1, 2), itemId: 'second-version' },
-      friendEpisode('Monk', 2002, '78490', 3, 1, { episodeEnd: 2 }),
-      friendEpisode('Heat', 2010, '5', 1, 1),
+  const copies = { copying: { itemKey: lost(2), bytes: 4e8, total: 1e9, bytesPerSec: 2e7 }, landed: [{ itemKey: lost(1), bytes: 1e9 }] };
+  const view = buildView(source({ saves, copies }));
+  assert.deepEqual(view.kept.find((r) => r.itemKey === lost(2))!.copy, { state: 'copying', bytes: 4e8, total: 1e9, bytesPerSec: 2e7 }, "the saver's bytes, not the record's last checkpoint");
+  assert.deepEqual(view.copyRun, {
+    shows: { 'show:tvdb:73739': { copies: 3, landed: 1, bytes: 1.4e9, total: 3e9, estimated: true, bytesPerSec: 2e7 } },
+    all: { copies: 4, landed: 1, bytes: 1.4e9, estimated: true, bytesPerSec: 2e7 },
+  }, 'the episode waiting counts a typical episode; no movie size is known yet, so the whole has no total');
+
+  const before = buildView(source({ saves }));
+  assert.deepEqual(before.kept.find((r) => r.itemKey === lost(2))!.copy, { state: 'copying', bytes: 0, total: 1e9 }, 'with nothing from the saver, the record as it is');
+  assert.deepEqual(before.copyRun?.shows, { 'show:tvdb:73739': { copies: 2, landed: 0, bytes: 0, total: 2e9, estimated: true } }, 'a record copying is under way, as of its checkpoint, with no speed');
+  assert.equal(buildView(source({ saves: saves.slice(0, 1) })).copyRun, null, 'nothing copying and nothing landed: no run');
+  assert.deepEqual(buildView(source({ saves: saves.slice(0, 1), copies: { landed: [{ itemKey: lost(1), bytes: 1e9 }] } })).copyRun?.all, { copies: 1, landed: 1, bytes: 1e9, total: 1e9, estimated: false }, 'between two copies the run still counts what landed');
+});
+
+test("a kept show's other episodes say what each is: streaming from which friends, your own, or missing between episodes someone has", () => {
+  const monk = (season: number, episode: number, extra = {}) => friendEpisode('Monk', 2002, '78490', season, episode, extra);
+  const sam: Catalog = { ...friend, episodes: [monk(0, 1), monk(1, 1), monk(1, 2), monk(1, 4), monk(1, 6), monk(2, 1, { episodeEnd: 2 }), friendEpisode('Lost', 2004, '73739', 1, 1)] };
+  const riley: Catalog = { ...friend, episodes: [monk(1, 1), monk(1, 5)] };
+  const mine: Catalog = { ...own, episodes: [monk(0, 2), monk(1, 6)] };
+  const pointers = dryRun(mine, [{ id: SAM.id, catalog: sam }, { id: RILEY.id, catalog: riley }], { playBase: 'http://alex:8788' });
+  const protectedTitles = [{ itemKey: 'episode:tvdb:78490:1:2', relPath: 'TV/Monk (2002) [tvdbid-78490]/Season 01/Monk (2002) - S01E02.strm', reasons: ['watching' as const] }];
+  const saves = [record('episode:tvdb:78490:1:7', 'TV/Monk (2002) [tvdbid-78490]/Season 01/Monk (2002) - S01E07.mkv', '2026-12-01T00:00:00.000Z', { state: 'saved', bytes: 1e9, savedAt: '2026-12-01T01:00:00.000Z' })];
+  const view = buildView(source({ friends: [SAM, RILEY], dryRun: pointers, own: mine, protectedTitles, saves }));
+  assert.deepEqual(view.otherEpisodes, {
+    'show:tvdb:78490': [
+      { state: 'streams', from: [SAM.id, RILEY.id], season: 1, episode: 1 },
+      { state: 'missing', itemKey: 'episode:tvdb:78490:1:3', season: 1, episode: 3 },
+      { state: 'streams', from: [SAM.id], season: 1, episode: 4 },
+      { state: 'streams', from: [RILEY.id], season: 1, episode: 5 },
+      { state: 'yours', season: 1, episode: 6 },
+      { state: 'streams', from: [SAM.id], season: 2, episode: 1, episodeEnd: 2 },
     ],
-  };
-  assert.deepEqual(buildView(source({ protectedTitles, friendCatalog: catalog })).keptSeasons, {
-    'show:tvdb:78490': [{ season: 1, episodes: 2 }, { season: 2, episodes: 1 }, { season: 3, episodes: 1 }],
-    'show:tvdb:73739': [{ season: 1, episodes: 1 }],
-  }, 'a show the friend no longer has has no key');
-  assert.deepEqual(buildView(source({ protectedTitles })).keptSeasons, {}, 'no catalog yet');
+  }, 'the kept E02 and E07 count as there; nothing after E07 is called missing; specials and shows with nothing kept are left out');
+
+  const writing = { state: 'writing' as const, movieLibraryId: 'm', tvLibraryId: 't', onlyKeys: ['episode:tvdb:78490:1:1'] };
+  assert.deepEqual(buildView(source({ dryRun: pointers, own: mine, protectedTitles, saves, writeMode: writing })).otherEpisodes['show:tvdb:78490']!.map((e) => `${e.season}:${e.episode} ${e.state}`), ['1:1 streams', '1:3 missing', '1:4 missing', '1:5 missing', '1:6 yours'], 'with a test limit on writing, only the listed pointers stream');
+  assert.deepEqual(buildView(source({ protectedTitles })).otherEpisodes, { 'show:tvdb:78490': [] }, 'no plan yet: nothing can be called missing');
+});
+
+test('Recently removed: newest first, with the friends each streams from now; one kept again has no row, and a kept show lists its own with why', () => {
+  const monk = (season: number, episode: number) => friendEpisode('Monk', 2002, '78490', season, episode);
+  const sam: Catalog = { ...friend, episodes: [monk(1, 1), monk(1, 2), monk(1, 4)] };
+  const mine: Catalog = { ...own, episodes: [monk(1, 3)] };
+  const pointers = dryRun(mine, [{ id: SAM.id, catalog: sam }], { playBase: 'http://alex:8788' });
+  const path = (e: number) => `TV/Monk (2002) [tvdbid-78490]/Season 01/Monk (2002) - S01E0${e}.mkv`;
+  const gone = (itemKey: string, relPath: string, why: 'watched' | 'unplayed' | 'stream-instead' | 'unhearted', removedAt: string) => ({ itemKey, relPath, why, removedAt });
+  const removed = [
+    gone('episode:tvdb:78490:1:1', path(1), 'watched', '2026-12-10T00:00:00.000Z'),
+    gone('episode:tvdb:78490:1:2', path(2), 'unplayed', '2026-12-09T00:00:00.000Z'),
+    gone('episode:tvdb:78490:1:3', path(3), 'stream-instead', '2026-12-12T00:00:00.000Z'),
+    gone('movie:tmdb:949', 'Movies/Heat (1995) [tmdbid-949]/Heat (1995).mkv', 'unhearted', '2026-12-11T00:00:00.000Z'),
+  ];
+  const protectedTitles = [{ itemKey: 'episode:tvdb:78490:1:2', relPath: 'TV/Monk (2002) [tvdbid-78490]/Season 01/Monk (2002) - S01E02.strm', reasons: ['watching' as const] }];
+  const view = buildView(source({ friends: [SAM], dryRun: pointers, own: mine, protectedTitles, removed }));
+  assert.deepEqual(view.removed.map((r) => [r.title, r.why, r.from, r.showKey, r.season, r.episode]), [
+    ['Monk (2002) - S01E03', 'stream-instead', [], 'show:tvdb:78490', 1, 3],
+    ['Heat (1995)', 'unhearted', [SAM.id], undefined, undefined, undefined],
+    ['Monk (2002) - S01E01', 'watched', [SAM.id], 'show:tvdb:78490', 1, 1],
+  ], 'S01E02 is kept again: no row');
+  assert.deepEqual(view.otherEpisodes['show:tvdb:78490'], [
+    { state: 'removed', why: 'watched', removedAt: '2026-12-10T00:00:00.000Z', from: [SAM.id], season: 1, episode: 1 },
+    { state: 'removed', why: 'stream-instead', removedAt: '2026-12-12T00:00:00.000Z', from: [], season: 1, episode: 3 },
+    { state: 'streams', from: [SAM.id], season: 1, episode: 4 },
+  ], 'a copy just removed beats the catalog that still lists it as yours, until the next sync');
 });
 
 test('asks shows the open and failed questions only, newest first', () => {
@@ -257,11 +344,11 @@ test("the library lists the friend's titles you lack: movies with their details 
     record('movie:tmdb:14160', 'x', 'x', { state: 'copying', bytes: 1 }),
     record('episode:tvdb:78490:2:1', 'x', 'x', { state: 'queued' }),
   ];
-  const library = buildLibrary('Sam', shownPointers(plan, { state: 'dry-run' }), friend, saves);
-  assert.equal(library.friend, 'Sam');
+  const library = buildLibrary([SAM], shownPointers(plan, { state: 'dry-run' }), [friend], saves);
+  assert.deepEqual(library.friends, [{ id: SAM.id, name: 'Sam' }]);
   assert.deepEqual(library.movies, [
-    { key: 'movie:tmdb:949', title: 'Heat', year: 1995, added: '2020-01-01T00:00:00.000Z', copy: 'none' },
-    { key: 'movie:tmdb:14160', title: 'Up', year: 2009, added: '2021-01-01T00:00:00.000Z', sizeBytes: 2_500_000_000, genres: ['Animation'], rating: 8.3, officialRating: 'PG', copy: 'copying' },
+    { key: 'movie:tmdb:949', title: 'Heat', year: 1995, added: '2020-01-01T00:00:00.000Z', copy: 'none', from: [SAM.id] },
+    { key: 'movie:tmdb:14160', title: 'Up', year: 2009, added: '2021-01-01T00:00:00.000Z', sizeBytes: 2_500_000_000, genres: ['Animation'], rating: 8.3, officialRating: 'PG', copy: 'copying', from: [SAM.id] },
   ], 'the disc image waits: it has no pointer');
   const byKey = Object.fromEntries(library.shows.map((s) => [s.key, s]));
   assert.deepEqual(byKey['show:tvdb:78490'], {
@@ -274,7 +361,8 @@ test("the library lists the friend's titles you lack: movies with their details 
     rating: 7.9,
     officialRating: 'TV-PG',
     savedEpisodes: 1,
+    from: [SAM.id],
   });
-  assert.deepEqual(byKey['show:tvdb:73739'], { key: 'show:tvdb:73739', title: 'Lost', year: 2004, added: '2020-01-01T00:00:00.000Z', seasons: [{ season: 1, episodes: 1 }], savedEpisodes: 0 }, 'no details from an older friend');
-  assert.deepEqual(buildLibrary('Sam', shownPointers(undefined, { state: 'dry-run' }), undefined, []), { friend: 'Sam', movies: [], shows: [] });
+  assert.deepEqual(byKey['show:tvdb:73739'], { key: 'show:tvdb:73739', title: 'Lost', year: 2004, added: '2020-01-01T00:00:00.000Z', seasons: [{ season: 1, episodes: 1 }], savedEpisodes: 0, from: [SAM.id] }, 'no details from an older friend');
+  assert.deepEqual(buildLibrary([SAM], shownPointers(undefined, { state: 'dry-run' }), [], []), { friends: [{ id: SAM.id, name: 'Sam' }], movies: [], shows: [] });
 });

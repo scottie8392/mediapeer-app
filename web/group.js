@@ -1,0 +1,232 @@
+// A group (docs/groups.md): the first choice of setup (join one, or start one), the start page, the join screen with
+// its consent, an invite a friend offered, the members on Sharing, and the Group account card on Settings.
+import { progressBlock, running } from './jobs.js';
+import { andList, busyBtn, check, day, esc, fmt, formError } from './ui.js';
+
+export const GOOGLE_SIGNUP = 'https://accounts.google.com/signup';
+export const TAILSCALE_SIGNUP = 'https://login.tailscale.com/start';
+export const TAILSCALE_KEYS = 'https://login.tailscale.com/admin/settings/keys';
+
+export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', opened: {}, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, error: null });
+
+const job = (s) => running(s.view, 'group');
+const groupOf = (v) => v.group ?? null;
+const offersOf = (v) => v.groupOffers ?? [];
+// A suggested name for the group's Google account, from this MediaPeer's name.
+export const suggestedEmail = (v) => `${String(v.me.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'our'}.mediapeer.group`;
+
+// One line of what happened in the group, as everyone sees it.
+export function lineText(l) {
+  const m = esc(l.member);
+  const by = esc(l.by);
+  if (l.kind === 'started') return `${m} started the group`;
+  if (l.kind === 'joined') return `${m} joined, invited by ${by}`;
+  if (l.kind === 'left') return `${m} left`;
+  if (l.kind === 'admin') return `${by} made ${m} a group admin`;
+  return `${by} removed ${m}`;
+}
+
+// --- Setup's first choice ---
+
+// Join first and by default: most people are invited. Start is for the one person whose friends have no group yet.
+export function groupChoice(s) {
+  const g = s.group;
+  const v = s.view;
+  const offer = offersOf(v)[0];
+  if (offer) return `<h1>${esc(offer.by)} invited you to a group</h1>${offerBox(s, offer)}`;
+  const choice = (id, title, text) =>
+    `<button type="button" class="card choice${g.mode === id ? ' on' : ''}" data-a="group-mode" data-mode="${id}" aria-pressed="${g.mode === id}"><b>${g.mode === id ? '● ' : '○ '}${title}</b><span class="mut">${text}</span></button>`;
+  return `<h1>Join your friends</h1><p class="sub">MediaPeer friends share as a group. Everyone in it sees each other's movies and shows in their own library.</p>
+  ${choice('join', 'Join a group', 'I have an invite code from a friend.')}
+  ${choice('start', 'Start a new group', 'Nobody I know has one yet.')}
+  ${g.mode === 'start' ? startPage(s) : joinForm(s)}`;
+}
+
+// --- Joining ---
+
+export function joinForm(s) {
+  const g = s.group;
+  const working = job(s);
+  if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
+  if (g.preview) return consentBox(s, g.preview, 'data-a="group-join"');
+  return `<form class="stack" data-form="group-preview"><label class="lab" for="g-code">Your invite code</label>
+  <textarea class="inp" id="g-code" data-g="code" rows="3" autocomplete="off" spellcheck="false" placeholder="Paste the code your friend sent. It starts with MPG1-" required>${esc(g.code)}</textarea>
+  ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-preview', 'Next', 'Reading the code…', 'type="submit"')}</div></form>`;
+}
+
+// The consent (docs/groups.md, "Joining, in plain words"): what joining shares, with whom, and that leaving is open.
+function consentBox(s, p, join) {
+  const members = andList(p.members.map(esc));
+  const outside = p.outside?.length ? `<span class="mut">${esc(andList(p.outside))} ${p.outside.length === 1 ? 'is' : 'are'} not in this group. Until they join it, they can't reach your titles, and you can't reach theirs.</span>` : '';
+  const what = p.rejoin
+    ? `<span>Your MediaPeer moves to the group's new network. Everything you have stays as it is.</span>`
+    : `<span>Everyone in it sees the titles in the libraries you ticked, and you see theirs. The members are ${members}. You can leave at any time.</span>`;
+  const label = p.rejoin ? 'Move with the group' : 'Join the group';
+  return `<div class="card"><b>${p.rejoin ? `Move to ${esc(p.group)}'s new network?` : `Join ${esc(p.group)}?`}</b>${what}${outside}
+  ${formError(s.group.error)}<div class="btns"><button class="btn" data-a="group-cancel">Cancel</button>${busyBtn(s, 'group-join', label, 'Joining…', join)}</div></div>`;
+}
+
+// An invite a friend connected before the group offered over the link you have today.
+function offerBox(s, o) {
+  const working = job(s);
+  if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
+  const p = { group: o.group, members: o.members, outside: [] };
+  return `<p class="sub">${esc(o.name)} started a group for MediaPeer friends. Joining moves your connection with ${esc(o.name)} into it: nothing in your libraries changes.</p>
+  ${consentBox(s, p, `data-a="group-offer-join" data-from="${esc(o.from)}"`).replace('data-a="group-cancel">Cancel', `data-a="group-offer-decline" data-from="${esc(o.from)}">Not now`)}`;
+}
+
+export function offersCard(s) {
+  const o = offersOf(s.view)[0];
+  return o && !groupOf(s.view) ? `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${offerBox(s, o)}</div>` : '';
+}
+
+// --- Starting ---
+
+// The guided start (docs/groups.md, "Starting the group"): three sites open in new tabs; each step ticks itself when
+// the person comes back to this page; then one paste, and MediaPeer does the rest.
+export function startPage(s) {
+  const g = s.group;
+  const v = s.view;
+  const working = job(s);
+  if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
+  if (offersOf(v).length || groupOf(v)) return '';
+  const step = (n, key, title, body, link, label) => {
+    const done = g.opened[key];
+    return `<div class="gstep${done ? ' done' : ''}"><span class="ic ${done ? 'ok' : 'wait'}">${done ? '✓' : n}</span><div class="grow"><b>${title}</b><span class="mut">${body}</span>
+    <div class="btns"><a class="btn${done ? '' : ' pri'}" href="${link}" target="_blank" rel="noopener" data-a="group-open" data-step="${key}">${label} ↗</a></div></div></div>`;
+  };
+  const email = suggestedEmail(v);
+  return `<div class="card"><p class="mut"><b>Only start a group if nobody you know has one.</b> If a friend already uses MediaPeer, ask them for an invite instead.</p>
+  <p class="mut">A group needs its own Tailscale account, made once, that belongs to the group and not to you. Then nobody's leaving breaks it. It is free for up to 50 servers.</p>
+  ${step(1, 'google', 'Make a Google account for the group', `Suggested name: <code>${esc(email)}</code> <button type="button" class="btn slim" data-a="copy" data-text="${esc(email)}">Copy</button><br>Keep its password: MediaPeer keeps it too, on this server only.`, GOOGLE_SIGNUP, 'Open Google sign-up')}
+  ${step(2, 'tailscale', 'Sign up to Tailscale with it', 'Choose <b>Sign up with Google</b> and pick the account you just made.', TAILSCALE_SIGNUP, 'Open Tailscale sign-up')}
+  ${step(3, 'keys', 'Make an access token', 'Press <b>Generate access token…</b>, set it to expire in 1 day, press <b>Generate</b>, then <b>Copy</b>.', TAILSCALE_KEYS, 'Open Tailscale keys')}
+  <form class="stack" data-form="group-start">
+  <label class="lab" for="g-token">4. Paste the access token here</label><input class="inp" id="g-token" data-g="token" value="${esc(g.token)}" autocomplete="off" spellcheck="false" placeholder="tskey-api-…">
+  <label class="lab" for="g-email">The group's Google email</label><input class="inp" id="g-email" data-g="email" value="${esc(g.email)}" autocomplete="off" placeholder="${esc(email)}@gmail.com">
+  <label class="lab" for="g-pass">Its password (kept on this server only)</label><input class="inp" id="g-pass" type="password" data-g="password" value="${esc(g.password)}" autocomplete="new-password">
+  <span class="mut">MediaPeer sets up the group's network with the token, then forgets it. You can delete the token in Tailscale afterwards.</span>
+  ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-start', 'Start the group', 'Starting…', `type="submit"${g.token.trim() ? '' : ' disabled'}`)}</div></form></div>`;
+}
+
+// --- Sharing: the group ---
+
+export function groupCard(s) {
+  const v = s.view;
+  const grp = groupOf(v);
+  if (!grp) return offersCard(s) || (v.friends.length ? '' : `<div class="card"><h2>Group</h2>${groupChoice(s)}</div>`);
+  if (grp.arriving) return arrivingCard(s, grp);
+  const g = s.group;
+  const working = job(s);
+  const admins = grp.members.filter((m) => m.admin);
+  const rows = grp.members.map((m) => {
+    const tags = [m.you ? 'you' : '', m.admin ? 'group admin' : '', m.invitedBy ? `invited by ${esc(m.invitedBy)}` : 'started the group'].filter(Boolean).join(' · ');
+    const state = m.you ? '' : m.online === true ? '<span class="pill ok">Online</span>' : m.online === false ? '<span class="pill bad">Offline</span>' : '<span class="pill warn">Coming online</span>';
+    const more = m.you || working
+      ? ''
+      : `${grp.admin && !m.admin && admins.length < 3 ? `<button class="btn slim" data-a="group-admin-ask" data-member="${esc(m.id)}">Make group admin…</button>` : ''}<button class="btn slim" data-a="group-remove-ask" data-member="${esc(m.id)}">Remove…</button>`;
+    const confirm = g.removal?.id === m.id ? removeConfirm(s, m) : g.makeAdmin === m.id ? adminConfirm(s, m) : '';
+    return `<div class="row"><span class="grow"><b>${esc(m.name)}</b><span class="mut">${tags}</span></span>${state}${more}</div>${confirm}`;
+  });
+  const nudge = grp.members.length > 1 && admins.length < 2 && grp.admin ? `<p class="mut">Make a second group admin. If the group's network is ever lost, a group admin is who can set it up again.</p>` : '';
+  const lost = grp.network === 'out' ? `<div class="badbox"><b>Your MediaPeer is not in the group's network now.</b><span>Someone may have removed it, or the network was lost. ${grp.admin ? 'As a group admin you can set up a new network below.' : 'Ask a group admin for a new invite, then paste it under Join a group.'}</span></div>` : '';
+  const invite = g.invite
+    ? `<div class="card"><b>Text this invite to your friend</b><textarea class="inp" rows="3" readonly>${esc(g.invite.code)}</textarea><span class="mut">It works once and lasts 24 hours.</span><div class="btns"><button class="btn pri" data-a="copy" data-text="${esc(g.invite.code)}">Copy</button><button class="btn" data-a="group-invite-close">Done</button></div></div>`
+    : grp.canInvite && !working
+      ? `<div class="btns">${busyBtn(s, 'group-invite', 'Invite someone', 'Making an invite…', 'data-a="group-invite"')}</div>`
+      : '';
+  const lines = grp.lines.slice(0, 6).map((l) => `<div class="row"><span class="grow">${lineText(l)}</span><span class="mut">${day(l.at)}</span></div>`).join('');
+  const leave = working || g.leaving ? '' : `<div class="btns"><button class="btn slim" data-a="group-leave-ask">Leave the group…</button></div>`;
+  return `<div class="card"><h2>${esc(grp.name)}</h2><p class="mut">Everyone here sees the titles in each other's ticked libraries. Any member can invite or remove a member; everyone sees who did.</p>
+  ${lost}${rows.join('')}${nudge}${working ? progressBlock(s, 'group', working.progress, working) : ''}${invite}
+  ${lines ? `<b>What happened</b>${lines}` : ''}${g.leaving ? leaveConfirm(s, grp) : leave}${grp.admin && grp.network === 'out' ? moveForm(s) : ''}${formError(g.error)}</div>`;
+}
+
+// Joining or starting, while the work runs behind it: the group as the invite names it, its members coming online one
+// by one, and what MediaPeer is doing now. Nothing here waits on a press: the person can carry on.
+function arrivingCard(s, grp) {
+  const join = grp.arriving.kind === 'join';
+  const working = job(s);
+  const rows = grp.members.map((m) => {
+    const tags = m.you ? (join ? `you · invited by ${esc(m.invitedBy)}` : 'you · started the group') : '';
+    return `<div class="row"><span class="grow"><b>${esc(m.name)}</b>${tags ? `<span class="mut">${tags}</span>` : ''}</span>${m.you ? '' : '<span class="pill warn">Coming online</span>'}</div>`;
+  });
+  const says = join
+    ? `You're joining. ${esc(grp.arriving.by)}'s MediaPeer lets yours in, then the members come online here one by one and their titles arrive as they sync. You can carry on meanwhile.`
+    : "Your group is being set up: MediaPeer is inviting your friends and moving into the group's network. You can carry on meanwhile; Invite someone shows here when it is ready.";
+  return `<div class="card"><h2>${esc(grp.name)}</h2><p class="mut">${says}</p>${rows.join('')}${working ? progressBlock(s, 'group', working.progress, working) : ''}</div>`;
+}
+
+function removeConfirm(s, m) {
+  const c = s.group.removal.counts;
+  const n = esc(m.name);
+  const buttons = `<div class="btns"><button class="btn" data-a="group-remove-cancel" autofocus>Cancel</button>${busyBtn(s, 'group-remove', `Remove ${n}`, 'Removing…', `data-a="group-remove" data-member="${esc(m.id)}"${c ? '' : ' disabled'}`, 'btn danger')}</div>`;
+  if (!c) return `<div class="badbox"><b>Remove ${n} from the group?</b><span>Counting what goes…</span>${buttons}</div>`;
+  const admin = m.admin ? `<span>${n} is a group admin. Their MediaPeer keeps its copy of the group's login.</span>` : '';
+  return `<div class="badbox"><b>Remove ${n} from the group?</b><span>For everyone in the group: ${n} can no longer reach anyone's titles, and their server leaves the group's network. Everyone sees that you did it.</span>
+  <span><b>Leaves your libraries:</b> ${fmt(c.leaving)} ${c.leaving === 1 ? 'movie or episode' : 'movies and episodes'} only ${n} has, with their hearts and watch progress. Your saved copies and your own files stay.</span>${admin}
+  <span>${n} can join again only with a new invite.</span>${buttons}</div>`;
+}
+
+function adminConfirm(s, m) {
+  const n = esc(m.name);
+  return `<div class="badbox"><b>Make ${n} a group admin?</b><span>Your MediaPeer sends the group's login to ${n}'s MediaPeer, sealed so only it can read it. Everyone sees that ${n} is a group admin. It gives ${n} nothing else.</span>
+  <div class="btns"><button class="btn" data-a="group-admin-cancel">Cancel</button>${busyBtn(s, 'group-admin', `Make ${n} a group admin`, 'Sending…', `data-a="group-admin" data-member="${esc(m.id)}"`)}</div></div>`;
+}
+
+// Leaving asks the last group admin to pick a new one first: without one, nobody can set the group up again.
+function leaveConfirm(s, grp) {
+  const others = grp.members.filter((m) => !m.you);
+  const lastAdmin = grp.admin && grp.members.filter((m) => m.admin).length === 1 && others.length > 0;
+  const pick = lastAdmin
+    ? `<label class="lab" for="g-hand">You are the only group admin. Who takes over?</label><select class="pick" id="g-hand" data-g="handTo"><option value="">Nobody</option>${others.map((m) => `<option value="${esc(m.id)}"${s.group.handTo === m.id ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+  ${s.group.handTo ? '' : `<span class="bad">With no group admin, the group can't be set up again if its network is lost.</span>`}`
+    : '';
+  return `<div class="badbox"><b>Leave ${esc(grp.name)}?</b><span>You stop seeing the members' titles, and they stop seeing yours. Titles only they have leave your libraries; your saved copies and your own files stay.</span>${pick}
+  <div class="btns"><button class="btn" data-a="group-leave-cancel">Cancel</button>${busyBtn(s, 'group-leave', 'Leave the group', 'Leaving…', 'data-a="group-leave"', 'btn danger')}</div></div>`;
+}
+
+function moveForm(s) {
+  const g = s.group;
+  return `<form class="stack" data-form="group-move"><b>Set up a new network for the group</b><span class="mut">Sign in to Tailscale with the group's account (Settings → Group account), or make a new one. In <a href="${TAILSCALE_KEYS}" target="_blank" rel="noopener">Tailscale keys ↗</a>, generate an access token and paste it here. Members who are online move with you; the others get a new invite from you.</span>
+  <input class="inp" id="g-move" data-g="token" value="${esc(g.token)}" autocomplete="off" placeholder="tskey-api-…">
+  <div class="btns">${busyBtn(s, 'group-move', 'Move the group', 'Moving…', 'type="submit"')}</div></form>`;
+}
+
+// --- Settings: the group's account ---
+
+// Every member sees the group's email and its group admins; only a group admin's MediaPeer keeps the login, shown
+// after a confirm.
+export function accountCard(s) {
+  const grp = groupOf(s.view);
+  if (!grp) return '';
+  const g = s.group;
+  const admins = andList(grp.members.filter((m) => m.admin).map((m) => esc(m.name)));
+  const email = grp.account ? `<code>${esc(grp.account)}</code>` : 'not set';
+  const base = `<div class="row"><span class="grow">Email</span><span>${email}</span></div><div class="row"><span class="grow">Group admins</span><span>${admins || 'none'}</span></div>`;
+  if (!grp.admin) return `<div class="card"><h2>Group account</h2>${base}<p class="mut">The group's own Google and Tailscale login. Only group admins keep it.</p></div>`;
+  const warn = `<p class="bad"><b>Don't change this unless you know what you're doing.</b></p>`;
+  let body;
+  if (g.login) {
+    body = `<div class="row"><span class="grow">Password</span><code>${esc(g.login.password)}</code></div><div class="btns"><button class="btn" data-a="group-hide">Hide</button><button class="btn slim" data-a="group-edit">Change…</button></div>`;
+  } else if (g.revealAsk) {
+    body = `<div class="badbox"><b>Show the group's password?</b><span>Anyone who can see this screen can then use it.</span><div class="btns"><button class="btn" data-a="group-reveal-cancel">Cancel</button>${busyBtn(s, 'group-reveal', 'Show it', 'Showing…', 'data-a="group-reveal"')}</div></div>`;
+  } else {
+    body = `<div class="btns"><button class="btn slim" data-a="group-reveal-ask"${grp.loginKept ? '' : ' disabled'}>Show the login…</button><button class="btn slim" data-a="group-edit">Change…</button></div>${grp.loginKept ? '' : '<p class="mut">This server does not keep the login yet.</p>'}`;
+  }
+  const edit = g.editing
+    ? `<form class="stack" data-form="group-account">${warn}<label class="lab" for="g-aemail">Email</label><input class="inp" id="g-aemail" data-g="email" value="${esc(g.email || grp.account || '')}" autocomplete="off">
+  <label class="lab" for="g-apass">Password</label><input class="inp" id="g-apass" type="password" data-g="password" value="${esc(g.password)}" autocomplete="new-password">
+  <div class="btns"><button type="button" class="btn" data-a="group-edit-cancel">Cancel</button>${busyBtn(s, 'group-account', 'Save', 'Saving…', 'type="submit"')}</div></form>`
+    : '';
+  return `<div class="card"><h2>Group account</h2>${base}<p class="mut">You are a group admin: this server keeps the group's login, behind this page's own login. Other members never get the password.</p>${warn}${edit || body}${formError(g.error)}</div>`;
+}
+
+// --- Home ---
+
+export function groupNews(s) {
+  const grp = groupOf(s.view);
+  if (grp?.arriving) return groupCard(s);
+  const recent = grp ? grp.lines.filter((l) => l.kind !== 'started' && s.now - Date.parse(l.at) < 7 * 86_400_000).slice(0, 3) : [];
+  return offersCard(s) + (recent.length ? `<div class="card"><b>${esc(grp.name)}</b>${recent.map((l) => check('ok', lineText(l))).join('')}</div>` : '');
+}

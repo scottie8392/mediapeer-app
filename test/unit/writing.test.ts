@@ -8,6 +8,7 @@ import { authenticate } from '../../src/mediaserver.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeLibrary, FakeMediaServer } from '../fakes/mediaServer.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
+import { friendCatalogs } from '../../src/store.ts';
 
 const ON_SERVER = '/data/mediapeer';
 const OURS = [`${ON_SERVER}/Movies`, `${ON_SERVER}/TV`];
@@ -102,7 +103,7 @@ for (const ownKind of ['emby', 'jellyfin'] as ServerKind[]) {
       const afterScan = await t.alex.call('POST', '/api/sync');
       assert.equal(afterScan.body.pointers.removed, 0, 'a pointer the server has scanned in does not count as owned');
       await t.sam.call('POST', '/api/sync');
-      assert.ok(!t.sam.store.get('friendCatalog')!.movies.some((m) => m.title === 'Only Sam'), "Alex's pointers are never served back to Sam");
+      assert.ok(!friendCatalogs(t.sam.store)[0]!.movies.some((m) => m.title === 'Only Sam'), "Alex's pointers are never served back to Sam");
 
       t.samFake.items.splice(t.samFake.items.findIndex((i) => i.Name === 'Gone Soon'), 1);
       const lost = await t.alex.call('POST', '/api/sync');
@@ -313,7 +314,7 @@ test("linking with an existing token reads only that user's libraries and needs 
       const { code } = (await sam.call('POST', '/api/pair/code')).body;
       assert.equal((await alex.call('POST', '/api/pair/redeem', { code })).status, 200);
       await alex.call('POST', '/api/sync');
-      assert.deepEqual(alex.store.get('friendCatalog')!.movies.map((m) => m.title), ['Shared Film']);
+      assert.deepEqual(friendCatalogs(alex.store)[0]!.movies.map((m) => m.title), ['Shared Film']);
     } finally {
       await alex.close();
       await sam.close();

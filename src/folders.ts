@@ -43,8 +43,9 @@ const UNSET: Record<keyof Roots, string> = {
   saves: 'Set MEDIAPEER_SAVE_ROOT and MEDIAPEER_SAVE_ROOT_ON_SERVER first.',
 };
 const NO_SHARE =
-  "MediaPeer has no media share. Set MEDIAPEER_MEDIA_ROOT (on Unraid, Media share in MediaPeer's Docker settings), or name both folders with MEDIAPEER_POINTER_ROOT and MEDIAPEER_SAVE_ROOT and their _ON_SERVER settings.";
-const NOT_SEEN = "Your media server can't see MediaPeer's folder yet. In Unraid's Docker tab, edit MediaPeer and set Media share to the same folder you gave your media server.";
+  "MediaPeer has no media share. Set MEDIAPEER_MEDIA_ROOT (on Unraid, Media share in MediaPeer's Docker settings; with docker compose, the part before :/media in docker-compose.yml), or name both folders with MEDIAPEER_POINTER_ROOT and MEDIAPEER_SAVE_ROOT and their _ON_SERVER settings.";
+const NOT_SEEN =
+  "Your media server can't see MediaPeer's folder yet. Set MediaPeer's media share to the same folder you gave your media server: on Unraid, Media share in MediaPeer's Docker settings; with docker compose, the part before :/media in docker-compose.yml.";
 
 export function rootsOf(source: FolderSource, check: FolderCheck): Roots {
   if (source.from === 'env') return source.roots;

@@ -1,17 +1,26 @@
 import { lstatSync, linkSync, realpathSync, renameSync, rmdirSync, statfsSync, truncateSync, unlinkSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import type { Peer, ProtectedTitle, SaveRecord, SaveSettings, SaveStatus } from './domain.ts';
+import type { Catalog, ProtectedTitle, SaveRecord, SaveSettings, SaveStatus } from './domain.ts';
 import { peerFetch } from './peerClient.ts';
 import { itemKeys, playPathOf } from './plan.ts';
 import { claimRoot, ensureFoldersSync, insideRoot, TOP_FOLDERS } from './pointers.ts';
+import { friendsFor, passOn } from './sources.ts';
+import type { Ask } from './sources.ts';
+import { friendCatalogs } from './store.ts';
 import type { Store } from './store.ts';
 
 export type SaveConfig = { root: string; rootOnServer: string };
 export type Disk = { size: number; free: number };
 // saved() is told the relPath of each copy that lands, so the library that holds it gets scanned.
 export type SaverOptions = { saved(relPath: string): void; statfs?(path: string): Disk };
-export type Saver = { kick(): void; stop(): Promise<void> };
+// What the saver is doing, from memory, so the page's view reads no file (docs/screens.md): the copy
+// under way, and the copies that landed since the queue was last empty, for the totals.
+export type SaverReport = { copying?: CopyProgress; landed: { itemKey: string; bytes: number }[] };
+// bytes written of total; total is unknown until the friend's MediaPeer says it, and bytesPerSec (over the last
+// SPEED_MS) for the copy's first second.
+export type CopyProgress = { itemKey: string; bytes: number; total?: number; bytesPerSec?: number };
+export type Saver = { kick(): void; stop(): Promise<void>; report(): SaverReport };
 
 const FIRST_RETRY_MS = 5 * 60_000;
 const LAST_RETRY_MS = 6 * 60 * 60_000;
@@ -19,6 +28,28 @@ const ANSWER_MS = 60_000;
 const IDLE_MS = 120_000;
 const CHECKPOINT_MS = 5_000;
 const PART = '.mediapeer-part';
+const SPEED_MS = 10_000;
+const SAMPLE_MS = 250;
+
+// Bytes a second over the last SPEED_MS, from samples taken at most every SAMPLE_MS: unknown until they span a
+// second, and falling to 0 while nothing arrives.
+export function speedometer(clock: () => number = Date.now): { add(bytes: number): void; perSec(): number | undefined } {
+  const samples: { at: number; bytes: number }[] = [];
+  let latest: { at: number; bytes: number } | undefined;
+  return {
+    add(bytes) {
+      latest = { at: clock(), bytes };
+      if (samples.length === 0 || latest.at - samples.at(-1)!.at >= SAMPLE_MS) samples.push(latest);
+      while (samples.length > 1 && latest.at - samples[1]!.at >= SPEED_MS) samples.shift();
+    },
+    perSec() {
+      const now = clock();
+      const from = samples.find((x) => now - x.at <= SPEED_MS) ?? latest;
+      if (!from || !latest || now - from.at < 1000) return undefined;
+      return Math.round(((latest.bytes - from.bytes) * 1000) / (now - from.at));
+    },
+  };
+}
 
 export const retryDelay = (attempts: number): number => Math.min(FIRST_RETRY_MS * 2 ** (attempts - 1), LAST_RETRY_MS);
 
@@ -84,7 +115,8 @@ export function queueSaves(store: Store, config: SaveConfig | undefined, titles:
   const settings = store.get('saveSettings');
   const enabled = config !== undefined && settings.enabled && settings.mode === 'save';
   const pointerKeys = new Set(store.pointers().map((p) => p.itemKey));
-  const plan = planQueue(store.saves.all(), titles, pointerKeys, enabled, (t) => savePath(t.relPath, extensionFor(friendContainer(store, t.itemKey))), now);
+  const containerOf = containersOf(store);
+  const plan = planQueue(store.saves.all(), titles, pointerKeys, enabled, (t) => savePath(t.relPath, extensionFor(containerOf(t.itemKey))), now);
   for (const record of plan.drop) {
     if (config) removePart(config.root, record.relPath);
     store.saves.drop(record.itemKey);
@@ -98,8 +130,7 @@ export function queueSaves(store: Store, config: SaveConfig | undefined, titles:
 // ones already waiting, copying or saved.
 export function manualSave(store: Store, keys: string[], now = new Date()): { records: SaveRecord[]; queued: number } {
   const pointers = new Map(store.pointers().map((p) => [p.itemKey, p]));
-  const friend = store.get('friendCatalog');
-  const containers = new Map([...(friend?.movies ?? []), ...(friend?.episodes ?? [])].flatMap((item) => (item.container ? itemKeys(item).map((k) => [k, item.container!] as const) : [])));
+  const containerOf = containersOf(store);
   const records: SaveRecord[] = [];
   let queued = 0;
   for (const itemKey of keys) {
@@ -110,16 +141,25 @@ export function manualSave(store: Store, keys: string[], now = new Date()): { re
     const status = (s: SaveStatus): SaveStatus => (s.state === 'failed' ? { state: 'queued' } : s.state === 'removing' ? { state: 'saved', bytes: s.bytes, savedAt: s.savedAt, mtimeMs: s.mtimeMs } : s);
     const record: SaveRecord = had
       ? { ...had, by: 'manual', status: status(had.status) }
-      : { itemKey, relPath: savePath(pointer.relPath, extensionFor(containers.get(itemKey))), reasons: [], by: 'manual', createdAt: now.toISOString(), status: { state: 'queued' } };
+      : { itemKey, relPath: savePath(pointer.relPath, extensionFor(containerOf(itemKey))), reasons: [], by: 'manual', createdAt: now.toISOString(), status: { state: 'queued' } };
     store.saves.put(record);
     records.push(record);
   }
   return { records, queued };
 }
 
-function friendContainer(store: Store, itemKey: string): string | undefined {
-  const friend = store.get('friendCatalog');
-  return friend && [...friend.movies, ...friend.episodes].find((item) => item.container && itemKeys(item).includes(itemKey))?.container;
+const containerIn = (catalog: Catalog | undefined, itemKey: string): string | undefined =>
+  catalog && [...catalog.movies, ...catalog.episodes].find((item) => item.container && itemKeys(item).includes(itemKey))?.container;
+
+// Each title's file extension, as the first friend whose catalog names one says; read once, when first asked.
+function containersOf(store: Store): (itemKey: string) => string | undefined {
+  let map: Map<string, string> | undefined;
+  const build = () => {
+    const found = new Map<string, string>();
+    for (const c of friendCatalogs(store)) for (const item of [...c.movies, ...c.episodes]) if (item.container) for (const k of itemKeys(item)) if (!found.has(k)) found.set(k, item.container);
+    return found;
+  };
+  return (itemKey) => (map ??= build()).get(itemKey);
 }
 
 class Stopped extends Error {}
@@ -133,6 +173,8 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
   let stopped = false;
   let current: AbortController | undefined;
   let wake: NodeJS.Timeout | undefined;
+  let copying: { itemKey: string; bytes: number; total?: number; speed: ReturnType<typeof speedometer> } | undefined;
+  let landed: SaverReport['landed'] = [];
 
   const kick = () => {
     if (stopped) return;
@@ -151,6 +193,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
   async function drain(): Promise<void> {
     clearTimeout(wake);
     for (let next = pick(); next && !stopped; next = pick()) await attempt(next);
+    landed = [];
     const retries = store.saves.all().flatMap((r) => (r.status.state === 'failed' ? [Date.parse(r.status.retryAt)] : []));
     if (!stopped && retries.length > 0) wake = setTimeout(kick, Math.max(0, Math.min(...retries) - Date.now())).unref();
   }
@@ -213,6 +256,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
       if (!(err instanceof Stopped)) fail(record, (err as Error).message);
     } finally {
       current = undefined;
+      copying = undefined;
     }
   }
 
@@ -222,8 +266,8 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
       removePart(config.root, record.relPath);
       return store.saves.drop(record.itemKey);
     }
-    const pairing = store.get('pairing');
-    if (pairing.state !== 'paired') return fail(record, 'Not paired with a friend.');
+    const asks = friendsFor(store, record.itemKey);
+    if (asks.length === 0) return fail(record, store.get('friends').length === 0 ? 'Not paired with a friend.' : 'None of your friends has this title now.');
     const base = claimRoot(config.root);
     let relPath = record.relPath;
     let { dest, part } = paths(base, relPath);
@@ -232,20 +276,45 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
     let have = resumeFrom(part, record.status);
     // Claimed before the first wait: a sync never drops or requeues a record that is copying.
     setStatus(record.itemKey, { state: 'copying', bytes: have });
+    copying = { itemKey: record.itemKey, bytes: have, speed: speedometer() };
 
-    let res = await request(pairing.peer, record.itemKey, have, controller);
-    try {
-      if (res.status === 416 && have > 0) {
-        await res.body?.cancel();
-        unlinkQuietly(part);
-        have = 0;
-        res = await request(pairing.peer, record.itemKey, have, controller);
+    // The friend the part file came from is asked first, from where it stopped; any other friend, from the start. A
+    // part from before several friends came from the one friend there was, now the first.
+    const from = have > 0 ? (record.partFrom ?? store.get('friends')[0]?.id) : undefined;
+    const ordered = [...asks.filter((a) => a.friend.id === from), ...asks.filter((a) => a.friend.id !== from)];
+    const why: string[] = [];
+    let found: { ask: Ask; res: Response; offset: number } | undefined;
+    for (const ask of ordered) {
+      let offset = ask.friend.id === from ? have : 0;
+      try {
+        let res = await request(ask, offset, controller);
+        if (res.status === 416 && offset > 0) {
+          await res.body?.cancel();
+          unlinkQuietly(part);
+          have = offset = 0;
+          res = await request(ask, offset, controller);
+        }
+        if (!passOn(res.status)) {
+          found = { ask, res, offset };
+          break;
+        }
+        await res.body?.cancel().catch(() => undefined);
+        why.push(readAnswer(res, offset, ask.friend.name) as string);
+      } catch (err) {
+        if (err instanceof Stopped) throw err;
+        why.push((err as Error).message);
       }
-      const answer = readAnswer(res, have, pairing.peer.name);
+    }
+    if (!found) return fail(record, why.join(' '));
+    const { ask, res } = found;
+    try {
+      const answer = readAnswer(res, found.offset, ask.friend.name);
       if (typeof answer === 'string') return fail(record, answer);
+      const latest = store.saves.get(record.itemKey);
+      if (latest && latest.partFrom !== ask.friend.id) store.saves.put({ ...latest, partFrom: ask.friend.id });
       if (answer.start === 0) {
         have = 0;
-        const named = savePath(pointer.relPath, extensionFor(friendContainer(store, record.itemKey), res.headers.get('content-type')));
+        const named = savePath(pointer.relPath, extensionFor(containerIn(store.friendCatalog(ask.friend.id), ask.key), res.headers.get('content-type')));
         if (named !== relPath) {
           removePart(config.root, relPath);
           relPath = named;
@@ -260,10 +329,12 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
 
       ensureFoldersSync(base, dest);
       setStatus(record.itemKey, { state: 'copying', bytes: have, total: answer.total });
+      copying = { itemKey: record.itemKey, bytes: have, total: answer.total, speed: speedometer() };
+      copying.speed.add(have);
       const bytes = await download(record.itemKey, res, part, have, answer.total, controller);
       if (bytes !== answer.total) {
         unlinkQuietly(part);
-        return fail(record, `The copy came out at ${bytes} bytes; ${pairing.peer.name}'s file is ${answer.total}. Starting over next time.`);
+        return fail(record, `The copy came out at ${bytes} bytes; ${ask.friend.name}'s file is ${answer.total}. Starting over next time.`);
       }
       if (exists(dest)) return fail(record, foreign(relPath));
       try {
@@ -281,18 +352,22 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
   // The record says saved before the part file goes, so a stop between the two leaves a pair the next run recognizes.
   // The file's modified time is kept with it: removing a copy later checks that it is still this file.
   function finish(itemKey: string, relPath: string, dest: string, part: string, bytes: number): void {
-    setStatus(itemKey, { state: 'saved', bytes, savedAt: new Date().toISOString(), mtimeMs: lstatSync(dest).mtimeMs });
+    const record = store.saves.get(itemKey);
+    if (record) store.saves.put({ ...record, partFrom: undefined, status: { state: 'saved', bytes, savedAt: new Date().toISOString(), mtimeMs: lstatSync(dest).mtimeMs } });
+    landed.push({ itemKey, bytes });
     if (isSameFile(part, dest)) unlinkQuietly(part);
     opts.saved(relPath);
   }
 
-  async function request(peer: Peer, itemKey: string, have: number, controller: AbortController): Promise<Response> {
-    const timer = setTimeout(() => controller.abort('answer'), ANSWER_MS);
+  // Each friend gets its own time to answer; a stop, or the copy stalling, ends the call too.
+  async function request({ friend, key }: Ask, have: number, controller: AbortController): Promise<Response> {
+    const answer = new AbortController();
+    const timer = setTimeout(() => answer.abort(), ANSWER_MS);
     try {
-      return await peerFetch(peer, `/api/peer/stream${playPathOf(itemKey).slice('/play'.length)}`, { headers: { Range: `bytes=${have}-` }, signal: controller.signal });
+      return await peerFetch(friend, `/api/peer/stream${playPathOf(key).slice('/play'.length)}`, { headers: { Range: `bytes=${have}-` }, signal: AbortSignal.any([controller.signal, answer.signal]) });
     } catch (err) {
       if (controller.signal.reason === 'stop') throw new Stopped();
-      throw new Error(`${peer.name}'s MediaPeer is offline or unreachable (${(err as Error).message}).`);
+      throw new Error(`${friend.name}'s MediaPeer is offline or unreachable (${(err as Error).message}).`);
     } finally {
       clearTimeout(timer);
     }
@@ -309,6 +384,10 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
         if (bytes + chunk.length > total) return bytes + chunk.length;
         await file.write(chunk);
         bytes += chunk.length;
+        if (copying) {
+          copying.bytes = bytes;
+          copying.speed.add(bytes);
+        }
         if (Date.now() - checkpoint >= CHECKPOINT_MS) {
           await file.sync();
           setStatus(itemKey, { state: 'copying', bytes, total });
@@ -331,6 +410,12 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
   kick();
   return {
     kick,
+    report() {
+      if (!copying) return { landed: [...landed] };
+      const { itemKey, bytes, total } = copying;
+      const bytesPerSec = copying.speed.perSec();
+      return { copying: { itemKey, bytes, ...(total !== undefined && { total }), ...(bytesPerSec !== undefined && { bytesPerSec }) }, landed: [...landed] };
+    },
     async stop() {
       stopped = true;
       clearTimeout(wake);

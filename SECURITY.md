@@ -22,7 +22,7 @@ Remove your own addresses, names, and keys from the report. If the **Report a vu
 ## In scope
 
 - **The admin page and its API, port 8789.** For example: a way in without the login, past the wait after wrong passwords, or through Tailscale when MediaPeer runs its own Tailscale. Also a request from another web site that the page acts on.
-- **The peer listener, port 8788** (`/play/*` and `/api/peer/*`). For example: your friend reads a library you did not share, anyone reads another file on your box, or a MediaPeer that is not paired with you reads your catalog.
+- **The peer listener, port 8788** (`/play/*` and `/api/peer/*`). For example: a friend reads a library you did not share, anyone reads another file on your box, or a MediaPeer that is not paired with you reads your catalog.
 - **MediaPeer's own Tailscale machine.** For example: your friend reaches the admin page, the outbound proxy on `127.0.0.2`, or another machine on your tailnet through it.
 - **The `mediapeer` user and the API key on your media server.** For example: MediaPeer changes or deletes something outside its own folders, takes over a user without your yes, or exposes that user's password or the key.
 - **The details that Send feedback adds to an issue.** For example: a name, an address, a folder path, or a key that gets past the scrub.
@@ -32,7 +32,7 @@ Remove your own addresses, names, and keys from the report. If the **Report a vu
 
 [docs/reference.md](docs/reference.md), "Limits in this step", describes these limits. A report that only restates one of them is not a vulnerability. Open an issue if you think one should change.
 
-- `/play/*` has no login, because your media server and your TVs open it. Anyone who can reach port 8788 can play the titles your friend shares with you.
+- `/play/*` has no login, because your media server and your TVs open it. Anyone who can reach port 8788 can play the titles your friends share with you.
 - The admin page uses plain HTTP on your home network, like Radarr and Sonarr.
 - Until someone chooses the admin login, anyone who can reach the page can choose it. Open the page soon after you install, or set `MEDIAPEER_ADMIN_USER` and `MEDIAPEER_ADMIN_PASSWORD`.
 - With **Only open this page over Tailscale** on, a reverse proxy on the same box lets in everyone who reaches the proxy.

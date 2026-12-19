@@ -15,7 +15,7 @@ const OLD = '2015-01-01T00:00:00.000Z';
 const item: Movie = { kind: 'movie', itemId: 'x', title: 'X', ids: { tmdb: '1' }, dateAdded: OLD, isDisc: false };
 
 function plan(relPath: string, playUrl = `http://nas:8788/play/${relPath.length}`, mtime = OLD): PointerPlan {
-  return { relPath, itemKey: `movie:tmdb:${relPath.length}`, playUrl, mtime, item };
+  return { relPath, itemKey: `movie:tmdb:${relPath.length}`, playUrl, mtime, item, sources: [] };
 }
 
 function record(p: PointerPlan): PointerRecord {
@@ -97,6 +97,7 @@ test('an empty folder is claimed with a marker, and the marker lets later runs i
   mkdirSync(root);
   await apply(root, [plan('Movies/A/A.strm')], store);
   assert.ok(existsSync(join(root, MARKER)));
+  assert.match(readFileSync(join(root, MARKER), 'utf8'), /deletes only the files it wrote, and, beside them, the artwork, \.nfo and thumbnail files/, 'the marker says what cleanup really deletes');
   writeFileSync(join(root, 'Movies', 'note.txt'), 'the person put this here');
   assert.deepEqual((await apply(root, [plan('Movies/B/B.strm')], store)).written, 1);
 });

@@ -4,6 +4,7 @@ import type { DryRun } from '../../src/domain.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeMediaServer } from '../fakes/mediaServer.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
+import { friendCatalogs } from '../../src/store.ts';
 
 const SETUP_WRITE = /^POST \/(Users\/(AuthenticateByName|New|[0-9a-f]+\/Policy|[0-9a-f]+\/Password|Password)|Auth\/Keys)$/;
 
@@ -70,9 +71,11 @@ test('two MediaPeers set up, pair with one code, sync each other without a butto
     assert.equal((await sam.call('POST', '/api/pair/redeem', { code: typo })).status, 400);
 
     const redeemed = await sam.call('POST', '/api/pair/redeem', { code });
-    assert.deepEqual(redeemed.body, { state: 'paired', friend: 'Alex' });
-    assert.equal((await sam.call('POST', '/api/pair/redeem', { code })).status, 409);
-    assert.equal((await alex.call('POST', '/api/pair/code')).status, 409);
+    assert.deepEqual(redeemed.body, { state: 'paired', friend: 'Alex', id: sam.store.get('friends')[0]!.id });
+    const reused = await sam.call('POST', '/api/pair/redeem', { code });
+    assert.deepEqual([reused.status, reused.body.error], [400, "Your friend's MediaPeer refused the code: no-code"], 'a code works once');
+    assert.equal(sam.store.get('friends').length, 1);
+    assert.equal((await alex.call('POST', '/api/pair/code')).status, 200, 'a code for another friend');
 
     const dryRunOf = (peer: typeof alex) => eventually(async () => {
       const r = await peer.call('GET', '/api/dry-run');
@@ -100,14 +103,14 @@ test('two MediaPeers set up, pair with one code, sync each other without a butto
     const samRun: DryRun = (await sam.call('GET', '/api/dry-run')).body;
     assert.deepEqual(titles(samRun), ['Movies/Only Alex (2001) [tmdbid-11]/Only Alex (2001).strm']);
     assert.ok(!JSON.stringify(samRun).includes('Alex Family Video'), "Alex's unshared library never reaches Sam");
-    const fromAlex = sam.store.get('friendCatalog')!;
+    const fromAlex = friendCatalogs(sam.store)[0]!;
     assert.deepEqual(fromAlex.movies.map((m) => m.title).sort(), ['Both Have', 'Only Alex'], 'the peer catalog Alex served holds only his shared libraries');
 
     const view = (await alex.call('GET', '/api/view')).body;
-    assert.deepEqual(view.friend, { state: 'paired', name: (await sam.call('GET', '/api/view')).body.me.name, online: true });
+    assert.deepEqual(view.friends.map((f: { name: string; online: boolean }) => [f.name, f.online]), [[(await sam.call('GET', '/api/view')).body.me.name, true]]);
     assert.deepEqual([view.titles.movies, view.titles.shows, view.titles.episodes], [1, 1, 1]);
     const library = (await alex.call('GET', '/api/library')).body;
-    assert.deepEqual(library.movies.map((m: { key: string; added: string }) => [m.key, m.added]), [['movie:tmdb:21', '2019-07-08T09:10:11.000Z']], 'the disc image waits');
+    assert.deepEqual(library.movies.map((m: { key: string; added: string; from: string[] }) => [m.key, m.added, m.from]), [['movie:tmdb:21', '2019-07-08T09:10:11.000Z', [view.friends[0].id]]], 'the disc image waits');
     assert.deepEqual(library.shows.map((s: { key: string; seasons: unknown }) => [s.key, s.seasons]), [['show:tvdb:100', [{ season: 1, episodes: 1 }]]]);
     assert.equal((await alex.peer('GET', '/api/view')).status, 404, 'the peer listener serves no admin routes');
 

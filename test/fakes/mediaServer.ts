@@ -31,6 +31,8 @@ export type FakeMediaServer = {
   owner: FakeUser;
   // Requests to a matching path answer 500 while this is set.
   failing?: RegExp;
+  // Called with each request before it is answered: what the server does meanwhile, such as a scan finding a file.
+  beforeAnswer?: (request: FakeRequest) => void;
   setUserData(userId: string, itemId: string, data: FakeUserData): void;
   userDataOf(userId: string, itemId: string): FakeUserData;
   writes(): FakeRequest[];
@@ -84,7 +86,9 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
     const url = new URL(req.url ?? '/', 'http://fake');
     const path = url.pathname;
     const q = (name: string) => [...url.searchParams].find(([k]) => k.toLowerCase() === name.toLowerCase())?.[1];
-    requests.push({ method: req.method ?? '', path, query: url.search, body });
+    const request = { method: req.method ?? '', path, query: url.search, body };
+    requests.push(request);
+    fake.beforeAnswer?.(request);
     const send = (status: number, payload?: unknown) => {
       res.writeHead(status, payload === undefined ? {} : { 'content-type': 'application/json' });
       res.end(payload === undefined ? undefined : JSON.stringify(payload));
@@ -284,10 +288,19 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
         matching.sort((a, b) => played(a).localeCompare(played(b)) * (q('SortOrder') === 'Descending' ? -1 : 1));
       }
       // Emby 4.10 leaves LastPlayedDate out of UserData unless Fields asks for it; Jellyfin always sends it.
-      const lastPlayed = kind === 'jellyfin' || (q('Fields') ?? '').split(',').includes('UserDataLastPlayedDate');
+      const fields = (q('Fields') ?? '').split(',');
+      const lastPlayed = kind === 'jellyfin' || fields.includes('UserDataLastPlayedDate');
+      // An item's Size is its file's size. Measured 2026-12-19: Emby 4.10 sends it when Fields asks for Size; Jellyfin
+      // 12.4 ignores that, and both send it inside MediaSources when Fields asks for those.
+      const sized = ({ Size, ...item }: Record<string, unknown> & { Id: string }) => ({
+        ...item,
+        ...(Size !== undefined && kind === 'emby' && fields.includes('Size') && { Size }),
+        ...(Size !== undefined && fields.includes('MediaSources') && { MediaSources: [{ Size }] }),
+      });
       const start = Number(q('StartIndex') ?? 0);
       const limit = Number(q('Limit') ?? matching.length);
-      const page = matching.slice(start, start + limit).map(({ library: _library, bytes: _bytes, slow: _slow, poster: _poster, ...item }) => {
+      const page = matching.slice(start, start + limit).map(({ library: _library, bytes: _bytes, slow: _slow, poster: _poster, ...raw }) => {
+        const item = sized(raw);
         if (!viewer) return item;
         const { LastPlayedDate, ...rest } = dataOf(viewer.Id, item.Id);
         return { ...item, UserData: { IsFavorite: false, PlaybackPositionTicks: 0, Played: false, ...rest, ...(lastPlayed && LastPlayedDate ? { LastPlayedDate } : {}) } };

@@ -6,15 +6,17 @@ import type { ArrConfig } from './arr.ts';
 import { reviewAsks, settleYes } from './asks.ts';
 import type { GetBack } from './asks.ts';
 import { applyCarries, takeCarries } from './carry.ts';
-import type { Carry, Catalog, CarryOutcome, HandoffOutcome, KeepOutcome, OffloadOutcome, Outcome, PointerOutcome, PointerPlan, ProtectOutcome, SaveRecord, SyncResult } from './domain.ts';
+import { fillStep } from './fills.ts';
+import { REMOVED_DAYS } from './domain.ts';
+import type { Carry, Catalog, CarryOutcome, Friend, FriendId, HandoffOutcome, KeepOutcome, OffloadOutcome, Outcome, PointerOutcome, PointerPlan, ProtectOutcome, SaveRecord, SyncResult } from './domain.ts';
 import type { Roots } from './folders.ts';
 import { markChanged, rescan, writePointers } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { copyKind, deleteCopy, fileOf, keepReasons, NO_ANSWER, planKeep, sameFile, saveFolder } from './keeper.ts';
 import type { FriendSays } from './keeper.ts';
-import { careClient, readOnlyClient, userDataClient } from './mediaserver.ts';
+import { careClient, readOnlyClient, sizesIn, userDataClient } from './mediaserver.ts';
 import type { Placed } from './mediaserver.ts';
-import { askFriend, fetchFriendCatalog } from './peerClient.ts';
+import { fetchFriendCatalog, ForgotYou } from './peerClient.ts';
 import { dryRun, itemKeys } from './plan.ts';
 import { applyReleases, careOf, countedUsers, fingerprint, protect, readCare, readLastPlayed, readPlayed, readSignals, WATCHING_DAYS } from './protector.ts';
 import type { Care, CareRead, Held } from './protector.ts';
@@ -22,19 +24,29 @@ import type { CareClient } from './mediaserver.ts';
 import { insideRoot, removeLeftovers } from './pointers.ts';
 import { pointerPathOf, queueSaves, retryDelay } from './saver.ts';
 import type { SaveConfig } from './saver.ts';
+import { anyFriendSays, askingFriends, keyFor } from './sources.ts';
 import type { Store } from './store.ts';
+
+// The file sizes a sync may look up on a Jellyfin server (mediaserver.ts, Sizes), in 40 calls: a big library's sizes
+// fill over its first syncs rather than hold the first one for minutes.
+const SIZE_LOOKUPS = 2_000;
 
 // A sync's outcome before setup and pairing: a state, not a failure.
 export const NOT_LINKED = 'Your media server is not linked yet.';
 export const NOT_PAIRED = 'Not paired with a friend yet.';
+const forgotYou = (name: string) => `${name}'s MediaPeer no longer knows yours: ${name} removed you or reinstalled. Remove ${name}, then connect again with a new code.`;
 
-// A full sync reads the friend's whole catalog and judges every title by it. A quick run (the quick check of
-// docs/step4-screens.md, round 5) plans with the last catalog and asks the friend's MediaPeer about only the titles whose copies
-// may go, at the moment it needs the answer. Only a full sync is the last sync the page shows.
+// A full sync reads every friend's whole catalog and judges every title by them. A quick run (the quick check of
+// docs/screens.md) plans with the last catalogs and asks the friends' MediaPeers about only the titles
+// whose copies may go, at the moment it needs the answer. Only a full sync is the last sync the page shows.
 export type Run = 'full' | 'quick';
 
-// The friend's word on these titles: from the catalog read this sync, or asked now.
+// The friends' word on these titles (sources.anyFriendSays): from the catalogs read this sync, or asked now.
 type AskFriend = (keys: string[]) => Promise<FriendSays>;
+
+// A friend's catalog as this sync plans with it: read now (fresh), or the last one read, while the friend does not
+// answer or in a quick run. undefined while the friend's catalog has never been read.
+type Reading = { friend: Friend; catalog: Catalog | undefined; fresh: boolean };
 
 // roots: MediaPeer's folders as they are when the sync starts. Radarr and Sonarr, for saved copies and a yes to an Ask,
 // are read from the store each sync, so one set up on the page counts from the next sync.
@@ -45,55 +57,53 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const at = new Date(started).toISOString();
   const arr = arrConfig(store.get('arr'), saves?.root);
   const setup = store.get('setup');
-  const pairing = store.get('pairing');
+  const friends = store.get('friends');
+  const [first] = friends;
   let ownCatalog = store.get('ownCatalog');
-  const lastFriendCatalog = store.get('friendCatalog');
-  let friendCatalog = lastFriendCatalog;
-  let friend: Outcome;
+  // Before this sync reads them: the size of a title a friend no longer has is in their last catalog.
+  const lastCatalogs = friends.flatMap((f) => store.friendCatalog(f.id) ?? []);
+  // Each friend's answer this run: a friend that fails at any point of it is not asked again.
+  const answers = new Map<FriendId, Outcome>(friends.map((f) => [f.id, { ok: true }]));
+  const fail = (f: Friend, err: unknown) => answers.set(f.id, { ok: false, error: err instanceof ForgotYou ? forgotYou(f.name) : `${f.name}'s MediaPeer: ${(err as Error).message}` });
+  const answered = (f: Friend) => answers.get(f.id)!.ok;
+  const last = (f: Friend): Reading => ({ friend: f, catalog: store.friendCatalog(f.id), fresh: false });
 
-  // The own catalog is read while the friend's comes: each is mostly waiting on a server.
+  // Your catalog and every friend's are read at once: each is mostly waiting on a server.
+  const friendReads = Promise.all(
+    friends.map(async (f): Promise<Reading> => {
+      if (run === 'quick') return last(f);
+      try {
+        return { friend: f, catalog: await fetchFriendCatalog(f), fresh: true };
+      } catch (err) {
+        fail(f, err);
+        return last(f);
+      }
+    }),
+  );
   const ownRead = (async (): Promise<{ own: Outcome; catalog?: Catalog; placed?: Placed }> => {
     if (setup.state !== 'linked') return { own: { ok: false, error: NOT_LINKED } };
     const { kind, url, serviceUser } = setup;
     try {
       const client = readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: setup.apiKey });
       const roots = [pointers?.rootOnServer, saves?.rootOnServer].filter((r): r is string => r !== undefined);
-      const read = await client.ownCatalog(pointers?.rootOnServer, roots);
+      const read = await client.ownCatalog(pointers?.rootOnServer, roots, { known: sizesIn(store.get('ownCatalog')), lookUpAtMost: SIZE_LOOKUPS });
       return { own: { ok: true }, ...read };
     } catch (err) {
       return { own: { ok: false, error: (err as Error).message } };
     }
   })();
 
+  const readings = await friendReads;
+  // In a full run, each friend's titles by every key their server knows them by: as last read (latest), and of those
+  // the ones read this sync (fresh).
+  const latest = new Map(run === 'full' ? readings.flatMap((r) => (r.catalog ? [[r.friend.id, keysOf(r.catalog)] as const] : [])) : []);
+  const fresh = new Map([...latest].filter(([id]) => readings.some((r) => r.fresh && r.friend.id === id)));
+  const has = (keys: Map<FriendId, Set<string>>, f: Friend, key: string) => keys.get(f.id)?.has(keyFor(store.get('dryRun'), f.id, key));
   let ask: AskFriend = async () => NO_ANSWER;
-  if (pairing.state !== 'paired') {
-    friend = { ok: false, error: NOT_PAIRED };
-  } else if (run === 'quick') {
-    friend = { ok: true };
-    // Each title is asked about once a run, and a friend that did not answer is not asked again this run.
-    const told = new Map<string, boolean>();
-    ask = async (keys) => {
-      const fresh = keys.filter((key) => !told.has(key));
-      if (fresh.length > 0 && friend.ok) {
-        try {
-          const has = await askFriend(pairing.peer, fresh);
-          for (const key of fresh) told.set(key, has.has(key));
-        } catch (err) {
-          friend = { ok: false, error: `${pairing.peer.name}'s MediaPeer: ${(err as Error).message}` };
-        }
-      }
-      return (key) => told.get(key);
-    };
-  } else {
-    try {
-      friendCatalog = await fetchFriendCatalog(pairing.peer);
-      friend = { ok: true };
-      const keys = keysOf(friendCatalog);
-      const says: FriendSays = (key) => keys.has(key);
-      ask = async () => says;
-    } catch (err) {
-      friend = { ok: false, error: `${pairing.peer.name}'s MediaPeer: ${(err as Error).message}` };
-    }
+  if (run === 'quick') ask = askingFriends(store, friends, answered, fail);
+  else {
+    const says: FriendSays = (key) => anyFriendSays(friends, (f) => has(fresh, f, key));
+    ask = async () => says;
   }
   const read = await ownRead;
   const own = read.own;
@@ -109,21 +119,40 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const going = (key: string) => said(key) === true && kept?.has(key) === false;
   const yours = ownCatalog && placed && saves ? ownForPlan(store, ownCatalog, placed, saves, going) : ownCatalog;
   await breathe();
-  const plan = yours && friendCatalog ? dryRun(yours, friendCatalog, { playBase }) : undefined;
+  // A friend whose catalog was never read gives nothing yet, and takes nothing away: until every friend's catalog has
+  // been read once, no pointer goes.
+  const known = readings.flatMap((r) => (r.catalog ? [{ id: r.friend.id, catalog: r.catalog }] : []));
+  // With no friend left, the plan is empty: every pointer goes. A MediaPeer never connected to anyone has no plan yet.
+  const noneLeft = friends.length === 0 && store.get('dryRun') !== undefined;
+  const plan = yours && (known.length > 0 || noneLeft) ? dryRun(yours, known, { playBase, recorded: store.pointers(), last: store.get('dryRun') }) : undefined;
+  const unread = known.length < readings.length ? store.pointers().map((p) => p.relPath) : [];
   // One at a time: a catalog that changed takes a few hundred milliseconds to write to an Unraid share.
-  for (const values of [{ ownCatalog }, { friendCatalog }, { dryRun: plan }]) {
+  for (const values of [{ ownCatalog }, { dryRun: plan }]) {
     await breathe();
     store.put(values);
   }
-  await breathe();
-  const result: SyncResult = { at, own, friend };
-  // Asks about titles the friend lost need its whole catalog: a full sync's.
-  if (run === 'full') result.asked = await askStep(store, friend.ok ? friendCatalog : undefined, yours, lastFriendCatalog, getBackFrom(arr));
+  // Only for the friends still connected: one removed while this sync read its catalog keeps none.
+  const present = new Set(store.get('friends').map((f) => f.id));
+  for (const r of readings) {
+    if (!r.fresh || !present.has(r.friend.id)) continue;
+    await breathe();
+    store.putFriendCatalog(r.friend.id, r.catalog);
+  }
+  const result: SyncResult = { at, own, friends: {}, friend: { ok: false, error: NOT_PAIRED } };
+  // Asks about titles no friend has need whole catalogs: a full sync's, with at least one friend read now, or none
+  // left. A friend that did not answer counts with their last catalog, so nothing is asked while they may still
+  // have it.
+  if (run === 'full') {
+    const friendHas = fresh.size > 0 || friends.length === 0 ? (key: string) => friends.some((f) => has(latest, f, key)) : undefined;
+    result.asked = await askStep(store, friendHas, yours, lastCatalogs, getBackFrom(arr));
+    pruneRemoved(store);
+  }
   const carried = placed && yours ? await carryStep(store, pointers, plan?.pointers, yours, placed) : undefined;
   if (carried?.outcome) result.carry = carried.outcome;
   const handoff = placed ? await handOverStep(store, saves, arr, placed) : undefined;
   if (handoff) result.handoff = handoff;
-  const written = await pointerStep(store, pointers, plan?.pointers, carried?.keep, report);
+  const keep = new Set([...(carried?.keep ?? []), ...unread]);
+  const written = await pointerStep(store, pointers, plan?.pointers, keep, report);
   if (written) result.pointers = written;
   const offload = placed && yours ? await offloadStep(store, pointers, saves, placed, going, yours) : undefined;
   if (offload) result.offload = offload;
@@ -131,7 +160,13 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const cared = await careStep(store, pointers, saves, placed, ask);
   if (cared.protect) result.protect = cared.protect;
   if (cared.keep) result.keep = cared.keep;
-  result.friend = friend;
+  // After the protected titles are worked out again: the shows on Kept safe are the ones this sync found.
+  if (run === 'full') {
+    const fill = await fillStep(store, arr).catch((err) => void console.error(`MediaPeer: Fill with Sonarr: ${(err as Error).message}`));
+    if (fill) result.fill = fill;
+  }
+  result.friends = Object.fromEntries(answers);
+  if (first) result.friend = answers.get(first.id)!;
   result.tookMs = Date.now() - started;
   if (run === 'full') store.put({ lastSync: result });
   return result;
@@ -164,12 +199,12 @@ function ownForPlan(store: Store, own: Catalog, placed: Placed, saves: SaveConfi
   return { ...own, movies: own.movies.filter((m) => !gone.has(m.itemId)), episodes: own.episodes.filter((e) => !gone.has(e.itemId)) };
 }
 
-// Before the protected titles are worked out again: which of the last ones the friend no longer has, with no copy of
+// Before the protected titles are worked out again: which of the last ones no friend has any more, with no copy of
 // yours. Returns how many asks are open. A yes left half done by a stop is finished here.
-async function askStep(store: Store, friend: Catalog | undefined, own: Catalog | undefined, lastFriend: Catalog | undefined, getBack: GetBack): Promise<number> {
-  const sizes = new Map((lastFriend?.movies ?? []).flatMap((m) => (m.sizeBytes === undefined ? [] : itemKeys(m).map((k) => [k, m.sizeBytes!] as const))));
+async function askStep(store: Store, friendHas: ((key: string) => boolean) | undefined, own: Catalog | undefined, lastCatalogs: Catalog[], getBack: GetBack): Promise<number> {
+  const sizes = new Map([...lastCatalogs].reverse().flatMap((c) => c.movies).flatMap((m) => (m.sizeBytes === undefined ? [] : itemKeys(m).map((k) => [k, m.sizeBytes!] as const))));
   const lastProtected = store.get('writeMode').state === 'writing' ? store.get('protectedTitles') : [];
-  const changes = reviewAsks(store.asks.all(), lastProtected, friend, own, store.saves.all(), (key) => sizes.get(key), new Date());
+  const changes = reviewAsks(store.asks.all(), lastProtected, friendHas, own, store.saves.all(), (key) => sizes.get(key), new Date());
   for (const key of changes.drop) store.asks.drop(key);
   for (const ask of changes.put) store.asks.put(ask);
   for (const ask of store.asks.all()) if (ask.state === 'yes') await settleYes(store, ask.itemKey, getBack);
@@ -263,6 +298,7 @@ async function offloadStep(store: Store, pointers: PointerConfig | undefined, sa
         store.saves.put({ ...latest, keptBecause: 'file-changed', status: { state: 'saved', bytes, savedAt, mtimeMs } });
         continue;
       }
+      recordRemoved(store, latest);
       store.saves.drop(latest.itemKey);
       markChanged(store, latest.relPath);
       outcome.removed++;
@@ -275,6 +311,18 @@ async function offloadStep(store: Store, pointers: PointerConfig | undefined, sa
   }
   if (outcome.removed > 0) await rescan(store, pointers).catch(() => undefined);
   return outcome;
+}
+
+// A copy gone back to streaming, with what let it go, for Kept safe's Recently removed (docs/screens.md).
+// One an earlier version marked removing has no reason recorded, and no row.
+function recordRemoved(store: Store, record: SaveRecord): void {
+  if (record.status.state !== 'removing' || !record.status.why) return;
+  store.removed.put({ itemKey: record.itemKey, relPath: record.relPath, why: record.status.why, removedAt: new Date().toISOString() });
+}
+
+// Recently removed holds REMOVED_DAYS: each full sync lets older rows go.
+function pruneRemoved(store: Store, now = Date.now()): void {
+  for (const r of store.removed.all()) if (now - Date.parse(r.removedAt) > REMOVED_DAYS * 86_400_000) store.removed.drop(r.itemKey);
 }
 
 // After the pointers: what the counted users do with each title MediaPeer has (pointers and copies), read once. Which
@@ -306,7 +354,10 @@ async function careStep(store: Store, pointers: PointerConfig | undefined, saves
     const keep = saves && placed ? await keepStep(store, saves, care, settling, placed, ask) : undefined;
     // A removal finished just before MediaPeer stopped is forgotten here: the server scans its folder now.
     await rescan(store, pointers).catch(() => undefined);
-    store.put({ careSeen: fingerprint(read) });
+    // The read the quick check compares with is the part acted on. A title whose users' data is on its way was not
+    // judged: its items are left out, so the next quick check runs again while someone hearts, watches or plays them.
+    const unjudged = new Set(held.filter((h) => settling.some((c) => c.itemKey === h.itemKey)).map((h) => h.path));
+    store.put({ careSeen: fingerprint(read, unjudged) });
     return { protect: { ok: true, protected: titles.length, ...queueSaves(store, saves, titles) }, ...(keep && { keep }) };
   } catch (err) {
     return { protect: { ok: false, error: (err as Error).message } };
@@ -382,6 +433,7 @@ async function keepStep(store: Store, saves: SaveConfig, care: Map<string, Care>
   const plan = planKeep({ ...input, friend: asked.length > 0 ? await ask(asked) : NO_ANSWER });
   for (const record of [...plan.update, ...plan.forever, ...plan.remove]) store.saves.put(record);
   for (const record of plan.forget) {
+    recordRemoved(store, record);
     store.saves.drop(record.itemKey);
     markChanged(store, record.relPath);
   }

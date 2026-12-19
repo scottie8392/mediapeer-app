@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { dryRun, itemKeys, keyOfPlayPath } from '../../src/plan.ts';
-import type { Catalog, Episode, Movie, SeriesIds } from '../../src/domain.ts';
+import type { Catalog, Episode, FriendId, Movie, PointerRecord, SeriesIds } from '../../src/domain.ts';
 
 const PLAY = 'http://nas:8788';
 
@@ -26,7 +26,9 @@ function catalog(movies: Movie[], episodes: Episode[] = []): Catalog {
   return { server: { kind: 'emby', name: 'x', version: '4.10.2.0' }, takenAt: '2026-12-11T00:00:00.000Z', movies, episodes };
 }
 
-const run = (own: Catalog, friend: Catalog) => dryRun(own, friend, { playBase: PLAY + '/' });
+const SAM = '5a000001' as FriendId;
+const RILEY = '5a000002' as FriendId;
+const run = (own: Catalog, friend: Catalog) => dryRun(own, [{ id: SAM, catalog: friend }], { playBase: PLAY + '/' });
 const paths = (r: ReturnType<typeof run>) => r.pointers.map((p) => p.relPath);
 const reasons = (r: ReturnType<typeof run>) => r.skipped.map((s) => [s.item.itemId, s.reason]);
 
@@ -39,6 +41,7 @@ test('a friend movie you lack becomes one pointer named by title, year and tmdb 
       playUrl: 'http://nas:8788/play/movie/tmdb/603',
       mtime: '2021-03-04T05:06:07.000Z',
       item: r.pointers[0]!.item,
+      sources: [{ friend: SAM, key: 'movie:tmdb:603' }],
     },
   ]);
   assert.equal(r.pointers[0]!.item.itemId, 'f1');
@@ -209,4 +212,54 @@ test('anything that is not a well-formed play link has no item key', () => {
   ]) {
     assert.equal(keyOfPlayPath(path), undefined, path);
   }
+});
+
+// Several friends (docs/several-friends.md, "Which friend a title comes from").
+const several = (own: Catalog, friends: [FriendId, Catalog][], last?: ReturnType<typeof dryRun>, recorded = (last?.pointers ?? []).map((p) => recordOf(p.relPath, p.itemKey))) =>
+  dryRun(own, friends.map(([id, catalog]) => ({ id, catalog })), { playBase: PLAY, recorded, last });
+const recordOf = (relPath: string, itemKey: string): PointerRecord => ({ relPath, itemKey, playUrl: PLAY + '/x', mtime: '2020-01-01T00:00:00.000Z', writtenAt: '2026-12-01T00:00:00.000Z' });
+
+test("a title two friends have is one pointer, the first friend's, with both as sources, each by the key their server knows it by", () => {
+  const sam = catalog([movie('s1', 'Alien', 1979, { tmdb: '348', imdb: 'tt0078748' })]);
+  const riley = catalog([movie('r1', 'Alien', 1979, { imdb: 'tt0078748' }), movie('r2', 'Heat', 1995, { tmdb: '949' })]);
+  const r = several(catalog([]), [[SAM, sam], [RILEY, riley]]);
+  assert.deepEqual(r.pointers.map((p) => [p.relPath, p.itemKey, p.item.itemId, p.sources]), [
+    ['Movies/Alien (1979) [tmdbid-348]/Alien (1979).strm', 'movie:tmdb:348', 's1', [{ friend: SAM, key: 'movie:tmdb:348' }, { friend: RILEY, key: 'movie:imdb:tt0078748' }]],
+    ['Movies/Heat (1995) [tmdbid-949]/Heat (1995).strm', 'movie:tmdb:949', 'r2', [{ friend: RILEY, key: 'movie:tmdb:949' }]],
+  ]);
+  assert.deepEqual(r.skipped, [], 'a title another friend also has is a source, not a skip');
+});
+
+test('a friend connected later never changes a pointer that is there: its copy of a title only adds a source', () => {
+  const sam = catalog([movie('s1', 'Dune', 2021, { tmdb: '438631' })]);
+  const before = several(catalog([]), [[SAM, sam]]);
+  const riley = catalog([movie('r1', 'Dune: Part One', 2021, { tmdb: '438631' }, { dateAdded: '2025-01-01T00:00:00.000Z' })]);
+  const after = several(catalog([]), [[SAM, sam], [RILEY, riley]], before);
+  assert.deepEqual(after.pointers.map((p) => [p.relPath, p.itemKey, p.mtime, p.sources.map((s) => s.friend)]), [[before.pointers[0]!.relPath, 'movie:tmdb:438631', '2021-03-04T05:06:07.000Z', [SAM, RILEY]]]);
+});
+
+test('when the first friend deletes a title the next one has under another name, its pointer keeps its path and key', () => {
+  const sam = catalog([movie('s1', 'Alien', 1979, { tmdb: '348', imdb: 'tt0078748' })]);
+  const before = several(catalog([]), [[SAM, sam]]);
+  const riley = catalog([movie('r1', 'Alien (Director’s Cut)', 2003, { imdb: 'tt0078748' })]);
+  const r = several(catalog([]), [[SAM, catalog([])], [RILEY, riley]], before);
+  const want = [['Movies/Alien (1979) [tmdbid-348]/Alien (1979).strm', 'movie:tmdb:348', 'http://nas:8788/play/movie/tmdb/348', [{ friend: RILEY, key: 'movie:imdb:tt0078748' }]]];
+  assert.deepEqual(r.pointers.map((p) => [p.relPath, p.itemKey, p.playUrl, p.sources]), want);
+  const later = several(catalog([]), [[SAM, catalog([])], [RILEY, riley]], r);
+  assert.deepEqual(later.pointers.map((p) => [p.relPath, p.itemKey, p.playUrl, p.sources]), want, 'and goes on keeping them');
+});
+
+test('a title you own is skipped once, whoever has it; a disc image at one friend leaves the pointer to a friend with a file', () => {
+  const own = catalog([movie('o1', 'Big', 1988, { tmdb: '2280' })]);
+  const sam = catalog([movie('s1', 'Big', 1988, { tmdb: '2280' }), movie('s2', 'Ran', 1985, { tmdb: '11645' }, { isDisc: true })]);
+  const riley = catalog([movie('r1', 'Big', 1988, { tmdb: '2280' }), movie('r2', 'Ran', 1985, { tmdb: '11645' })]);
+  const r = several(own, [[SAM, sam], [RILEY, riley]]);
+  assert.deepEqual(r.pointers.map((p) => [p.item.itemId, p.sources.map((s) => s.friend)]), [['r2', [RILEY]]]);
+  assert.deepEqual(reasons(r), [['s1', 'owned'], ['s2', 'disc-image']]);
+});
+
+test('with one friend, a pointer written under one id keeps its path and key when the friend adds another id', () => {
+  const written = [recordOf('Movies/Obscure (1971) [imdbid-tt0000042]/Obscure (1971).strm', 'movie:imdb:tt0000042')];
+  const r = several(catalog([]), [[SAM, catalog([movie('s1', 'Obscure', 1971, { tmdb: '42', imdb: 'tt0000042' })])]], undefined, written);
+  assert.deepEqual(r.pointers.map((p) => [p.relPath, p.itemKey, p.sources]), [['Movies/Obscure (1971) [imdbid-tt0000042]/Obscure (1971).strm', 'movie:imdb:tt0000042', [{ friend: SAM, key: 'movie:tmdb:42' }]]]);
 });

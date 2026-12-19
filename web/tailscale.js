@@ -1,7 +1,7 @@
 // MediaPeer's own Tailscale machine: the sign-in, and the steps in Tailscale that let two friends reach each other.
 // view.tailscale is 'off' when MediaPeer runs without one; then none of this shows.
 import { why } from './kept.js';
-import { busyBtn, cap, check, esc, friendName, pill } from './ui.js';
+import { andList, busyBtn, cap, check, esc, friendName, nameOf, pill, several } from './ui.js';
 
 export const MACHINES = 'https://console.tailscale.com/admin/machines';
 export const ACCESS_CONTROLS = 'https://console.tailscale.com/admin/acls';
@@ -22,22 +22,16 @@ export function signIn(s) {
   return `<div class="btns">${busyBtn(s, 'ts-login', 'Sign in with Tailscale', 'Getting a sign-in link…', 'data-a="ts-login"')}</div>`;
 }
 
-// The setup step before the pairing code.
-export function signInStep(s) {
-  const w = why(s, 'tsabout', 'Tailscale', "Tailscale is a private link between your server and your friend's, with nothing opened to the internet. Use your Tailscale account, or make a free one. MediaPeer joins it as its own machine.");
-  return `<h1>Sign in with Tailscale</h1><p class="sub">Your friend's MediaPeer reaches yours through Tailscale. Sign in once.${w.button}</p>${w.text}
-  <div class="card">${signIn(s)}</div>`;
-}
-
 const share = (t, f) => `In ${machines}, on <b>${esc(t.name)}</b> pick ⋯ → <b>Share</b> → <b>Copy invite link</b>. Text it to ${f}.`;
 const accept = (f) => `Open the invite link ${f} texts you, and accept it.`;
 
 // Before the code, for both of you: each shares their MediaPeer machine with the other and accepts the other's invite,
-// because a machine shared in Tailscale answers but never calls out. Shown in the pair step and on the waiting Home.
-export function twoWayShare(s) {
+// because a machine shared in Tailscale answers but never calls out. Shown in the pair step, on the waiting Home and in
+// Connect another friend, for that new friend. name: how the friend is named.
+export function twoWayShare(s, name = friendName(s.view)) {
   const t = s.view.tailscale;
   if (t.state !== 'running') return '';
-  const f = esc(friendName(s.view));
+  const f = esc(name);
   return `<div class="card"><b>First, in Tailscale</b><ol class="tsteps"><li>${share(t, f)}</li><li>Accept ${f}'s invite link when it comes.</li></ol>
   <p class="mut">Both of you do both. Until each of you has accepted the other's, MediaPeer can't connect.</p>${rulesFold(s)}</div>`;
 }
@@ -61,11 +55,13 @@ function rulesFold(s) {
   <p class="mut">There, paste it at the start of the "grants" list, put a comma after it, and press Save.</p></div>`;
 }
 
-// Under a friend that did not answer, while this machine is signed in: the share, or the friend's access rules.
-export function unreachableHelp(s) {
-  const v = s.view;
-  if (v.tailscale.state !== 'running' || v.friend.online !== false) return '';
-  const f = esc(friendName(v));
+// Under friends that did not answer (away), while this machine is signed in: the share, or the friend's access rules.
+export function unreachableHelp(s, away) {
+  if (s.view.tailscale.state !== 'running' || !away.length) return '';
+  if (away.length > 1) {
+    return `<span>Have ${esc(andList(away.map(nameOf)))} shared their MediaPeers with you in Tailscale, and did you accept? If one of them changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${esc(RULES_ITEM)}". Each of you checks your own.</span>`;
+  }
+  const f = esc(nameOf(away[0]));
   return `<span>Has ${f} shared their MediaPeer with you in Tailscale, and did you accept? If ${f} changed Tailscale's access rules, they add the rule their MediaPeer page shows under "${esc(RULES_ITEM)}". Each of you checks your own.</span>`;
 }
 
@@ -84,7 +80,7 @@ export function tailscaleCard(s) {
   const f = esc(friendName(v));
   const head = `<div class="head"><h2>Tailscale</h2>${pill(...STATE_PILL[t.state])}</div>`;
   if (t.state !== 'running') return `<div class="card">${head}<p class="mut">${esc(cap(friendName(v)))} can't reach you until MediaPeer is signed in.</p>${signIn(s)}</div>`;
-  const both = why(s, 'tsboth', 'sharing in Tailscale', `A machine shared in Tailscale answers but never calls out, so each of you shares with the other. ${esc(cap(friendName(v)))} reaches this MediaPeer only, nothing else of yours.`);
+  const both = why(s, 'tsboth', 'sharing in Tailscale', `A machine shared in Tailscale answers but never calls out, so each of you shares with the other. ${esc(cap(friendName(v)))} ${several(v) ? 'reach' : 'reaches'} this MediaPeer only, nothing else of yours.`);
   const expiry = why(s, 'tsexpiry', 'key expiry', `Otherwise Tailscale signs MediaPeer out${t.keyExpiry ? ` on ${new Date(t.keyExpiry).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}, and ${f} can't reach you until you sign in again here.`);
   const keep = t.keyExpiry ? `<li>On <b>${esc(t.name)}</b> pick ⋯ → <b>Disable key expiry</b>.${expiry.button}${expiry.text}</li>` : '';
   const signOut = s.open.has('ts-signout')
@@ -94,7 +90,7 @@ export function tailscaleCard(s) {
   return `<div class="card">${head}
   <div class="row"><span class="grow">This MediaPeer</span><b>${esc(t.name)}</b><span class="mut">${esc(t.address)}</span></div>
   <span><b>So you and ${f} reach each other</b>${both.button}</span>${both.text}
-  <ol class="tsteps"><li>${share(t, f)}</li><li>${accept(f)}</li>${keep}</ol>
+  <ol class="tsteps"><li>${share(t, several(v) ? 'each friend' : f)}</li><li>${accept(several(v) ? 'each friend' : f)}</li>${keep}</ol>
   ${rulesFold(s)}
   ${signOut}</div>`;
 }

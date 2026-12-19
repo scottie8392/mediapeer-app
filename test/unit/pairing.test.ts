@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { acceptPairing, CODE_TTL_MS, decodeCode, isInboundAllowed, issueCode, PairingError } from '../../src/pairing.ts';
-import type { Pairing } from '../../src/domain.ts';
+import { acceptPairing, callingFriend, CODE_TTL_MS, decodeCode, isOwnCode, issueCode, liveInvites, PairingError, withFriend } from '../../src/pairing.ts';
+import type { Invite } from '../../src/domain.ts';
 
 const KNOWN_CODE = '06ZQ4-N37X0-RKRC2-PB5M7-8X3GE-CX2YB-VDCNJ-6JRBG-CNJQ4-BB1DH-JQGBK-MC5MP-RC9J6-CT2WX-3K5SQ-6AX05-H6N';
 const KNOWN_URL = 'https://mediapeer-alex.tail1234.ts.net';
@@ -12,24 +12,21 @@ function failsWith(reason: string) {
   return (err: unknown) => err instanceof PairingError && err.reason === reason;
 }
 
-function pairedWith(code: string, pairing: Pairing) {
+function pairedWith(code: string, invites: Invite[], side = OTHER_SIDE) {
   const { secret } = decodeCode(code);
-  return acceptPairing(pairing, { ...OTHER_SIDE, secret }, NOW);
+  return acceptPairing(invites, { ...side, secret }, NOW);
 }
 
 test('a code carries the address and secret, and accepting it pairs both ways', () => {
-  const { code, pairing } = issueCode({ state: 'unpaired' }, KNOWN_URL, NOW);
+  const { code, invite } = issueCode(KNOWN_URL, NOW);
   assert.match(code, /^[0-9A-HJKMNP-TV-Z]{1,5}(-[0-9A-HJKMNP-TV-Z]{1,5})+$/);
   assert.equal(decodeCode(code).url, KNOWN_URL);
 
-  const accepted = pairedWith(code, pairing);
-  assert.equal(accepted.pairing.state, 'paired');
-  assert.ok(accepted.pairing.state === 'paired');
-  assert.equal(accepted.pairing.peer.name, 'Sam');
-  assert.equal(accepted.pairing.peer.url, OTHER_SIDE.url);
-  assert.equal(accepted.pairing.peer.outboundToken, OTHER_SIDE.token);
-  assert.equal(isInboundAllowed(accepted.pairing, `Bearer ${accepted.tokenForPeer}`), true);
-  assert.ok(!JSON.stringify(accepted.pairing).includes(accepted.tokenForPeer), 'inbound token is stored hashed');
+  const accepted = pairedWith(code, [invite]);
+  assert.match(accepted.friend.id, /^[0-9a-f]{8}$/);
+  assert.deepEqual([accepted.friend.name, accepted.friend.url, accepted.friend.outboundToken], ['Sam', OTHER_SIDE.url, OTHER_SIDE.token]);
+  assert.equal(callingFriend([accepted.friend], `Bearer ${accepted.tokenForPeer}`), accepted.friend);
+  assert.ok(!JSON.stringify(accepted.friend).includes(accepted.tokenForPeer), 'inbound token is stored hashed');
 });
 
 test('a code issued by this version keeps decoding the same way', () => {
@@ -59,29 +56,55 @@ test('any single wrong character or swapped pair in a code is rejected as a typo
 });
 
 test('an expired code is refused', () => {
-  const { code, pairing } = issueCode({ state: 'unpaired' }, KNOWN_URL, new Date(NOW.getTime() - CODE_TTL_MS - 1));
-  assert.throws(() => pairedWith(code, pairing), failsWith('expired'));
+  const { code, invite } = issueCode(KNOWN_URL, new Date(NOW.getTime() - CODE_TTL_MS - 1));
+  assert.throws(() => pairedWith(code, [invite]), failsWith('expired'));
 });
 
 test('a code works once: the second use is refused', () => {
-  const { code, pairing } = issueCode({ state: 'unpaired' }, KNOWN_URL, NOW);
-  const first = pairedWith(code, pairing);
-  assert.throws(() => pairedWith(code, first.pairing), failsWith('already-paired'));
+  const { code, invite } = issueCode(KNOWN_URL, NOW);
+  const first = pairedWith(code, [invite]);
+  assert.deepEqual(first.invites, []);
+  assert.throws(() => pairedWith(code, first.invites), failsWith('no-code'));
 });
 
-test('a wrong secret, an old code after a new one, or no code at all is refused', () => {
-  const old = issueCode({ state: 'unpaired' }, KNOWN_URL, NOW);
-  const fresh = issueCode(old.pairing, KNOWN_URL, NOW);
-  assert.throws(() => pairedWith(old.code, fresh.pairing), failsWith('wrong-secret'));
-  assert.throws(() => pairedWith(fresh.code, { state: 'unpaired' }), failsWith('no-code'));
+test('a wrong secret, or no code at all, is refused', () => {
+  const other = issueCode(KNOWN_URL, NOW);
+  const fresh = issueCode(KNOWN_URL, NOW);
+  assert.throws(() => pairedWith(other.code, [fresh.invite]), failsWith('wrong-secret'));
+  assert.throws(() => pairedWith(fresh.code, []), failsWith('no-code'));
 });
 
 test('only the token handed to the friend opens the catalog', () => {
-  const { code, pairing } = issueCode({ state: 'unpaired' }, KNOWN_URL, NOW);
-  const accepted = pairedWith(code, pairing);
-  assert.equal(isInboundAllowed(accepted.pairing, `Bearer ${OTHER_SIDE.token}`), false);
-  assert.equal(isInboundAllowed(accepted.pairing, `Bearer ${accepted.tokenForPeer}x`), false);
-  assert.equal(isInboundAllowed(accepted.pairing, accepted.tokenForPeer), false);
-  assert.equal(isInboundAllowed(accepted.pairing, undefined), false);
-  assert.equal(isInboundAllowed(pairing, `Bearer ${accepted.tokenForPeer}`), false);
+  const { code, invite } = issueCode(KNOWN_URL, NOW);
+  const { friend, tokenForPeer } = pairedWith(code, [invite]);
+  assert.equal(callingFriend([friend], `Bearer ${OTHER_SIDE.token}`), undefined);
+  assert.equal(callingFriend([friend], `Bearer ${tokenForPeer}x`), undefined);
+  assert.equal(callingFriend([friend], tokenForPeer), undefined);
+  assert.equal(callingFriend([friend], undefined), undefined);
+  assert.equal(callingFriend([], `Bearer ${tokenForPeer}`), undefined);
+});
+
+test('several codes work at once, each once; an expired one is dropped when the next is made', () => {
+  const sam = issueCode(KNOWN_URL, NOW);
+  const riley = issueCode(KNOWN_URL, NOW);
+  const old = issueCode(KNOWN_URL, new Date(NOW.getTime() - CODE_TTL_MS - 1));
+  const invites = liveInvites([old.invite, sam.invite, riley.invite], NOW);
+  assert.deepEqual(invites, [sam.invite, riley.invite]);
+  const first = pairedWith(sam.code, invites);
+  assert.deepEqual(first.invites, [riley.invite], "Sam's code is used up; Riley's still works");
+  const second = pairedWith(riley.code, first.invites, { name: 'Riley', url: 'http://100.64.0.3:8788', token: 'r'.repeat(43) });
+  assert.deepEqual([second.friend.name, second.invites], ['Riley', []]);
+  assert.ok(isOwnCode([riley.invite], decodeCode(riley.code).secret), 'a code made here is known by its secret');
+  assert.equal(isOwnCode([sam.invite], decodeCode(riley.code).secret), false);
+});
+
+test("connecting again from a friend's address updates that friend in its place, with the same id; another address is added last", () => {
+  const { code, invite } = issueCode(KNOWN_URL, NOW);
+  const sam = pairedWith(code, [invite]).friend;
+  const riley = { ...sam, id: '5a000002' as typeof sam.id, name: 'Riley', url: 'http://100.64.0.3:8788' };
+  const friends = withFriend([sam], riley);
+  assert.deepEqual(friends.map((f) => f.name), ['Sam', 'Riley']);
+  const again = issueCode(KNOWN_URL, NOW);
+  const reinstalled = pairedWith(again.code, [again.invite], { ...OTHER_SIDE, token: 'c'.repeat(43) }).friend;
+  assert.deepEqual(withFriend(friends, reinstalled).map((f) => [f.id, f.name, f.outboundToken]), [[sam.id, 'Sam', 'c'.repeat(43)], [riley.id, 'Riley', riley.outboundToken]]);
 });

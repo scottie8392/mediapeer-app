@@ -1,15 +1,30 @@
 # MediaPeer reference
 
-How MediaPeer works in detail: its commands, its settings, and what it does to your media server and your disk. To install it, follow the [README](../README.md). To run the tests or change the code, see [CONTRIBUTING.md](../CONTRIBUTING.md). [step4-screens.md](step4-screens.md) lists the admin API that the page calls.
+How MediaPeer works in detail: its commands, its settings, and what it does to your media server and your disk. To install it, follow the [README](../README.md). To run the tests or change the code, see [CONTRIBUTING.md](../CONTRIBUTING.md). [screens.md](screens.md) lists the admin API that the page calls.
 
 ## What runs in the container
 
 - MediaPeer's Tailscale sends no logs to Tailscale (`--no-logs-no-support`). Tailscale's support then can't look into your machine.
-- MediaPeer runs as `nobody:users` (99:100, change with `PUID` and `PGID`). `/config` holds its database and its Tailscale sign-in.
-- Your media server plays your friend's titles from `http://<the address you opened the page at>:8788`. If your media server can't reach that address, or you changed the host port 8788, set **Play address** (`MEDIAPEER_PLAY_BASE`) under **Show more settings**.
-- Your friend reaches only port 8788 of your MediaPeer, through Tailscale. The admin page refuses every connection that comes through Tailscale. Inside the container, `mediapeer` commands reach the page at `127.0.0.2` (from `/config/admin-url`): run them with `docker exec MediaPeer node src/cli.ts <command>`.
+- MediaPeer runs as the user and group that `PUID` and `PGID` name. Unset, they are 99 and 100, Unraid's `nobody:users`. `docker-compose.yml` sets 1000 and 1000, for you to change to the user that owns your movies and TV. `/config` holds its database and its Tailscale sign-in.
+- On a Docker host other than Unraid, `docker-compose.yml` starts the image with the Unraid template's settings: the media share before `:/media`, `/config` in a `config` folder next to the file, ports 8788 and 8789, and the bridge network. It also points `host.docker.internal` at the host, where setup looks for your media server, Radarr and Sonarr.
+- Your media server plays your friends' titles from `http://<the address you opened the page at>:8788`. If your media server can't reach that address, or you changed the host port 8788, set **Play address** (`MEDIAPEER_PLAY_BASE`) under **Show more settings**.
+- Your friends reach only port 8788 of your MediaPeer, through Tailscale. The admin page refuses every connection that comes through Tailscale. Inside the container, `mediapeer` commands reach the page at `127.0.0.2` (from `/config/admin-url`): run them with `docker exec MediaPeer node src/cli.ts <command>`, or with `docker compose exec mediapeer node src/cli.ts <command>` in the folder of `docker-compose.yml`.
 - **Tailscale auth key** (`MEDIAPEER_TAILSCALE_AUTHKEY`, optional) signs in without the page. Use a key without tags: a tagged machine can't reach a machine shared from another tailnet.
 - [container.md](container.md) has the design of the image and the proofs behind it.
+
+## Versions and update channels
+
+The image is `ghcr.io/scottie8392/mediapeer`. Each version has three kinds of tag:
+
+| Tag | Moves | What it is |
+|---|---|---|
+| `<version>`, such as `0.5.0-beta.8` | Never | That version. Pin it to stay on it, or to go back to it. |
+| `beta` | With each release | The newest version, the day it is released. |
+| `latest` | When a version is made stable | The stable channel, and the default of the Unraid template and `docker-compose.yml`. A version without a `-`, such as `0.6.0`, is stable as it is released. A beta becomes stable after it has run on the maintainer's server and then a friend's. Making it stable points `latest` at the very image `<version>` is, with the same digest: nothing is built again. |
+
+From the version after 0.5.0-beta.8, MediaPeer keeps a list of friends. Its first start makes your friend the first one, with the same name, address and tokens, and their catalog file theirs, before it answers anything. Each time the friends change, it also writes the first friend where beta 8 looks, so beta 8, pinned again, is still connected with them, and with nobody once every friend is removed. Beta 8 reads that friend's library again at its first sync, and takes out the titles only later friends gave.
+
+Going back works one version at a time. Each release is tested ("Release" in [CONTRIBUTING.md](../CONTRIBUTING.md)): the version before it fills a data folder the way a long-running install does, the new version opens it and must find every setting, pointer, copy and question as it was and plan no change to any pointer, and then the version before opens it again and must still read all it wrote. When a version changes what MediaPeer keeps, its [changelog](../CHANGELOG.md) entry says what going back to the version before keeps.
 
 ## Commands
 
@@ -28,11 +43,13 @@ The other commands call the admin API of a running `mediapeer serve` at `MEDIAPE
 | Command | What it does |
 |---|---|
 | `libraries --kind K --url URL --admin-key-file F` | Lists your libraries with their ids. |
-| `setup --kind K --url URL --admin-key-file F --share ID,ID [--adopt USER_ID]` | Makes the hidden `mediapeer` user (or the name in `MEDIAPEER_SERVICE_USER`), gets MediaPeer's own API key, and shares the listed libraries with your friend. If a user by that name is there already, it changes nothing and answers `confirm-adopt` with that user; `--adopt` and its id take it over. |
+| `setup --kind K --url URL --admin-key-file F --share ID,ID [--adopt USER_ID]` | Makes the hidden `mediapeer` user (or the name in `MEDIAPEER_SERVICE_USER`), gets MediaPeer's own API key, and shares the listed libraries with your friends. If a user by that name is there already, it changes nothing and answers `confirm-adopt` with that user; `--adopt` and its id take it over. |
 | `link-existing --kind K --url URL --token-file F` | Links with a token you already have. See "Link with an existing token". |
 | `folders-check` | Looks again for where your media server sees the media share. See "MediaPeer's folders". |
-| `pair-code` | Makes a pairing code for your friend. |
+| `pair-code` | Makes a pairing code for a friend. Codes made before stay valid. |
 | `pair-redeem --code CODE` | Pairs with the friend whose code you typed. |
+| `friends` | Lists your friends with their ids, in the order they connected. See "Several friends". |
+| `remove-friend --friend ID` | Removes a friend and takes out the titles only they gave. See "Several friends". |
 | `sync` | Syncs now. |
 | `write-mode --movies ID --tv ID [--only-keys-file F]` | Turns writing on. See "Writing pointers" and "Write only some pointers". |
 | `unhook` | Turns writing off and removes the pointers and the pointer folder. Saved copies stay. |
@@ -46,24 +63,36 @@ The other commands call the admin API of a running `mediapeer serve` at `MEDIAPE
 
 `libraries` and `setup` also take `--admin-user NAME --admin-password-file F` instead of `--admin-key-file`. A token file holds the raw token, or JSON with `token` and `user_id`.
 
-`POST /api/link/check` checks the link to your friend's MediaPeer in seconds, without a sync: send `{}` for the friend you are paired with, or `{"code": "..."}` for the MediaPeer that made a code. Its `state` is the first step that fails, in the order a call takes them: `not-signed-in` (this MediaPeer's own Tailscale is signed out), `not-shared` (the friend's machine is not among this machine's Tailscale peers; `acceptedYours` is true when they did accept your share), `offline` (Tailscale says it is offline or its key expired, and it does not answer a `tailscale ping`), `no-path` (Tailscale says it is online, but it does not answer a ping), `not-answering` (it answers a ping, but MediaPeer on it does not answer within 8 s), or `ok`. `machine` is its name in Tailscale. The Tailscale steps run only with MediaPeer's own Tailscale and a friend at a Tailscale address; otherwise only whether MediaPeer answers. `pair-redeem` (`POST /api/pair/redeem`) runs the same check first: a link that is not `ok` answers 502 at once, with `reason: "unreachable"`, what to do as `error`, and the check as `link`. Both MediaPeers start a sync as soon as they are paired.
+`POST /api/link/check` checks the link to a friend's MediaPeer in seconds, without a sync: send `{"friend": "<id>"}` for a friend, `{}` for the first friend, or `{"code": "..."}` for the MediaPeer that made a code. Its `state` is the first step that fails, in the order a call takes them: `not-signed-in` (this MediaPeer's own Tailscale is signed out), `not-shared` (the friend's machine is not among this machine's Tailscale peers; `acceptedYours` is true when they did accept your share), `offline` (Tailscale says it is offline or its key expired, and it does not answer a `tailscale ping`), `no-path` (Tailscale says it is online, but it does not answer a ping), `not-answering` (it answers a ping, but MediaPeer on it does not answer within 8 s), or `ok`. `machine` is its name in Tailscale. The Tailscale steps run only with MediaPeer's own Tailscale and a friend at a Tailscale address; otherwise only whether MediaPeer answers. `pair-redeem` (`POST /api/pair/redeem`) runs the same check first: a link that is not `ok` answers 502 at once, with `reason: "unreachable"`, what to do as `error`, and the check as `link`. Both MediaPeers start a sync as soon as they are paired.
 
-The page uses the check in four places. Connect shows its steps while it runs, and the step that failed with what to do. Setup's connection check runs it before Continue. Home's Health card and Sharing have **Link to <friend>** with **Check now**: it says whether the last sync reached the friend, or what the check found, step by step. Home runs the check once by itself when the last sync did not reach the friend, so it says why. A check's answer stands until a sync newer than it.
+The page uses the check in four places. Connect shows its steps while it runs, and the step that failed with what to do. Setup's connection check runs it for the first friend before Continue. Home's Health card and Sharing's **Friends** card have a row for each friend with **Check now**: it says whether the last sync reached that friend, or what the check found, step by step. Home runs the check once by itself for each friend the last sync did not reach, so it says why. A check's answer stands until a sync newer than it.
+
+### Several friends
+
+You can connect with several friends, one code each. Each code works once and lasts 24 hours, and making one does not cancel the others. A code from a MediaPeer you are already connected with (the same address, as after it was installed again) updates that friend in place, with the same id, so no title is lost. Your own code is refused: "That code is your own. Send it to your friend." Each friend calls with their own token; a call whose token matches no friend answers 401.
+
+- `GET /api/friends` (`mediapeer friends`) lists them as `{ id, name, online, titles }`: `online` is whether the last sync reached them (`null` before one asked them), `titles` the titles only they give, as `{ movies, shows, episodes }`. `GET /api/view` has the same list as `friends`, and `invite: { expiresAt }` for the newest code not used yet, or `null`.
+- `GET /api/library` lists every friend's titles you lack in one list, as the page's library shows them: `friends` (each `{ id, name }`), then `movies` and `shows`, each with `from`, the ids of the friends that have it in the order they were connected. A show is from each friend that has any of its episodes.
+- `GET /api/duplicates` says which titles your group holds twice or more, from your last catalog and each friend's (only what they share with you). It only reads: nothing is deleted. Copies match the way pointers do, by any id they share. It answers `titles` (movies, and shows with an episode held twice), `extraBytes` (the copies past one of each), `yoursBytes` (your share of that: an item k of you hold counts (k − 1)/k of each copy, so everyone's shares add up to `extraBytes`), `unsized` (titles with a copy of unknown size, which makes both numbers floors), `friends` (each `{ id, name }` compared) and `biggest`: up to 20 titles, most extra space first, each `{ key, title, episodes?, holders, extraBytes, yoursBytes, sized }`, `holders` being `you` and friend ids. Two copies in your own library alone do not count. File sizes come from Emby with each title, and from Jellyfin up to 2,000 titles a sync; a friend's MediaPeer sends sizes from this version on.
+- `GET /api/friends/<id>/removal` says what removing a friend takes away: `leaving` (the titles only they give, which leave your libraries with their hearts and watch progress), `asking` (of those, the ones hearted or watched with no copy, which Home asks "Get it back?" about), `staying` (their titles another friend also has) and `copies` (your saved copies, which all stay).
+- `POST /api/friends/remove {"friend": "<id>"}` (`mediapeer remove-friend --friend ID`) removes the friend as a job in the sync's lane: the friend and their catalog go, then a sync takes their titles out. Removing the last friend takes every title out. Their MediaPeer's sync then says "Alex's MediaPeer no longer knows yours: Alex removed you or reinstalled. Remove Alex, then connect again with a new code." One removal runs at a time; asking to remove another friend meanwhile answers 409.
+
+On the page, Sharing's **Friends** card lists each friend with the titles only they give, their link with **Check now**, and **Remove…**, whose confirm shows these counts before anything goes and then follows the job. **Connect another friend** there makes or takes a code, with the Tailscale shares for the new friend. Every friend sees the same libraries, the ones ticked on Sharing. With several friends, the pill says how many are online ("1 of 2 friends online"), the library has a **From** filter and names each title's friends on its tile, and the page says "your friends" where it named the one friend.
 
 ## What the `mediapeer` user sees
 
 Setup makes one hidden `mediapeer` user on your media server. It is not an administrator and cannot delete. Remote access is on: only MediaPeer knows its random password, and friends never reach the media server directly.
 
 - It can see every movie and TV library you have, shared or not, plus mixed libraries that hold movies or episodes. MediaPeer reads all of them to learn what you own, so a title you keep only in an unshared library, such as Family, never gets a second copy from your friend.
-- Your friend gets only the libraries you ticked at setup. MediaPeer keeps that list and reads only those libraries when your friend's MediaPeer asks for your catalog or plays a title. It skips a ticked library that the `mediapeer` user can no longer see, such as one you deleted, so a stale entry never widens the read.
+- Your friends get only the libraries you ticked at setup. MediaPeer keeps that list and reads only those libraries when a friend's MediaPeer asks for your catalog or plays a title. It skips a ticked library that the `mediapeer` user can no longer see, such as one you deleted, so a stale entry never widens the read.
 - Running setup again resets the user's libraries to the current ones. Run it after you add a movie or TV library.
 - If your server already has a user with this name, such as one left from an earlier install or one your friend signs in with, setup changes nothing and asks first. Say yes and MediaPeer takes that user over, the same user, with a new password: whatever signed in with the old one stops working. It never takes over an administrator. To keep the user as it is, rename it, or set `MEDIAPEER_SERVICE_USER` to another name. MediaPeer never writes to a user with any other name.
 
-Setup also gets an API key named `MediaPeer` from your server, the same kind of key Radarr and Sonarr keep. MediaPeer uses it only to add and remove its own folders, scan the libraries that hold them, and on Jellyfin start the **Refresh People** task. Its client refuses every other change. Setup never stores your admin password.
+Setup also gets an API key named `MediaPeer` from your server, the same kind of key Radarr and Sonarr keep. MediaPeer uses it only to add and remove its own folders, scan the libraries, on Jellyfin start the **Refresh People** task, and write a user's heart, played state and position onto the items it was told to (a carry, below). Its client refuses every other change (`checkRequest` in `src/mediaserver.ts`). A carry onto your own file only adds: a heart, a played mark, a later position; it never removes a heart or lowers progress. Setup never stores your admin password.
 
 ## MediaPeer's folders
 
-MediaPeer keeps two folders your media server must see: pointers to your friend's titles, and saved copies. Give it one of these before you start the server:
+MediaPeer keeps two folders your media server must see: pointers to your friends' titles, and saved copies. Give it one of these before you start the server:
 
 - **A media share** (`MEDIAPEER_MEDIA_ROOT`, the Unraid form's **Media share** mapped to `/media`): the share that holds your movies and TV, as MediaPeer sees it. MediaPeer keeps its folders in `<share>/mediapeer/titles` and `<share>/mediapeer/saved`, and learns where your media server sees them. Right after `setup` links your server, it writes a check file with a name nobody else uses in `<share>/mediapeer`. Then it asks your server, with its `MediaPeer` API key, to list `<folder>/mediapeer` for each folder above your libraries' folders, longest first, down to `/`. It never asks for a library's own folder or one inside it. The first listing that shows the file says where the server sees the share, and the file is always deleted. It looks again at each start, before the first sync, and on `POST /api/folders/check` (`mediapeer folders-check`, or **Check again** on the page). A check that fails, as when the server is not up yet, keeps what an earlier one found. Until it has found the share, `write-mode` is refused and the page stops setup before pairing. What it found is in `GET /api/view` as `folders`.
 - **The two folders named outright**, each as MediaPeer sees it and as your media server sees it: `MEDIAPEER_POINTER_ROOT` with `MEDIAPEER_POINTER_ROOT_ON_SERVER`, and `MEDIAPEER_SAVE_ROOT` with `MEDIAPEER_SAVE_ROOT_ON_SERVER`. Set, they win over the media share, which is then not used. Installs from before the media share keep working this way.
@@ -74,7 +103,9 @@ MediaPeer writes `Movies/Title (Year) [tmdbid-N]/Title (Year).strm` and `TV/Show
 
 1. Run `setup` and pair with your friend.
 2. Run `write-mode --movies ID --tv ID` with the ids of your Movies and TV libraries from `libraries`. MediaPeer adds its `Movies` and `TV` folders to those libraries, writes the pointers, and scans those two libraries. On Jellyfin this first scan covers the whole server, because Jellyfin 12.4 finds a newly added folder in no other way.
-3. Each sync then writes pointers for new friend titles, rewrites a pointer whose link or date changed, and removes pointers for titles your friend no longer has or that you now own. It scans only a library whose pointers changed, and no library when nothing changed.
+3. Each sync then writes pointers for new friend titles, rewrites a pointer whose link or date changed, and removes pointers for titles no friend has any more or that you now own. It scans only a library whose pointers changed, and no library when nothing changed.
+
+A title is one pointer, whichever friends have it. The friend connected first that has it gives its name, path and date; the others that have it are its other sources (`sources` in `GET /api/dry-run`, each friend with the id their server knows the title by). A title that already has a pointer keeps its path and link while any friend has it, also when the friend it came from deleted it and another names it differently, so your server keeps its item, hearts and watch position. Until every friend's catalog has been read once, as just after connecting a friend who is offline, no pointer is removed.
 4. To turn writing off, run `unhook`. MediaPeer removes its folders from every library and scans the libraries it took them from. On Jellyfin it also starts **Refresh People**, which clears the cast photos. Then it deletes the pointer files it wrote.
 
 These rules keep MediaPeer to its own files:
@@ -85,17 +116,17 @@ These rules keep MediaPeer to its own files:
 - A pointer takes with it the NFO files and artwork your media server saved for it: files named after the pointer, such as `Up (2009).nfo` and `Show (2002) - S01E01-thumb.jpg`, its `.bif` thumbnails and its `.trickplay` folder. When a folder has no pointer left in it, the server's files for its movie, show or season go too, such as `movie.nfo`, `tvshow.nfo`, `season.nfo`, `poster.jpg`, `fanart.jpg`, `season01-poster.jpg`, and the `extrafanart`, `extrathumbs` and `metadata` folders. `src/sidecars.ts` has the full list.
 - Any other file stays, such as a subtitle you added, and so does the folder that holds it. MediaPeer deletes a folder only when nothing else is left in it.
 - It refuses any path that leaves its `Movies` or `TV` folder, and never follows a link.
-- Each pointer gets your friend's "date added" as its file date, again after every rewrite, so a thousand new pointers stay out of "Recently added".
+- Each pointer gets the friend's "date added" as its file date, again after every rewrite, so a thousand new pointers stay out of "Recently added".
 - A pointer is written to a hidden temporary file beside it, then takes its place, so a pointer is never half-written.
 - MediaPeer works in batches of 500 pointers. Before a batch, it notes in its database which pointers it is about to write or remove. After the batch, it records what it did and clears the note, in one step. If MediaPeer stops partway, as in a crash or a power cut, the next run first settles the note by what is on disk: a pointer that holds its link is recorded, one that is gone is forgotten and its server files go with it, and a leftover temporary file is deleted. Only then does it plan what to write.
 - Writing never holds up the page, the peer listener or a playing title: every file step waits for the disk without stopping MediaPeer's other work.
 
 ## Long work and its progress
 
-Four calls can take minutes on a big library: `POST /api/write-mode` (Add), `POST /api/titles/move` (Move), `POST /api/unhook` (Take titles out) and `POST /api/sync` (Sync now). Each runs as a job. Called as before, the call answers when the work ends, as the `mediapeer` commands wait. Called with the header `Prefer: respond-async`, as the page calls it, it answers `202` at once with `{ "job": ... }` and the header `Preference-Applied: respond-async`, and the work goes on.
+Five calls can take minutes on a big library: `POST /api/write-mode` (Add), `POST /api/titles/move` (Move), `POST /api/unhook` (Take titles out), `POST /api/sync` (Sync now) and `POST /api/friends/remove` (Remove a friend). Each runs as a job. Called as before, the call answers when the work ends, as the `mediapeer` commands wait. Called with the header `Prefer: respond-async`, as the page calls it, it answers `202` at once with `{ "job": ... }` and the header `Preference-Applied: respond-async`, and the work goes on.
 
 - One job of each kind runs at a time. The same call while one runs joins it and answers the same job, so a second press never runs the work twice.
-- `GET /api/view` has `jobs`: the latest job of each kind since MediaPeer started, as `{ id, kind, state, startedAt, endedAt, progress, error }`. `state` is `running`, `done` or `failed`, with the failure's words in `error`. `progress` is `{ step, done, total }`, `step` one of `waiting` (behind other work), `folders` (adding MediaPeer's folders to libraries or taking them out), `reading` (the two catalogs), `writing` or `removing` (pointers, `done` of `total`), `scanning` (asking the media server to look) and `checking` (what people hearted and are watching).
+- `GET /api/view` has `jobs`: the latest job of each kind since MediaPeer started, as `{ id, kind, state, startedAt, endedAt, elapsedMs, progress, error }`. `elapsedMs` is how long it has run as of the read (the page counts the seconds on from it). `state` is `running`, `done` or `failed`, with the failure's words in `error`. `progress` is `{ step, done, total }`, `step` one of `waiting` (behind other work), `folders` (adding MediaPeer's folders to libraries or taking them out), `reading` (the two catalogs), `writing` or `removing` (pointers, `done` of `total`), `scanning` (asking the media server to look) and `checking` (what people hearted and are watching). A group job also has `rules`, `offering` (friends invited, `done` of `total`), `network` (moving into the group's network) and `reaching` (the inviter, `done` tries so far; or the members told, `done` of `total`). A sync asked for while another runs reports that one's steps until it ends.
 - `GET /api/view` also has `syncing`: where the full sync under way is, as the same `progress`, or `null`. It is there for any sync, also one MediaPeer started on its own.
 - The page reads its view every second while a job runs. It shows the job in place of its button: Add's count and bar sit at the top of setup's last step (**Keep <friend>'s titles safe**), which opens when Add is pressed and stays until its **Continue**, also after a reload (once Add has ended, in the same browser tab); Settings shows Move and Take titles out; Home's Health card shows Sync now, and the count of any sync while it writes pointers.
 
@@ -104,8 +135,8 @@ Four calls can take minutes on a big library: `POST /api/write-mode` (Add), `POS
 The page, the admin API, the peer listener and `/play` share one Node.js event loop with the syncs and the writing. Long work gives them a turn at least every 200 ms or so:
 
 - Pointers are written as described in "Writing pointers": each file step waits for the disk in the background.
-- A sync reads your server's catalog while your friend's comes, and gives way between its long steps: reading each catalog, planning, and recording.
-- The last catalogs read from both servers and the plan are kept in memory, and each is a file of its own in `MEDIAPEER_DATA/snapshots`, written in the background: to a temporary name, flushed to disk, then renamed to `<name>.<n>.json`, `n` counting up. At start, MediaPeer reads the highest `n` of each that reads and deletes the rest. A file is written only when what it holds changed. Before 0.5.0-beta.8 these were rows in `mediapeer.db`, and replacing the plan of 20,000 titles took about 2 s on an Unraid share, with nothing else answered meanwhile; the first start of beta 8 moves them to their files.
+- A sync reads your server's catalog and every friend's at once, and gives way between its long steps: reading each catalog, planning, and recording. Each friend has its own answer in the sync's result (`lastSync.friends`, by friend id). A friend that does not answer keeps their last catalog, and a friend removed while a sync reads theirs keeps none.
+- The last catalogs read from your server and from each friend, and the plan, are kept in memory, and each is a file of its own in `MEDIAPEER_DATA/snapshots` (a friend's is `friend_<id>`), written in the background: to a temporary name, flushed to disk, then renamed to `<name>.<n>.json`, `n` counting up. At start, MediaPeer reads the highest `n` of each that reads and deletes the rest. A file is written only when what it holds changed. Before 0.5.0-beta.8 these were rows in `mediapeer.db`, and replacing the plan of 20,000 titles took about 2 s on an Unraid share, with nothing else answered meanwhile; the first start of beta 8 moves them to their files.
 - Every other value in `mediapeer.db` is read from the disk once, then served from memory. Only `mediapeer serve` opens the database.
 
 Measured with 1,000 movies and 20,000 episodes, the store and the folder on an Unraid share (`/mnt/user`), on 0.5.0-beta.7 and then this version: the longest time a sync held the event loop went from 0.8 to 2.3 s to about 0.2 s, and each `GET /api/view` the page makes every few seconds from about 0.4 s to under 0.06 s.
@@ -127,10 +158,10 @@ The admin API takes the same list as `onlyKeys` in the `POST /api/write-mode` bo
 
 ## Playing a pointer
 
-When your server opens a pointer's link, your MediaPeer asks your friend's MediaPeer for the same title. Your friend's MediaPeer finds it by its id among the libraries they share with you, and streams the file from their server. Byte ranges pass through, so seeking works. Nothing is stored on the way.
+When your server opens a pointer's link, your MediaPeer asks a friend's MediaPeer for the same title. That MediaPeer finds it by its id among the libraries they share with you, and streams the file from their server. Byte ranges pass through, so seeking works. Nothing is stored on the way.
 
-- If your friend's MediaPeer is offline, the link answers 503.
-- A title that is not in their shared libraries, an unknown id, and a disc image answer 404.
+- The title's friends are asked in the order they were connected, with any friend that did not answer the last sync asked last. The next one is asked when a friend does not answer within 60 s, answers 401 (it no longer knows you), 404 (it no longer has the title) or a 5xx error. A friend that has not answered within 5 s keeps its 60 s, and the next one is asked beside it: the first to answer plays. Posters on the page are asked for the same way.
+- When every friend said 404, the link answers 404 with the last one's reason: a title that is not in their shared libraries, an unknown id, or a disc image. When any friend did not answer, it answers 503.
 - If the friend's server renames or rescans a title, the friend's MediaPeer looks it up again once.
 
 ## Saving copies
@@ -143,18 +174,21 @@ Saved copies go in the save folder ([MediaPeer's folders](#mediapeers-folders)).
 
 `write-mode` adds the save folder's `Movies` and `TV` folders to the same libraries as the pointers. If you set the save folder after turning writing on, MediaPeer adds them the next time it starts.
 
-With **Copy right away** on, MediaPeer copies each protected title's file from your friend in the background:
+With **Copy right away** on, MediaPeer copies each protected title's file from a friend that has it, in the background:
 
-- One copy at a time, into a hidden `.Title (Year).mkv.mediapeer-part` file beside where the copy goes. A copy that stops (MediaPeer restarts, your friend goes offline) picks up where it left off.
+- One copy at a time, into a hidden `.Title (Year).mkv.mediapeer-part` file beside where the copy goes, from the first of the title's friends that answers, as for playing. A copy that stops (MediaPeer restarts, the friend goes offline) picks up where it left off from the same friend, who is asked first; from another friend it starts over, since their file differs.
+- `GET /api/view`'s `otherEpisodes` has, for each show with an episode in `kept`, by show key, its episodes no copy is kept of, in season and episode order, each `{ season, episode, episodeEnd?, state }`: `removed`, a copy that went back to streaming lately, with `why`, `removedAt` and `from` (as in `removed` below); `streams` with `from`, the ids of the friends that have it; `yours`, in your own library; or `missing`, a number no server has between the season's first episode and the last one anyone has (kept copies included), with the `itemKey` it would have and, once Sonarr was asked for it lately, `fill` (see "Fill with Sonarr" below). An episode after that can't be told from a season that ended, so it is never `missing`, and before the first sync nothing is. Specials are left out. With `kept`, that is every episode of the show; Kept safe's season chips and **See episodes** read both.
+- `GET /api/view` shows the copy under way as it arrives, from the saver's memory, with no file read: its `kept` row's `copy` is `{ state: "copying", bytes, total, bytesPerSec }`, where `bytesPerSec` is the speed over the last 10 seconds, absent for the copy's first second and 0 while nothing arrives. `copyRun` adds up the copies under way, as `{ all, shows }`, `shows` by show key, each `{ copies, landed, bytes, total, estimated, bytesPerSec }`: the copies that landed since the queue was last empty (`landed`), the one copying, and the ones queued. A queued copy counts the typical size of its kind (`saving.typical`), so `estimated` is true; `total` is absent while a size can't be told. `copyRun` is `null` while nothing copies. The page reads the view every 3 s then, on Home and Kept safe.
 - The copy gets the friend file's real extension, and its size is checked before it is put in place. MediaPeer never writes over a file that is already there.
 - If the copy would take saved copies over the size limit, or leave less than the free-space floor on that disk, it waits and says why. MediaPeer never deletes anything to make room.
 - A copy that fails is tried again after 5 minutes, then 10, 20, and so on up to every 6 hours.
-- MediaPeer looks at hearts and watching on your server every minute (`MEDIAPEER_QUICK_SECONDS`), so a heart starts its copy within about a minute, without asking your friend's MediaPeer for its whole list again. That look reads only your server and changes nothing when nobody hearted, un-hearted, started or finished anything.
+- MediaPeer looks at hearts and watching on your server every minute (`MEDIAPEER_QUICK_SECONDS`), so a heart starts its copy within about a minute, without asking your friends' MediaPeers for their whole lists again. That look reads only your server and changes nothing when nobody hearted, un-hearted, started or finished anything.
 - Once a copy is in place, MediaPeer scans it in. The next sync sees the title as yours and removes the pointer. For half an hour after a copy lands, MediaPeer syncs every two minutes until that pointer has gone.
-- If a title stops being protected before its copy starts, the copy is not made. A copy made for a heart goes back to streaming when the heart goes, and one made for watching when that movie or episode is played: within about two minutes, and only when your friend's MediaPeer says right then that it still has the title. With no answer it waits; if your friend no longer has the title, the copy stays for good. A copy kept for watching also goes back to streaming once nobody has played it for 30 days (counted from when it was saved if nobody ever played it). Marked played and unmarked again before the removal, a copy stays.
-- **Stream instead** (`POST /api/saves/release`) lets a copy in MediaPeer's folder go back to streaming now, by the same two steps. It is refused, and nothing changes, while someone hearts the title, when Radarr or Sonarr has the copy, when its file was changed outside MediaPeer, or when your friend's MediaPeer does not say right then that it has the title. A title let go is not copied again for watching until someone hearts it or plays on past where it was. A copy you saved yourself always stays. `unhook` leaves the saved copies and their folders in your libraries.
+- If a title stops being protected before its copy starts, the copy is not made. A copy made for a heart goes back to streaming when the heart goes, and one made for watching when that movie or episode is played: within about two minutes, and only when a friend's MediaPeer says right then that it still has the title. With no answer it waits; when every friend answered and none has the title any more, the copy stays for good. The quick check asks each friend in turn about the titles no friend has said yes to, each by the id their server knows the title by, and stops asking a friend that did not answer. A copy kept for watching also goes back to streaming once nobody has played it for 30 days (counted from when it was saved if nobody ever played it). Marked played and unmarked again before the removal, a copy stays.
+- Each copy that goes back to streaming is remembered for 30 days, for Kept safe's **Recently removed**, with what let it go: `watched` (played), `unplayed` (nobody played it for 30 days), `stream-instead`, or `unhearted`. MediaPeer records the reason when it marks the copy `removing` (on the save record's `status.why`), and the row (`{ itemKey, relPath, why, removedAt }`, one per title, in the `removed` table of `mediapeer.db`) when the file is gone. Each full sync lets rows older than 30 days go. `GET /api/view` has them as `removed`, newest first, each `{ itemKey, title, why, removedAt, from }` with an episode's `showKey`, `show`, `season` and `episode`; `from` is the friends it streams from now, empty until the next sync puts its pointer back. A title kept again has no row. A copy an earlier version marked `removing` has no reason, and no row. Going back to 0.5.0-beta.8 leaves the table unread.
+- **Stream instead** (`POST /api/saves/release`) lets a copy in MediaPeer's folder go back to streaming now, by the same two steps. It is refused, and nothing changes, while someone hearts the title, when Radarr or Sonarr has the copy, when its file was changed outside MediaPeer, or when no friend's MediaPeer says right then that it has the title. A title let go is not copied again for watching until someone hearts it or plays on past where it was. A copy you saved yourself always stays. `unhook` leaves the saved copies and their folders in your libraries.
 
-Saved copies sit in the same libraries as the pointers. If you share those libraries with your friend, they see the copies like your other titles.
+Saved copies sit in the same libraries as the pointers. If you share those libraries with your friends, they see the copies like your other titles.
 
 When a pointer goes because you have the title now (a saved copy, or one you added yourself), MediaPeer first moves each user's heart, played state, play count, position and last-played date from the pointer onto the item you have. Newer data already on that item is kept. Data waiting for an item not scanned in yet is kept for 7 days.
 
@@ -164,11 +198,11 @@ With `save.mode` set to `ask`, MediaPeer copies nothing ahead, whatever **Copy r
 
 ### Get it back?
 
-In either mode, when a title that was protected at the last sync is gone from your friend's library, and you have no saved copy or copy of your own, MediaPeer asks "Get it back?" at the top of the admin page. The pointer goes as before. The question shows why the title was protected and the size of your friend's file.
+In either mode, when a title that was protected at the last sync is gone from every friend's library, and you have no saved copy or copy of your own, MediaPeer asks "Get it back?" at the top of the admin page. The pointer goes as before. The question shows why the title was protected and the size of the friend's file. A friend who did not answer counts with the library they had at the last look, so nothing is asked while a friend who may still have the title is away, and nothing new is asked by a sync that reached no friend.
 
-- **Yes** asks Radarr (movies) or Sonarr (episodes) to download it: the title is added, or wanted again if it is there, and searched for. A new download may differ in size from your friend's copy. Without Radarr or Sonarr set up, the question says so, and a yes cannot do anything. After a yes that failed you can try again or say no.
+- **Yes** asks Radarr (movies) or Sonarr (episodes) to download it: the title is added, or wanted again if it is there, and searched for. A new download may differ in size from the friend's copy. Without Radarr or Sonarr set up, the question says so, and a yes cannot do anything. After a yes that failed you can try again or say no.
 - **No** is final.
-- A question closes on its own when your friend has the title again or you have it now, and after 7 days with no answer.
+- A question closes on its own when a friend has the title again or you have it now, and after 7 days with no answer.
 
 ### Radarr and Sonarr
 
@@ -201,9 +235,18 @@ Radarr and Sonarr must see the save folder: at the path MediaPeer found or was g
 | `save.freeFloor` | `0.15` | Part of the disk to leave free, from 0.05 to 0.95 |
 | `save.mode` | `save` | `save`: copy ahead while Copy right away is on. `ask`: copy nothing ahead |
 | `save.handoff` | `true` | Hand saved copies to Radarr or Sonarr, when set up |
+| `save.fillGaps` | `false` | Each full sync asks Sonarr for the missing episodes of the shows someone hearts or is watching. See "Fill with Sonarr" |
 | `access.tailscaleOnly` | `false` | The admin page opens only from a Tailscale address or this box. See "The admin page and its login" |
 
-The admin API is `GET /api/saves`, `POST /api/saves {"itemKey": "..."}`, `GET /api/asks`, `POST /api/asks {"itemKey": "...", "answer": "yes"}`, `GET /api/settings` and `POST /api/settings {"protect": {...}, "save": {...}}`. `POST /api/saves {"showKey": "show:tvdb:78490", "season": 1}` saves every episode of one season, or of the whole show without `season`. The admin page asks "Get it back?" on Home and lists protected and saved titles under Kept safe.
+The admin API is `GET /api/saves`, `POST /api/saves {"itemKey": "..."}`, `GET /api/asks`, `POST /api/asks {"itemKey": "...", "answer": "yes"}`, `POST /api/fill {"itemKey": "episode:tvdb:<id>:<season>:<episode>"}`, `GET /api/settings` and `POST /api/settings {"protect": {...}, "save": {...}}`. `POST /api/saves {"showKey": "show:tvdb:78490", "season": 1}` saves every episode of one season, or of the whole show without `season`. The admin page asks "Get it back?" on Home and lists protected and saved titles under Kept safe.
+
+### Fill with Sonarr
+
+An episode `missing` from a show on Kept safe (in `otherEpisodes`) can be asked of Sonarr, the same way as a yes to "Get it back?": the series is added or found, the episode alone is monitored, and Sonarr searches for it (`EpisodeSearch`).
+
+- `POST /api/fill {"itemKey": "..."}` asks for one episode and answers `{ itemKey, askedAt, state: "asked", note }`, or `{ itemKey, askedAt, state: "failed", error }` when Sonarr said no. It answers 409, asking nothing, when the episode is not missing now or Sonarr is not set up. Kept safe's **Fill with Sonarr** and **Try again** use it.
+- With `save.fillGaps` on and Sonarr set up, each full sync asks for up to 20 missing episodes of the shows on Kept safe that someone hearts or is watching, skipping any asked in the last 7 days. A show kept only because you saved it is filled from its row. Turning the setting on starts a sync. `lastSync.fill` says `{ asked, failed }` when the sync asked for any.
+- What Sonarr said is kept per episode (the `fills` table of `mediapeer.db`, `{ itemKey, askedAt, state, note | error }`) and shows on the row as `fill`. Each full sync lets a fill go when its episode is no longer missing (Sonarr or a friend brought it), or after 7 days, so it may be asked again. Going back to 0.5.0-beta.8 leaves the table unread and the setting ignored.
 
 ## The admin page and its login
 
@@ -212,14 +255,67 @@ The admin page is at `http://<your box>:8789`, on your home network. Like Radarr
 - **First visit.** The page asks you to choose a username and a password of at least 10 characters. Anyone who can reach the page could choose it first, so open it soon after installing, or set `MEDIAPEER_ADMIN_USER` and `MEDIAPEER_ADMIN_PASSWORD`: at start, they set the login when there is none yet.
 - **Sessions.** Logging in keeps you in for 30 days in that browser. Settings has Log out, and Change password, which needs the current one and logs out every other browser.
 - **Wrong passwords.** After 5 wrong tries from one address, each further try waits 1 second, then 2, 4, and so on, up to 60 seconds. A right password resets the count.
-- **Forgot the password.** Run `mediapeer reset-login` on the box. The next visit chooses a new login.
+- **Forgot the username or password.** The login screen's "Forgot your username or password?" asks for a one-time code (`POST /api/auth/forgot`). MediaPeer prints the code and the username to its log, never to the page. The code is 8 characters, works once, for 15 minutes; 5 wrong tries end it, a new one comes at most every 30 s, and only its hash is kept, in memory. `POST /api/auth/recover {code, password}` keeps the username, sets the new password, ends every session and logs this browser in. Both obey Tailscale-only; wrong codes count toward the login wait. Or run `mediapeer reset-login` on the box: the next visit chooses a new login.
 - **MediaPeer's own Tailscale.** When MediaPeer runs its own Tailscale machine (`MEDIAPEER_TAILSCALE=on`, as in the Unraid image), Tailscale hands every connection from your tailnet to `127.0.0.1` inside MediaPeer, so the page refuses every connection to `127.0.0.1` and `::1`. Your home network and the `mediapeer` commands (on `127.0.0.2`) still reach it. Only over Tailscale is hidden, since the page never answers Tailscale in this mode.
 - **Only over Tailscale.** Settings, "Login and access", has "Only open this page over Tailscale", off by default. When it is on, the page answers only addresses in 100.64.0.0/10 or fd7a:115c:a1e0::/48, and this box itself. It can be turned on only from one of those, so you cannot lock yourself out. MediaPeer judges the address the connection comes from and ignores forwarding headers. Behind a reverse proxy it sees the proxy's address: a proxy on this box counts as this box, so everyone who reaches the proxy gets in. Do not put the page behind a proxy if you turn this on.
 - The login is stored as a salted scrypt hash in `mediapeer.db`; sessions as hashes of their tokens. The page is plain HTTP on your home network, like Radarr and Sonarr; over Tailscale the connection is encrypted.
 
 The page's calls: `GET /api/auth` answers `{state: "setup" | "login" | "in", user?}`; `POST /api/auth/setup` and `POST /api/auth/login` take `{"user", "password"}`; `POST /api/auth/logout`; `POST /api/auth/password {"current", "password"}`. Without a session every other call answers 401 `{"error", "login": true}`.
 
-Posters: `GET /api/poster/<key>` relays a movie's or show's poster from your friend's MediaPeer (`/api/peer/image/<key>`, about 300 px wide, from the libraries shared with you), with `cache-control: max-age=86400`; 404 when the title has none, 503 when your friend's MediaPeer did not answer. The page loads them itself (`web/posters.js`): four at a time, only the tiles on screen, and draws a poster once it is in the browser's cache, so a redraw never starts one over. A 404 shows the title's name and is asked again after 30 minutes; any other failure is tried again after 15 s, 1 min, 4 min, then every 15 min, and at once when your friend comes back online.
+Posters: `GET /api/poster/<key>` relays a movie's or show's poster from a friend's MediaPeer that has the title (`/api/peer/image/<key>`, about 300 px wide, from the libraries shared with you), with `cache-control: max-age=86400`; 404 when the title has none, 503 when that friend's MediaPeer did not answer. The page loads them itself (`web/posters.js`): four at a time, only the tiles on screen, and draws a poster once it is in the browser's cache, so a redraw never starts one over. A 404 shows the title's name and is asked again after 30 minutes; any other failure is tried again after 15 s, 1 min, 4 min, then every 15 min, and at once when that friend comes back online.
+
+## Groups
+
+A group is a signed, grow-only log of membership events (`started`, `joined`, `moved`, `left`, `removed`, `secret`, `account`, `admin`), each signed with its member's Ed25519 key, kept by every member and passed on at each sync (`POST /api/peer/group/events`, before the full sync). The members are read from the set of events, in any order. Each member is a friend entry as before, so sync, play and pointers work unchanged; two members' tokens come from their X25519 keys with no exchange.
+
+The group's network is a Tailscale network of its own. Its members' machines are tagged `tag:mediapeer` and may reach each other only on MediaPeer's peer port. Every member keeps the group's limited OAuth secret (scopes `auth_keys` and `devices:core`, tag `tag:mediapeer` only): with it any member makes one-use invite keys and takes a removed member's machine out. The group's Google and Tailscale login stays only on the group admins' servers, never synced; a new group admin gets it sealed to their key (AES-256-GCM under their shared X25519 key).
+
+Admin API (login needed):
+
+| Call | What it does |
+|---|---|
+| `POST /api/group/start` `{"token": "tskey-api-...", "email"?, "password"?}` | Starts a group: writes the group's access rules, makes the OAuth client, forgets the token, offers each friend connected by code an invite, and moves this machine into the group network. Refused (409) in a group or with an invite pending. Long work (`group`) |
+| `POST /api/group/invite` | A one-use invite, 24 hours: `{"code": "MPG1-...", "expiresAt"}` |
+| `POST /api/group/preview` `{"code"}` or `{"from": "<friend id>"}` | What the invite is: `{group, by, members, rejoin, outside}` |
+| `POST /api/group/join` `{"code"}` or `{"from"}`, with `"consent": true` | Joins: the machine moves to the group network with the invite's key, then asks the inviter in. Long work (`group`) |
+| `POST /api/group/offers/decline` `{"from"}` | Says no to an invite a friend offered |
+| `GET /api/group/members/<id>/removal` | What removing them takes out, as for a friend |
+| `POST /api/group/remove` `{"member"}` | Removes a member for everyone, and their machine from the network. Long work (`group`) |
+| `POST /api/group/leave` `{"handTo"?: "<member id>", "withoutAdmin"?: true}` | Leaves. The last group admin with others left names who takes over, or says `withoutAdmin` |
+| `POST /api/group/admins` `{"member"}` | A group admin makes a member a group admin (three at most) |
+| `POST /api/group/account` `{"email", "password"}` | A group admin changes the login kept on this server |
+| `POST /api/group/account/reveal` | The login, on a group admin's server only (409 elsewhere) |
+| `POST /api/group/move` `{"token"}` | A group admin sets up a new group network; members online move by themselves, the others need a new invite |
+
+`GET /api/view` has `group` (name, members with who invited them and who is a group admin, the last 20 lines of what happened, the group's email, and whether this machine is in the group network) and `groupOffers`.
+
+Peer API (members only, by member token, except `who` and `join`): `who` (a signed nonce: is this the member I mean?), `join`, `events`, `offer` (from a friend connected by code), `move` and `admin-login` (from a group admin), all under `POST /api/peer/group/`.
+
+The Tailscale API calls, from Tailscale's OpenAPI description (`https://api.tailscale.com/api/v2?outputOpenapiSchema=true`, read 2026-12-19): `GET /api/v2/tailnet/-/devices` (an account with any device not tagged `tag:mediapeer` is refused before anything is written), `POST /api/v2/tailnet/-/acl` with `If-Match: "ts-default"` (refused with 412 when the account has rules of its own), `POST /api/v2/tailnet/-/keys` with `keyType: "client"`, `POST /api/v2/oauth/token`, `POST /api/v2/tailnet/-/keys` with `capabilities.devices.create` for invite keys, and `DELETE /api/v2/device/{deviceId}`.
+
+## Connecting by a code (outside a group)
+
+A MediaPeer without its own Tailscale (`MEDIAPEER_TAILSCALE=off`) connects with one friend by a code in setup, and any MediaPeer outside a group can on **Sharing** with **Connect another friend**. This is how beta 8 connected friends. With MediaPeer's own Tailscale, each of you signs in to your own tailnet on **Settings** first.
+
+Do this step together. You can be in different places and text each other.
+
+1. **Share your MediaPeer machines in Tailscale, in both directions, first.** Each of you does this:
+	1. Open [Machines in Tailscale](https://console.tailscale.com/admin/machines).
+	2. On your `mediapeer-<your name>` machine, choose **⋯**, then **Share**, then **Copy invite link**. Text the link to your friend.
+	3. Open the link your friend sent you, and press **Accept**.
+
+	Both shares are needed. A shared machine can answer your friend but can't call them, so each of you shares your own machine with the other. The page shows these steps too, with links, above the code.
+2. **Exchange the code.** Whoever got here first chooses **I'm first: make a code for my friend**, presses **Make my code**, and texts the code. The code works once and lasts 24 hours. The other person chooses **My friend sent me a code**, pastes it, and presses **Connect**. While it connects, the page shows each check: finding your friend's machine in Tailscale, reaching it, and asking their MediaPeer.
+3. **Only if you ever changed Tailscale's access rules.** Most people never have, and with Tailscale's default rules the shares are enough. If you did change them, your friend can't reach you until your rules let them in. On the page, open **Changed Tailscale's access rules?** and press **Copy rule**. Open [Access controls in Tailscale](https://console.tailscale.com/admin/acls), paste the rule at the start of the `"grants"` list, put a comma after it, and press **Save**. The rule looks like this, with your machine's address filled in:
+	```
+	{"src": ["autogroup:shared"], "dst": ["100.x.y.z"], "ip": ["tcp:8788"]}
+	```
+	It lets the people you share this machine with reach MediaPeer on it, and nothing else on your tailnet.
+
+If **Connect** says **Your friend hasn't shared their MediaPeer with you yet**, your friend's share in 1 is not done: they share their machine with you and you accept it. Then press **Try again**.
+
+Once you're connected, both pages show **Checking the connection**. Within seconds you should see **"Sam's MediaPeer answered"**. Press **Continue**. Meanwhile MediaPeer reads your friend's library in the background: the next screens say **Reading Sam's library…** until it has counted the movies and shows your friend has that you don't, and **Add** waits for that count. If the check stops at a step, it says why and what to do. See [Troubleshooting](../README.md#troubleshooting).
+
 
 ## Link with an existing token (test and advanced use)
 
@@ -236,15 +332,16 @@ Posters: `GET /api/poster/<key>` relays a movie's or show's poster from your fri
 | `MEDIAPEER_ADMIN_PORT` | `8789` | Port of the admin page and API |
 | `MEDIAPEER_ADMIN_URL` | `MEDIAPEER_DATA/admin-url`, else `http://127.0.0.1:8789` | Where the CLI commands send their requests. `serve` writes `admin-url` at each start: `127.0.0.2` with its own Tailscale, else `127.0.0.1` |
 | `MEDIAPEER_ADMIN_USER`, `MEDIAPEER_ADMIN_PASSWORD` | none | The admin page's login, set at start when there is none yet. Set both or neither |
-| `MEDIAPEER_NAME` | host name | Name your friend sees |
-| `MEDIAPEER_PUBLIC_URL` | `http://<host>:<port>`, or with its own Tailscale `http://<its Tailscale IPv4>:<port>` | Address your friend's MediaPeer uses. The pairing code carries it. With its own Tailscale, no code is made before the sign-in |
+| `MEDIAPEER_NAME` | host name | Name your friends see |
+| `MEDIAPEER_PUBLIC_URL` | `http://<host>:<port>`, or with its own Tailscale `http://<its Tailscale IPv4>:<port>` | Address your friends' MediaPeers use. The pairing code carries it. With its own Tailscale, no code is made before the sign-in |
 | `MEDIAPEER_PLAY_BASE` | `MEDIAPEER_PUBLIC_URL` (not with its own Tailscale), else `http://<host>:<port>` with the host you first opened the admin page at, logged in | Start of each pointer's link. Your media server must reach it. |
-| `MEDIAPEER_TAILSCALE` | `off` (`on` in the Unraid image) | `on`: MediaPeer starts and watches its own `tailscaled` in userspace mode (no root, no TUN device), restarts it when it stops, and calls your friend through it |
+| `MEDIAPEER_TAILSCALE` | `off` (`on` in the Docker image) | `on`: MediaPeer starts and watches its own `tailscaled` in userspace mode (no root, no TUN device), restarts it when it stops, and calls your friends through it |
 | `MEDIAPEER_TAILSCALE_HOSTNAME` | `mediapeer-<MEDIAPEER_NAME>` | Its machine name in Tailscale |
 | `MEDIAPEER_TAILSCALE_AUTHKEY` | none | Signs in with this key instead of the page's link |
 | `MEDIAPEER_TAILSCALE_BIN_DIR` | `PATH` | Folder with `tailscale` and `tailscaled` |
 | `MEDIAPEER_TAILSCALE_PROXY_PORT` | `8790` | Port of Tailscale's outbound proxy, on `127.0.0.2` |
 | `MEDIAPEER_TAILSCALE_LOGIN_SERVER` | Tailscale's | Another control server, such as a Headscale (tests use one) |
+| `MEDIAPEER_TAILSCALE_API` | `https://api.tailscale.com` | Tailscale's API, for a group: tests point it at a stand-in |
 | `MEDIAPEER_MEDIA_ROOT` | none (`/media` in the image when `/media` is mapped) | The media share as MediaPeer sees it, a full path. MediaPeer keeps its folders in `<share>/mediapeer` and finds where your media server sees them. Not used when the folders below are set |
 | `MEDIAPEER_POINTER_ROOT` | none (`/pointers` in the image when `MEDIAPEER_POINTER_ROOT_ON_SERVER` is set) | Pointer folder as MediaPeer sees it. With its `_ON_SERVER` twin, or the save folder's pair, it wins over `MEDIAPEER_MEDIA_ROOT` |
 | `MEDIAPEER_POINTER_ROOT_ON_SERVER` | none | Pointer folder as your media server sees it |
@@ -256,16 +353,16 @@ Posters: `GET /api/poster/<key>` relays a movie's or show's poster from your fri
 | `MEDIAPEER_SYNC_MINUTES` | `15` | Minutes between full syncs (1 or more) |
 | `MEDIAPEER_QUICK_SECONDS` | `60` | Time between quick checks of hearts and watching on your own server; `0` turns them off |
 | `MEDIAPEER_SERVICE_USER` | `mediapeer` | Name of the hidden user setup makes and manages |
-| `MEDIAPEER_SERVER_URL` | none | Where setup's "find my server" looks first, before the usual addresses (ports 8096, and 8920 over HTTPS) |
+| `MEDIAPEER_SERVER_URL` | none | Where setup's "find my server" looks first, before the usual addresses: port 8096, and 8920 over HTTPS, on `host.docker.internal`, `172.17.0.1` (Docker's default bridge) and `127.0.0.1` |
 | `MEDIAPEER_FEEDBACK_REPO` | `scottie8392/mediapeer-app` | The GitHub repository (owner/name) whose bug or idea form the page's **Send feedback** fills in. That repository needs MediaPeer's two issue forms. MediaPeer sends nothing itself: the form opens in your browser, and you press Submit there |
 
 ## Limits in this step
 
-- The image is built for `linux/amd64` only, like Unraid.
+- The image is built for `linux/amd64` only (64-bit Intel or AMD), like Unraid. It does not run on ARM machines, such as a Raspberry Pi.
 - The code carries your MediaPeer's Tailscale address in your own tailnet. If your friend's tailnet already uses that address for one of its machines, Tailscale shows yours there at another address, and the code can't reach you. Then set `MEDIAPEER_PUBLIC_URL` to `http://<the address your friend's Tailscale shows>:8788` and make a new code.
-- Each friend shares their MediaPeer machine with the other in Tailscale. A shared machine accepts connections but cannot start them, so pulling both ways needs a share each way.
+- You and each friend share your MediaPeer machines with each other in Tailscale. A shared machine accepts connections but cannot start them, so pulling both ways needs a share each way.
 - The `mediapeer` user has remote access turned on. On an Emby 4.10 server (2026-12-11), a sign-in from the same box through Docker's port mapping counted as remote, and a user without remote access got 403 at setup. Friends never reach the media server: they talk only to MediaPeer.
-- `/play/*` has no login, because your media server and TVs open it. Anyone who can reach the peer listener can play the titles your friend shares with you.
+- `/play/*` has no login, because your media server and TVs open it. Anyone who can reach the peer listener can play the titles your friends share with you.
 - After a rewrite, Jellyfin 12.4's item details still show the old link, but playback reads the new link from the file.
 - MediaPeer copies only when told to (Copy right away, or `save`). It has no night window or bandwidth cap yet. "Get it back?" shows on the admin page only: no notice in Jellyfin or Emby yet.
 - MediaPeer does not add Radarr or Sonarr list exclusions, and does not work with Sportarr.

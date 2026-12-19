@@ -5,12 +5,12 @@ import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format, promisify } from 'node:util';
-import { gate, startThrottle } from '../../src/auth.ts';
+import { checkResetCode, gate, makeResetCode, RESET_MS, startThrottle } from '../../src/auth.ts';
 import type { GateRequest } from '../../src/auth.ts';
 import { eventually, freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
 import type { Reply } from '../fakes/mediaPeer.ts';
 
-// docs/step4-screens.md, round 4: the login and where the page opens.
+// docs/screens.md: the login and where the page opens.
 
 const run = promisify(execFile);
 const CLI = new URL('../../src/cli.ts', import.meta.url).pathname;
@@ -68,7 +68,7 @@ test('without a session every route but the page, its files and the login calls 
       }
       nobody.setCookie(`mp_session=${'0'.repeat(64)}`);
       assert.equal((await nobody.call('GET', '/api/view')).status, 401, `${state}: a made-up session`);
-      assert.deepEqual(peer.store.get('pairing'), { state: 'unpaired' }, 'no pairing code was made');
+      assert.deepEqual(peer.store.get('invites'), [], 'no pairing code was made');
       for (const path of ['/api/auth', '/']) assert.notEqual((await nobody.call('GET', path)).status, 401, `${state}: GET ${path} is open`);
     }
   });
@@ -308,4 +308,68 @@ test('turning Tailscale-only on from a LAN address is refused with 409 and chang
     assert.equal(off.status, 200);
     assert.equal((await fetch(`${url(lan!, peer.adminPort)}/api/auth`)).status, 200, 'off again: the LAN reaches the login');
   }, { adminBind: '::' });
+});
+
+// Forgot the login: the code and the username go to the log only; the code sets a new password once.
+async function withLog(work: (lines: string[]) => Promise<void>) {
+  const lines: string[] = [];
+  const saved = console.log;
+  console.log = (...args: unknown[]) => void lines.push(format(...args));
+  try {
+    await work(lines);
+  } finally {
+    console.log = saved;
+  }
+}
+const codeIn = (lines: string[]) => /Reset code: ([0-9A-Z]{4}-[0-9A-Z]{4})/.exec(lines.filter((l) => l.includes('Reset code')).at(-1) ?? '')?.[1];
+
+test('forgot: a code and the username go to the log, never to the page; the code sets a new password once, keeps the username, ends every session and logs in', async () => {
+  await withLog(async (lines) => {
+    await withPeer(async (peer) => {
+      const alex = await setUp(peer);
+      const stranger = browser(peer);
+      const asked = await stranger.call('POST', '/api/auth/forgot', {});
+      assert.deepEqual([asked.status, asked.body], [200, { sent: true }]);
+      const code = codeIn(lines);
+      assert.ok(code, 'the code is in the log');
+      assert.ok(lines.some((l) => l.includes('Username: alex')), 'the username is in the log');
+      assert.ok(!JSON.stringify(asked.body).includes(code!) && !JSON.stringify([...asked.headers]).includes(code!));
+
+      const short = await stranger.call('POST', '/api/auth/recover', { code, password: 'short' });
+      assert.equal(short.status, 400, 'a short password is refused before the code is used');
+      assert.equal((await stranger.call('POST', '/api/auth/recover', { code: 'AAAA-AAAA', password: 'a brand new password' })).status, 403);
+
+      const done = await stranger.call('POST', '/api/auth/recover', { code: code!.toLowerCase().replace('-', ' '), password: 'a brand new password' });
+      assert.deepEqual([done.status, done.body], [200, { state: 'in', user: 'alex' }]);
+      assert.equal((await stranger.call('GET', '/api/view')).status, 200, 'this browser is logged in');
+      assert.equal((await alex.call('GET', '/api/view')).status, 401, 'every other session ended');
+      assert.equal((await browser(peer).call('POST', '/api/auth/login', { user: 'alex', password: PASSWORD })).status, 401, 'the old password is gone');
+      assert.equal((await browser(peer).call('POST', '/api/auth/login', { user: 'alex', password: 'a brand new password' })).status, 200);
+      assert.equal((await browser(peer).call('POST', '/api/auth/recover', { code, password: 'another new password' })).status, 403, 'the code works once');
+    });
+  });
+});
+
+test('forgot: a second ask within 30 s keeps the same code; 5 wrong codes end it', async () => {
+  await withLog(async (lines) => {
+    await withPeer(async (peer) => {
+      await setUp(peer);
+      await peer.anon('POST', '/api/auth/forgot', {});
+      await peer.anon('POST', '/api/auth/forgot', {});
+      assert.equal(lines.filter((l) => l.includes('Reset code')).length, 1);
+      const code = codeIn(lines)!;
+      for (let i = 0; i < 5; i++) assert.equal((await browser(peer).call('POST', '/api/auth/recover', { code: 'ZZZZ-ZZZZ', password: 'a brand new password' })).status, 403);
+      await new Promise((done) => setTimeout(done, 1100)); // the 6th try from this address waits 1 s
+      const after = await browser(peer).call('POST', '/api/auth/recover', { code, password: 'a brand new password' });
+      assert.deepEqual([after.status, after.body], [403, { error: 'That code has expired or was used. Ask for a new one.' }], 'the right code no longer works');
+    });
+  });
+});
+
+test('a reset code reads back without mix-ups and lasts 15 minutes', () => {
+  const { code, reset } = makeResetCode(0);
+  assert.match(code, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
+  assert.equal(checkResetCode({ ...reset }, code, RESET_MS + 1), 'none', 'expired');
+  const sloppy = code.toLowerCase().replace('-', '  ').replace(/0/g, 'o').replace(/1/g, 'l');
+  assert.equal(checkResetCode({ ...reset }, sloppy, RESET_MS), 'ok');
 });

@@ -8,9 +8,9 @@ import type { SaveRecord, ServerKind } from '../../src/domain.ts';
 import { authenticate } from '../../src/mediaserver.ts';
 import type { View } from '../../src/view.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 
-// A copy going back to streaming on real Emby and Jellyfin (docs/step4-screens.md, round 3): a hearted
+// A copy going back to streaming on real Emby and Jellyfin (docs/screens.md): a hearted
 // movie whose heart goes, and a part-watched episode that is then played to the end.
 
 const run = promisify(execFile);
@@ -96,7 +96,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
         await post('/Auth/Keys?App=AdminTest');
         const adminKey = ((await get('/Auth/Keys')).Items as { AppName: string; AccessToken: string }[]).find((k) => k.AppName === 'AdminTest')!.AccessToken;
         assert.equal((await alex.link({ kind, url: server.url, adminKey, sharedLibraryIds: [lib('Movies').id, lib('Shows').id] })).status, 200);
-        alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+        alex.store.put({ friends: [asFriend({ name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
         const hooked = await alex.call('POST', '/api/write-mode', { movieLibraryId: lib('Movies').id, tvLibraryId: lib('Shows').id });
         assert.equal(hooked.body.sync.pointers.written, 2, JSON.stringify(hooked.body));
         const pointerItems = await waitFor('2 pointer items', async () => {

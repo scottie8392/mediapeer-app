@@ -1,6 +1,6 @@
-# Build step 5: the container (Claude Code, 2026-12-12)
+# The container: how MediaPeer runs in Docker
 
-Goal: one Docker image that a person installs from an Unraid template. It runs MediaPeer with its own Tailscale node, and the person signs in to Tailscale from MediaPeer's page. Then a friend can install beta 1. The choices below are the design as it was built.
+Goal: one Docker image that a person installs from an Unraid template. It runs MediaPeer with its own Tailscale node, and the person signs in to Tailscale from MediaPeer's page. The choices below are the design as it was built.
 
 ## What the box allows
 
@@ -19,9 +19,10 @@ Goal: one Docker image that a person installs from an Unraid template. It runs M
 | Play address | `MEDIAPEER_PLAY_BASE` if set; else learned once from the address the person used to open the admin page (`http://<that host>:8788`), kept in the store. | In bridge mode the container does not know the Unraid box's LAN address. |
 | Sign-in | Admin API `GET /api/tailscale` (state, login link, address, machine name), `POST /api/tailscale/login`, `POST /api/tailscale/logout`. Setup gets a "Sign in with Tailscale" step before the pairing code; Sharing gets a Tailscale card with the walked-through Share and Accept steps and "turn off key expiry". Optional `MEDIAPEER_TAILSCALE_AUTHKEY` for people who prefer a key. | The only step for the person is one Sign in with Tailscale during setup; the page walks them through sharing. |
 | Image | `node:22-alpine` plus pinned `tailscale` and `tailscaled` (official static build, checksum checked) and `su-exec`. Starts as root only to give `/config` to `PUID:PGID` (default 99:100, Unraid's `nobody:users`), then runs MediaPeer as that user. | Files MediaPeer writes must be removable by the media server and Radarr/Sonarr (step 3 finding). |
-| Volumes and ports | `/config` (data and Tailscale state), `/media` (the media share; MediaPeer finds where the media server sees it, see `docs/reference.md`, "MediaPeer's folders"). Before the media share, `/pointers` and `/saves`, which still work. Ports 8788 (players and friend) and 8789 (admin page). Bridge network only: in host mode Tailscale's connections would land on the Unraid box's own loopback. | |
+| Volumes and ports | `/config` (data and Tailscale state), `/media` (the media share; MediaPeer finds where the media server sees it, see `docs/reference.md`, "MediaPeer's folders"). Before the media share, `/pointers` and `/saves`, which still work. Ports 8788 (players and friend) and 8789 (admin page). Bridge network only: in host mode Tailscale's connections would land on the host's own loopback. | |
 | Unraid template | `unraid/mediapeer.xml`: image, ports, your name, one **Media share** path, PUID/PGID, WebUI link. (Until 2026-12-12 it had two folders, each with an "as your media server sees it" twin.) | One-click install from Unraid's Docker tab now; Community Apps later. |
-| Build | The maintainer's GitHub Actions workflow builds on every push and tag, runs a smoke test (container starts, admin page answers, Tailscale reports "needs login"), and pushes to `ghcr.io/scottie8392/mediapeer` on tags. | No Docker on the build box. |
+| Other Docker hosts | `docker-compose.yml`: the template's image, ports, folders and bridge network, with PUID/PGID 1000 to change, and `host.docker.internal` pointed at the host. Exported to the public repository; `test/unit/dockerHosts.test.ts` keeps it in step with the template. | Nothing in the image needs Unraid: the entrypoint, the PUID/PGID handover and the folder check work on any Linux Docker host. Unraid stays the main path. |
+| Build | The maintainer's GitHub Actions workflow builds on every push and tag, runs a smoke test (container starts, admin page answers, Tailscale reports "needs login"), starts the image again from `docker-compose.yml` (page and peer port answer, runs as 1000:1000, makes its folder in the media share), and pushes to `ghcr.io/scottie8392/mediapeer` on tags. | No Docker on the build box. |
 
 ## Proofs before code (premises the shape rests on)
 
@@ -49,7 +50,7 @@ What it changes:
 
 - Every connection from the tailnet, IPv4 or IPv6, arrives from `127.0.0.1` to `127.0.0.1`. So the admin fence can be "refuse local address `127.0.0.1` or `::1`", and a LAN visit or the CLI on `127.0.0.2` is never refused.
 - Every friend connection has the same remote address, so the "Only over Tailscale" setting cannot tell a friend from this box. That is one more reason to hide it in this mode.
-- Without a reachable relay, a node took about 7 s from `tailscale up --auth-key` to running, and the first friend connection worked 10 to 36 s after both were running (one run each). The probe's relay region answers nobody, so the nodes wait for a direct path. In one full integration run it took more than 90 s, so the test allows four minutes.
+- Without a reachable relay, a node took about 7 s from `tailscale up --auth-key` to running. The probe's relay region answers nobody, so the nodes wait for a direct path. The first friend connection then worked 10 to 36 s after both were running, and up to four minutes in full integration runs, until 2026-12-19: the relay region had no STUN port (`stunport: -1`), so `tailscaled` never sent a STUN probe, counted UDP as unable to send, and rebound its socket at every endpoint update (`magicsock: last netcheck reported send error. Rebinding.`, 151 times in one run), which dropped every direct path. With a STUN port that sends (nobody needs to answer) it rebinds about once, and a join reaches the inviter 6 to 13 s after it runs in the new network (5 runs) (`test/integration/groups.test.ts` prints the split). Tailscale's own relays all have STUN ports, so a real node does not hit this.
 
 ## Built (2026-12-12)
 
@@ -61,7 +62,7 @@ What it changes:
 | Play base learned from the host a logged-in person opened the page at; with its own Tailscale `MEDIAPEER_PUBLIC_URL` is never the play base | `src/adminApp.ts`, `src/serve.ts` | Unit tests |
 | Page: Sign in with Tailscale before the code; Share and Accept steps when joining, on a waiting Home, and on Sharing; Disable key expiry while it is on; Sign out asks first; Health row; Only over Tailscale hidden | `web/tailscale.js` and the screens | `test/web/render.test.ts`; Firefox 159 at 1280×900 and 390×844 on the web fixture, no page errors |
 | Custom access rules: "Changed Tailscale's access rules?" under the share steps gives the grant `{"src": ["autogroup:shared"], "dst": ["<own IPv4>"], "ip": ["tcp:<peer port>"]}` to copy; an unreachable friend (pairing, or a sync while signed in) is told their rules may need it | `web/tailscale.js`, `src/adminApp.ts` (the view's port, the pairing message) | `test/web/render.test.ts`, `test/unit/tailscale.test.ts`; Firefox at 1280 and 390 wide. The grant is checked against Tailscale's docs only ([sharing](https://tailscale.com/kb/1084/sharing), [grants syntax](https://tailscale.com/kb/1538/grants-syntax)): Headscale has no machine sharing and no `autogroup:shared` ([its policy docs](https://headscale.net/stable/ref/policy/)), so the local tailnet cannot run this grant |
-| Image, template, entrypoint | `Dockerfile`, `docker/entrypoint.sh`, `unraid/mediapeer.xml` | Built and run only by the maintainer's GitHub Actions workflow; the entrypoint's non-root path was run on the build box |
+| Image, template, compose file, entrypoint | `Dockerfile`, `docker/entrypoint.sh`, `unraid/mediapeer.xml`, `docker-compose.yml` | Built and run only by the maintainer's GitHub Actions workflow; the entrypoint's non-root path was run on the build box |
 
 Two media servers cannot run at once on the build box (one test server at a time), so the friend side of the integration test is the fake Jellyfin in `test/fakes/mediaServer.ts`; the other side is a real Emby 4.10.2.0. Both MediaPeers, both `tailscaled` and the Headscale are real.
 

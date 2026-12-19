@@ -6,11 +6,11 @@ import { dirname, join } from 'node:path';
 import type { ServerKind, SyncResult } from '../../src/domain.ts';
 import type { View } from '../../src/view.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, keyOf, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, keyOf, startFakeFriend } from '../fakes/friend.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeItem, FakeUserData } from '../fakes/mediaServer.ts';
 
-// A copy going back to streaming (docs/step4-screens.md, round 3), through the real sync loop against a
+// A copy going back to streaming (docs/screens.md), through the real sync loop against a
 // fake friend and a fake Emby or Jellyfin. Each test names the safety rule it holds.
 
 const ON_SERVER = '/data/mediapeer';
@@ -33,7 +33,7 @@ async function scenario(kind: ServerKind = 'jellyfin') {
   let alex = await start();
   const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId, LIBS.shows.itemId] };
   assert.equal((await alex.call('POST', '/api/setup/server', login)).status, 200);
-  alex.store.put({ pairing: { state: 'paired', peer: { name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+  alex.store.put({ friends: [asFriend({ name: 'sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
   assert.equal((await alex.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   const show = rawSeries(LIBS.shows, 'Lost', 2004, { Tvdb: '73739' });
   own.items.push(show);
@@ -130,11 +130,24 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) test(`${kind}: an un-he
     assert.deepEqual([existsSync(t.copyFile(UP_PATH)), existsSync(dirname(t.copyFile(UP_PATH))), existsSync(t.copyFile('Movies'))], [false, false, true], 'the copy and its folder go; Movies stays');
     assert.ok(t.scans() > scans, 'the movies library is scanned');
     assert.equal((await t.alex.call('GET', '/api/library')).body.movies.find((m: { key: string }) => m.key === keyOf(UP))?.copy, 'none');
+    const sam = t.alex.store.get('friends')[0]!.id;
+    assert.deepEqual(
+      (await t.view()).removed.map((r) => [r.itemKey, r.title, r.why, r.from, Date.now() - Date.parse(r.removedAt) < 60_000]),
+      [[keyOf(UP), 'Up (2009)', 'unhearted', [sam], true]],
+      'Recently removed says it was un-hearted, and streams from Sam again',
+    );
 
     t.scanOut(copy);
     t.item(keyOf(UP), t.pointerPath(keyOf(UP)));
     for (let i = 0; i < 2; i++) assert.deepEqual([(await t.sync()).keep, t.alex.store.get('lastSync')?.offload], [undefined, undefined], 'nothing more to do');
     assert.ok(t.hasPointer(keyOf(UP)) && t.record(keyOf(UP)) === undefined);
+
+    // Recently removed holds 30 days: a full sync lets older rows go.
+    const old = (key: string, days: number) => t.alex.store.removed.put({ itemKey: key, relPath: 'Movies/Old/Old.mkv', why: 'watched', removedAt: new Date(Date.now() - days * 86_400_000).toISOString() });
+    old('movie:tmdb:1', 31);
+    old('movie:tmdb:2', 29);
+    await t.sync();
+    assert.deepEqual(t.alex.store.removed.all().map((r) => r.itemKey), [keyOf(UP), 'movie:tmdb:2'], '31 days old: gone; 29: kept');
   } finally {
     await t.close();
   }
@@ -159,6 +172,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) test(`${kind}: until wa
     const carry = t.alex.store.carries.get(keyOf(LOST));
     const owner = carry?.users.find((u) => u.userId === t.owner)?.data;
     assert.deepEqual([carry?.fromItemId, owner?.played, owner?.lastPlayed], [copy.Id, true, finished], "the users' data was kept before the copy went");
+    assert.deepEqual((await t.view()).removed.map((r) => [r.title, r.why, r.showKey, r.season, r.episode]), [['Lost (2004) - S01E01', 'watched', 'show:tvdb:73739', 1, 1]]);
 
     t.scanOut(copy);
     const back = t.item(keyOf(LOST), t.pointerPath(keyOf(LOST)));
@@ -238,6 +252,32 @@ test('rule 1: when the friend no longer has the title, the copy is kept for good
     for (let i = 0; i < 2; i++) await t.sync();
     assert.deepEqual([readFileSync(t.copyFile(UP_PATH)), t.hasPointer(keyOf(UP))], [file, false]);
   } finally {
+    await t.close();
+  }
+});
+
+test('rule 1 with two friends: while one may still have the title, the copy is not kept for good; when one has it, it goes back to streaming', async () => {
+  const t = await scenario();
+  const riley = await startFakeFriend([]);
+  try {
+    const copy = await t.copied(keyOf(UP), HEART, UP_PATH);
+    const [sam] = t.alex.store.get('friends');
+    t.alex.store.put({ friends: [sam!, asFriend({ id: '5a000002', name: 'Riley', url: riley.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '01' })] });
+    const had = t.friend.titles.get(keyOf(UP))!;
+    t.friend.titles.delete(keyOf(UP));
+    t.own.setUserData(t.owner, copy.Id, { IsFavorite: false });
+    await riley.goOffline();
+    assert.deepEqual((await t.sync()).keep, undefined, 'Sam lost it, and Riley did not answer');
+    assert.deepEqual([t.record(keyOf(UP))?.keptBecause, t.record(keyOf(UP))?.status.state], [undefined, 'saved']);
+
+    await riley.comeBack();
+    riley.titles.set(keyOf(UP), had);
+    const decided = await t.sync();
+    assert.deepEqual(decided.keep, { removing: 1, forever: 0 }, 'Riley has it');
+    assert.deepEqual((await t.nextSync(decided.at)).offload, { removed: 1, waiting: 0 });
+    assert.ok(t.hasPointer(keyOf(UP)), 'its pointer is back, and plays from Riley');
+  } finally {
+    await riley.close();
     await t.close();
   }
 });
@@ -390,6 +430,7 @@ test('rule 4: stopped after the decision, the next run finishes the removal; sto
     const scans = t.own.requests.filter((r) => r.path === `/Items/${LIBS.shows.itemId}/Refresh`).length;
     await t.sync();
     assert.equal(t.record(keyOf(LOST)), undefined, 'the record goes with its file');
+    assert.deepEqual(t.alex.store.removed.all().map((r) => [r.itemKey, r.why]), [[keyOf(LOST), 'unhearted'], [keyOf(UP), 'unhearted']], 'both recorded, one by the removal and one by the run after the stop');
     assert.ok(t.own.requests.filter((r) => r.path === `/Items/${LIBS.shows.itemId}/Refresh`).length > scans, 'and the TV library is scanned');
     t.scanOut(lost);
     await t.sync();

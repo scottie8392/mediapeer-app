@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { ServerKind } from '../../src/domain.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
+import { friendCatalogs } from '../../src/store.ts';
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
 
@@ -27,7 +28,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.equal((await alex.call('GET', '/api/poster/movie:tmdb:603')).status, 404, 'not paired: no poster');
       const { code } = (await sam.call('POST', '/api/pair/code')).body;
       assert.equal((await alex.call('POST', '/api/pair/redeem', { code })).status, 200);
-      await eventually(async () => (alex.store.get('friendCatalog') ? true : undefined));
+      await eventually(async () => (friendCatalogs(alex.store)[0] ? true : undefined));
 
       const poster = (key: string) => fetch(`${alex.adminUrl}/api/poster/${key}`, { headers: { authorization: `Bearer ${alex.cliToken}` } });
       for (const key of ['movie:tmdb:603', encodeURIComponent('movie:tmdb:603'), 'show:tvdb:78490', 'show:tmdb:1695']) {

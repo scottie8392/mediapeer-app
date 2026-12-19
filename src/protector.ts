@@ -86,14 +86,16 @@ export async function readCare(client: CareClient, users: string[]): Promise<Car
 }
 
 // What decides a copy, as one string: it changes with a heart, an un-heart, a title started, and a title played.
-// A position moving within a title already part-watched does not change it.
-export function fingerprint(read: CareRead): string {
-  const ids = (items: CareItem[], withPlayed = false) => items.map((i) => (withPlayed ? `${i.id}@${i.lastPlayed ?? ''}` : i.id)).sort();
+// A position moving within a title already part-watched does not change it. leaveOut: the paths of items whose care
+// was not acted on; any read that has one of them differs from this one.
+export function fingerprint(read: CareRead, leaveOut: ReadonlySet<string> = new Set()): string {
+  const ids = (items: CareItem[], withPlayed = false) =>
+    items.filter((i) => !(i.path && leaveOut.has(i.path))).map((i) => (withPlayed ? `${i.id}@${i.lastPlayed ?? ''}` : i.id)).sort();
   const lines = read.map((u) => JSON.stringify([u.userId, ids(u.favorites), ids(u.resumable), ids(u.played, true)])).sort();
   return createHash('sha256').update(lines.join('\n')).digest('hex');
 }
 
-// A part-watched item not played for WATCHING_DAYS is no longer being watched (docs/step4-screens.md, round 6).
+// A part-watched item not played for WATCHING_DAYS is no longer being watched (docs/screens.md).
 export async function readSignals(client: CareClient, read: CareRead, now: Date): Promise<Signal[]> {
   const since = now.getTime() - WATCHING_DAYS * 86_400_000;
   const signals: Signal[] = [];

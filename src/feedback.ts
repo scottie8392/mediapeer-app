@@ -3,6 +3,7 @@ import { KIND_NAME } from './domain.ts';
 import type { CopyKind, ServerKind } from './domain.ts';
 import { copyKind } from './keeper.ts';
 import { showKeyOf } from './plan.ts';
+import { friendCatalogs } from './store.ts';
 import type { Store } from './store.ts';
 import { friendOnline, problems, shownPointers } from './view.ts';
 
@@ -27,10 +28,9 @@ export type Facts = {
   node: string;
   os: string;
   server: { kind: ServerKind; version: string } | null;
-  friendServer: { kind: ServerKind; version: string } | null;
+  // Each friend's server, once their catalog has been read, and whether the last sync reached them; no names.
+  friends: { server: { kind: ServerKind; version: string } | null; online: boolean | null }[];
   linked: boolean;
-  paired: boolean;
-  friendOnline: boolean | null;
   writing: boolean;
   radarr: boolean;
   sonarr: boolean;
@@ -49,8 +49,8 @@ export function feedbackDetails(store: Store, opts: { quickSeconds: number; extr
 }
 
 export function feedbackFacts(store: Store, quickSeconds: number, known: Known): Facts {
-  const [setup, pairing, lastSync, writeMode, arr] = [store.get('setup'), store.get('pairing'), store.get('lastSync'), store.get('writeMode'), store.get('arr')];
-  const [own, theirs] = [store.get('ownCatalog')?.server, store.get('friendCatalog')?.server];
+  const [setup, friends, lastSync, writeMode, arr] = [store.get('setup'), store.get('friends'), store.get('lastSync'), store.get('writeMode'), store.get('arr')];
+  const own = store.get('ownCatalog')?.server;
   const shown = shownPointers(store.get('dryRun'), writeMode);
   const copies: Record<CopyKind, number> = { forever: 0, hearted: 0, watching: 0 };
   for (const r of store.saves.all()) if (r.status.state !== 'removing') copies[copyKind(r)]++;
@@ -59,10 +59,11 @@ export function feedbackFacts(store: Store, quickSeconds: number, known: Known):
     node: safeVersion(process.versions.node),
     os: process.platform,
     server: setup.state === 'linked' ? { kind: setup.kind, version: own?.kind === setup.kind ? safeVersion(own.version) : 'unknown' } : null,
-    friendServer: theirs ? { kind: theirs.kind === 'jellyfin' ? 'jellyfin' : 'emby', version: safeVersion(theirs.version) } : null,
+    friends: friends.map((f) => {
+      const theirs = store.friendCatalog(f.id)?.server;
+      return { server: theirs ? { kind: theirs.kind === 'jellyfin' ? 'jellyfin' : 'emby', version: safeVersion(theirs.version) } : null, online: friendOnline(lastSync, f.id) };
+    }),
     linked: setup.state === 'linked',
-    paired: pairing.state === 'paired',
-    friendOnline: pairing.state === 'paired' ? friendOnline(lastSync) : null,
     writing: writeMode.state === 'writing',
     radarr: arr.radarr !== undefined,
     sonarr: arr.sonarr !== undefined,
@@ -94,10 +95,16 @@ export function detailsText(f: Facts): string {
   const took = sync?.tookMs === undefined ? '' : ` · took ${sync.tookMs < 10_000 ? (sync.tookMs / 1000).toFixed(1) : n(Math.round(sync.tookMs / 1000))} s`;
   const when = sync ? `${sync.at.slice(0, 10)} ${sync.at.slice(11, 16)} UTC` : '';
   const problems = !sync ? [] : sync.problems.length === 0 ? [] : sync.problems.map((p) => `- ${p}`);
+  const theirs = f.friends.length ? f.friends.map((x) => server(x.server, 'not known')).join(', ') : 'none';
+  // "2 (1 online, 1 not checked)": how many friends, and how many of them the last sync reached.
+  const states = ([[true, 'online'], [false, 'offline'], [null, 'not checked']] as const).flatMap(([online, word]) => {
+    const many = f.friends.filter((x) => x.online === online).length;
+    return many ? [`${many} ${word}`] : [];
+  });
   return [
     `MediaPeer ${f.mediapeer} · Node ${f.node} · ${f.os}`,
-    `Your server: ${server(f.server, 'not linked')} · Friend's server: ${server(f.friendServer, 'not known')}`,
-    `Linked: ${yesNo(f.linked)} · Paired: ${yesNo(f.paired)} · Friend: ${f.friendOnline === null ? 'not checked' : f.friendOnline ? 'online' : 'offline'} · Write mode: ${onOff(f.writing)}`,
+    `Your server: ${server(f.server, 'not linked')} · Friends' servers: ${theirs}`,
+    `Linked: ${yesNo(f.linked)} · Friends: ${f.friends.length ? `${f.friends.length} (${states.join(', ')})` : 'none'} · Write mode: ${onOff(f.writing)}`,
     `Radarr: ${f.radarr ? 'set up' : 'not set up'} · Sonarr: ${f.sonarr ? 'set up' : 'not set up'}`,
     `Quick check: ${f.quickSeconds > 0 ? `every ${n(f.quickSeconds)} s` : 'off'} · Login: ${onOff(f.login)} · Tailscale only: ${onOff(f.tailscaleOnly)}`,
     sync ? `Last sync: ${when}${took} · ${sync.problems.length === 0 ? 'no problems' : `${sync.problems.length} ${sync.problems.length === 1 ? 'problem' : 'problems'}`}` : 'Last sync: not yet',
@@ -126,6 +133,7 @@ const STATE_WORDS = new Set(
     'watching', 'queued', 'copying', 'waiting-space', 'failed', 'saved', 'removing', 'handed-over', 'kept', 'protected', 'manual', 'forever',
     'friend-lost', 'file-changed', 'save', 'ask', 'open', 'yes', 'done', 'expired', 'folder-added', 'files-changed', 'radarr', 'sonarr', 'owned',
     'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'tmdb', 'tvdb', 'imdb', 'unknown', 'movies', 'tvshows', 'mixed',
+    'watched', 'unplayed', 'stream-instead', 'unhearted', 'asked',
   ],
 );
 
@@ -144,12 +152,11 @@ export function privateStrings(store: Store, extra: (string | undefined)[]): Kno
   };
   for (const s of stringsIn(store.contents())) add(s, 3);
   const setup = store.get('setup');
-  const pairing = store.get('pairing');
   const names = [
-    pairing.state === 'paired' ? pairing.peer.name : undefined,
+    ...store.get('friends').map((f) => f.name),
     setup.state === 'linked' ? setup.serviceUser.name : undefined,
     store.get('ownCatalog')?.server.name,
-    store.get('friendCatalog')?.server.name,
+    ...friendCatalogs(store).map((c) => c.server.name),
     store.get('login')?.user,
     ...extra,
   ];

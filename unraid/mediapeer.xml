@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/scottie8392/mediapeer-app/issues</Support>
   <Project>https://github.com/scottie8392/mediapeer-app</Project>
-  <Overview>Your friend's Emby or Jellyfin movies and shows in your own library, and a copy saved on your server of what you hearted or are watching when your friend removes it. MediaPeer brings its own Tailscale: after installing, open its page (WebUI), sign in with Tailscale, and connect with your friend by a one-time code. Keep the network on bridge.</Overview>
+  <Overview>For a group of friends: your friends' Emby or Jellyfin movies and shows in your own library, and a copy saved on your server of what you hearted or are watching when the friend who has it removes it. MediaPeer is a Docker app, and this is its Unraid template. It brings its own Tailscale: after installing, open its page (WebUI), sign in with Tailscale, and connect with each friend by a one-time code. Keep the network on bridge.</Overview>
   <Category>MediaServer:Video Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8789]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/scottie8392/mediapeer-app/main/unraid/mediapeer.xml</TemplateURL>
@@ -21,13 +21,13 @@
   <DonateText/>
   <DonateLink/>
   <Requires>A Tailscale account (free), and Emby or Jellyfin.</Requires>
-  <Config Name="Your name" Target="MEDIAPEER_NAME" Default="" Mode="" Description="The name your friend sees, like Sam. Your Tailscale machine is called mediapeer-(this name)." Type="Variable" Display="always" Required="true" Mask="false"/>
+  <Config Name="Your name" Target="MEDIAPEER_NAME" Default="" Mode="" Description="The name your friends see, like Sam. Your Tailscale machine is called mediapeer-(this name)." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Admin page port" Target="8789" Default="8789" Mode="tcp" Description="MediaPeer's page, where you set it up. Open it from your home network." Type="Port" Display="always" Required="true" Mask="false">8789</Config>
-  <Config Name="Player port" Target="8788" Default="8788" Mode="tcp" Description="Your media server plays your friend's titles through this port. Keep it 8788, or set Play address under Show more settings." Type="Port" Display="always" Required="true" Mask="false">8788</Config>
-  <Config Name="Media share" Target="/media" Default="" Mode="rw" Description="The share that holds your movies and TV: the same folder you gave Emby or Jellyfin, such as /mnt/user/media. MediaPeer makes a mediapeer folder in it for your friend's titles and saved copies, and finds where your media server sees it." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Player port" Target="8788" Default="8788" Mode="tcp" Description="Your media server plays your friends' titles through this port. Keep it 8788, or set Play address under Show more settings." Type="Port" Display="always" Required="true" Mask="false">8788</Config>
+  <Config Name="Media share" Target="/media" Default="" Mode="rw" Description="The share that holds your movies and TV: the same folder you gave Emby or Jellyfin, such as /mnt/user/media. MediaPeer makes a mediapeer folder in it for your friends' titles and saved copies, and finds where your media server sees it." Type="Path" Display="always" Required="true" Mask="false"/>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/mediapeer" Mode="rw" Description="MediaPeer's settings and its Tailscale sign-in." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/mediapeer</Config>
   <Config Name="Play address" Target="MEDIAPEER_PLAY_BASE" Default="" Mode="" Description="Leave empty: MediaPeer uses the address you open its page at, with port 8788. Set it, like http://192.168.1.10:8788, if your media server can't reach that address." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-  <Config Name="Tailscale auth key" Target="MEDIAPEER_TAILSCALE_AUTHKEY" Default="" Mode="" Description="Optional, instead of signing in on the page. Use a key without tags: a tagged machine can't reach a machine your friend shares." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Tailscale auth key" Target="MEDIAPEER_TAILSCALE_AUTHKEY" Default="" Mode="" Description="Optional, instead of signing in on the page. Use a key without tags: a tagged machine can't reach a machine a friend shares." Type="Variable" Display="advanced" Required="false" Mask="true"/>
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User MediaPeer runs as. 99 is Unraid's nobody." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group MediaPeer runs as. 100 is Unraid's users." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
 </Container>

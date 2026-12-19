@@ -40,7 +40,7 @@ const outcome = (plan: KeepPlan) => Object.fromEntries(Object.entries(plan).filt
 
 test('a hearted copy whose heart is gone goes back to streaming, once the friend answered and still lists it, and its file is the one MediaPeer wrote', () => {
   assert.deepEqual(outcome(judge(copy(['hearted']))), { remove: [[['hearted'], undefined, 'removing']] });
-  assert.deepEqual(judge(copy(['hearted'])).remove[0]!.status, removing, 'the file it checks before deleting is the one recorded');
+  assert.deepEqual(judge(copy(['hearted'])).remove[0]!.status, { ...removing, why: 'unhearted' }, 'the file it checks before deleting is the one recorded');
   assert.deepEqual(outcome(judge(copy(['hearted']), { care: { hearted: true } })), {}, 'still hearted: nothing changes');
 });
 
@@ -63,7 +63,7 @@ test('rule 2: a file that is not the one MediaPeer wrote (another size, another 
 
 test('rule 2: a copy saved before modified times were kept takes its file as MediaPeer\'s only at the recorded size', () => {
   const old = copy(['hearted'], saved({ mtimeMs: undefined }));
-  assert.deepEqual(judge(old).remove[0]?.status, removing);
+  assert.deepEqual(judge(old).remove[0]?.status, { ...removing, why: 'unhearted' });
   assert.deepEqual(outcome(judge(old, { file: { ...ours, size: 4000 } })), { forever: [[[], 'file-changed', 'saved']] });
   const kept = judge(old, { care: { hearted: true } });
   assert.deepEqual(kept.update.map((r) => r.status), [saved()], 'still hearted: its time is recorded now');
@@ -178,4 +178,17 @@ test('round 6: a copy kept until watched goes once nobody played it for 30 days,
   assert.deepEqual(outcome(judge(watching, { care: { released: true } })), goes, 'let go');
   assert.deepEqual(outcome(judge(copy(['watching'], removing))), { update: [[['watching'], undefined, 'saved']] }, 'decided while marked played; unmarked before it went: called off');
   assert.deepEqual(outcome(judge(copy(['watching'], removing), { care: { played: true } })), {}, 'still played: it goes on');
+});
+
+test('round 7: a copy due to go records what let it go, for Recently removed', () => {
+  const why = (record: SaveRecord, care: Partial<Care>) => {
+    const status = judge(record, { care }).remove[0]?.status;
+    return status?.state === 'removing' ? status.why : status;
+  };
+  assert.equal(why(copy(['hearted']), {}), 'unhearted');
+  assert.equal(why(copy(['watching']), { played: true }), 'watched');
+  assert.equal(why(copy(['watching']), { stale: true }), 'unplayed');
+  assert.equal(why(copy(['watching']), { released: true, played: true }), 'stream-instead', 'let go with Stream instead, whatever else holds');
+  assert.equal(why(copy(['hearted', 'watching']), { played: true }), 'watched', 'un-hearted and played: watching is what ended last');
+  assert.equal(why(copy(['hearted']), { played: true }), 'unhearted', 'kept only for its heart: played does not matter');
 });

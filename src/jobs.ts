@@ -1,18 +1,23 @@
 // Long work the page starts and follows (docs/reference.md, "Long work and its progress"): adding the friend's titles,
-// moving them to other libraries, taking them out, and a sync asked for. One of each kind runs at a time: asking again
+// moving them to other libraries, taking them out, a sync asked for, and removing a friend. One of each kind runs at a time: asking again
 // while one runs joins it, so pressing a button twice never runs the work twice. GET /api/view carries the latest job
 // of each kind, so a page reloaded mid-way shows where the work is.
 
-export type JobKind = 'add' | 'move' | 'unhook' | 'sync';
+export type JobKind = 'add' | 'move' | 'unhook' | 'sync' | 'remove' | 'group' | 'pair';
 
 // waiting: behind other work. folders: adding MediaPeer's folders to libraries, or taking them out. reading: the two
 // catalogs. writing, removing: pointers, done of total. scanning: asking the media server to look at its libraries.
 // checking: reading what people hearted and are watching.
-export type JobStep = 'waiting' | 'folders' | 'reading' | 'writing' | 'removing' | 'scanning' | 'checking';
+// For a group (groupRun.ts): rules, setting up the group's network; offering, asking the friends connected by code;
+// network, moving into the group's network; reaching, finding the other members there. For a pairing (pair):
+// reaching, the friend's MediaPeer, done tries so far.
+export type JobStep = 'waiting' | 'folders' | 'reading' | 'writing' | 'removing' | 'scanning' | 'checking' | 'rules' | 'offering' | 'network' | 'reaching';
 export type Progress = { step: JobStep; done?: number; total?: number };
 export type Report = (progress: Progress) => void;
 
-export type Job = { id: number; kind: JobKind; state: 'running' | 'done' | 'failed'; startedAt: string; endedAt?: string; progress: Progress; error?: string };
+// elapsedMs: how long it has run, as of the read, so the page counts the seconds on without trusting its own clock.
+// link: a pairing that failed on the way to the friend, the step that failed (link.ts), for the page's fix.
+export type Job = { id: number; kind: JobKind; state: 'running' | 'done' | 'failed'; startedAt: string; endedAt?: string; elapsedMs?: number; progress: Progress; error?: string; link?: unknown };
 
 export type Jobs = {
   // The job of this kind under way, joined, or a new one running work. result settles when the job ends.
@@ -39,7 +44,8 @@ export function startJobs(now = () => new Date()): Jobs {
             return value;
           },
           (err: unknown) => {
-            Object.assign(job, { state: 'failed', endedAt: now().toISOString(), error: (err as Error).message });
+            const link = (err as { link?: unknown }).link;
+            Object.assign(job, { state: 'failed', endedAt: now().toISOString(), error: (err as Error).message, ...(link !== undefined && { link }) });
             throw err;
           },
         );
@@ -48,6 +54,9 @@ export function startJobs(now = () => new Date()): Jobs {
       jobs.set(kind, { job, result });
       return { job, result };
     },
-    latest: () => Object.fromEntries([...jobs].map(([kind, { job }]) => [kind, { ...job, progress: { ...job.progress } }])),
+    latest: () => {
+      const at = now().getTime();
+      return Object.fromEntries([...jobs].map(([kind, { job }]) => [kind, { ...job, elapsedMs: (job.endedAt ? Date.parse(job.endedAt) : at) - Date.parse(job.startedAt), progress: { ...job.progress } }]));
+    },
   };
 }

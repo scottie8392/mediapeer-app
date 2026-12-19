@@ -1,7 +1,7 @@
 // The link to the friend's MediaPeer, as POST /api/link/check answers it (src/link.ts): each step passed is ticked,
 // and the first one that failed says why and what to do. A check takes seconds, never a sync's minutes.
 import { MACHINES, ownTailscale, RULES_ITEM, signIn } from './tailscale.js';
-import { busyBtn, cap, check, day, esc, friendName, pill } from './ui.js';
+import { busyBtn, cap, check, day, esc, nameOf, pill } from './ui.js';
 
 const machines = `<a href="${MACHINES}" target="_blank" rel="noopener">Machines in Tailscale ↗</a>`;
 const FAILED_AT = { 'not-signed-in': 0, 'not-shared': 0, offline: 1, 'no-path': 1, 'not-answering': 2, ok: 3 };
@@ -25,21 +25,30 @@ export function linkLines(s, link, f) {
   return lines.join('');
 }
 
-// "Link to Sam" on Home's Health card and on Sharing: whether the last sync reached the friend, or what Check now
-// found, with each step of the check and, when one failed, why and what to do.
-// A check's answer stands until a sync newer than it says otherwise.
-export const friendCheck = (s) => (s.link?.key === 'friend' && !(s.link.at && s.view.lastSync && Date.parse(s.view.lastSync.at) > s.link.at) ? s.link : null);
+// The last Check now of a friend (s.links, by id). Its answer stands until a sync newer than it says otherwise.
+export function friendCheck(s, id) {
+  const link = s.links[id];
+  return link && !(link.at && s.view.lastSync && Date.parse(s.view.lastSync.at) > link.at) ? link : null;
+}
 
-export function linkRow(s) {
-  const v = s.view;
-  const f = esc(friendName(v));
-  const link = friendCheck(s);
+// Whether a friend is reached: what Check now found, else whether the last sync reached them.
+export function friendOnline(s, friend) {
+  const link = friendCheck(s, friend.id);
   const r = link && !link.checking ? link.result : null;
-  const online = r ? r.state === 'ok' : v.friend.online;
+  return r ? r.state === 'ok' : friend.online;
+}
+
+// "Link to Sam" on Home's Health card, one row per friend: whether the last sync reached them, or what Check now found,
+// with each step of the check and, when one failed, why and what to do. Sharing's Friends card uses the same row, with
+// the friend's name and what they give for label, and more buttons after Check now.
+export function linkRow(s, friend, { label = `Link to ${esc(nameOf(friend))}`, more = '' } = {}) {
+  const link = friendCheck(s, friend.id);
+  const r = link && !link.checking ? link.result : null;
+  const online = friendOnline(s, friend);
   const state = link?.checking ? pill('warn', 'Checking…') : online === true ? pill('ok', 'Online') : online === false ? pill('bad', r ? 'Not reached' : 'Offline') : pill('warn', 'Not checked yet');
-  const button = busyBtn(s, 'link-check', 'Check now', 'Checking…', `data-a="link-check"${link?.checking ? ' disabled' : ''}`, 'btn slim');
-  const lines = link && (link.checking || (r && r.state !== 'ok')) ? `<div class="linklines">${linkLines(s, link, f)}</div>` : '';
-  return `<div class="row"><span class="grow">Link to ${f}</span>${state}${button}</div>${lines}`;
+  const button = busyBtn(s, 'link-check', 'Check now', 'Checking…', `data-a="link-check" data-friend="${esc(friend.id)}"${link?.checking ? ' disabled' : ''}`, 'btn slim');
+  const lines = link && (link.checking || (r && r.state !== 'ok')) ? `<div class="linklines">${linkLines(s, link, esc(nameOf(friend)))}</div>` : '';
+  return `<div class="row"><span class="grow">${label}</span>${state}${button}${more}</div>${lines}`;
 }
 
 // f starts a sentence as F: "Your friend hasn't shared…" before pairing.

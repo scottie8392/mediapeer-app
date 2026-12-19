@@ -2,22 +2,32 @@ import type { Job, JobKind, Progress } from './jobs.ts';
 import type { ArrServer, ArrSettings } from './arr.ts';
 import { titleOf } from './asks.ts';
 import type { Access } from './auth.ts';
-import type { Ask, Catalog, CopyKind, DryRun, KeptBecause, Movie, PointerPlan, ProtectSettings, Reason, SaveRecord, SaveSettings, SaveStatus, ServerKind, Show, SyncResult, WriteMode } from './domain.ts';
+import type { Ask, Catalog, CopyKind, DryRun, Fill, Friend, FriendId, KeptBecause, Movie, PointerPlan, ProtectSettings, Reason, Removed, RemovedWhy, SaveRecord, SaveSettings, SaveStatus, ServerKind, Show, SyncResult, WriteMode } from './domain.ts';
+import { episodeOf, episodeSources, otherEpisodes, streamsFrom } from './episodes.ts';
+import type { OtherEpisode } from './episodes.ts';
 import type { FolderStatus } from './folders.ts';
 import { copyKind } from './keeper.ts';
 import { showKeyOf, showKeys } from './plan.ts';
-import type { Disk } from './saver.ts';
+import type { CopyProgress, Disk, SaverReport } from './saver.ts';
 import type { State } from './store.ts';
 import type { TailscaleState } from './tailscale.ts';
-import { NOT_LINKED, NOT_PAIRED } from './sync.ts';
+import { NOT_LINKED } from './sync.ts';
 
-// What the admin page shows, as GET /api/view and GET /api/library answer it (docs/step4-screens.md).
+// What the admin page shows, as GET /api/view and GET /api/library answer it (docs/screens.md).
+
+import type { GroupView, OfferView } from './groupRun.ts';
 
 export type View = {
+  // The group this MediaPeer is in, and invites from friends connected by code (groupRun.ts): added by GET /api/view.
+  group?: GroupView | null;
+  groupOffers?: OfferView[];
   me: { name: string };
   server: { state: 'needs-server' } | { state: 'linked'; kind: ServerKind; url: string; sharedLibraryIds: string[] };
-  // online is null until a sync has asked the friend.
-  friend: { state: 'unpaired' } | { state: 'waiting'; expiresAt: string } | { state: 'paired'; name: string; online: boolean | null };
+  // In the order they were connected. online is null until a sync has asked that friend; titles counts the titles
+  // only that friend gives.
+  friends: FriendView[];
+  // The newest code made and not used yet.
+  invite: { expiresAt: string } | null;
   lastSync: { at: string; ok: boolean; problems: string[] } | null;
   titles: { writing: boolean; movieLibraryId?: string; tvLibraryId?: string; movies: number; shows: number; episodes: number };
   // Whether the media server sees MediaPeer's folder: nothing is added to the server until it does.
@@ -31,12 +41,22 @@ export type View = {
   // MediaPeer's own Tailscale node; off when it runs without one.
   tailscale: TailscaleView;
   kept: KeptRow[];
-  keptSeasons: Record<string, Season[]>;
+  // The episodes of each show in kept that no copy is kept of, by show key, with what each is on your server
+  // (episodes.ts): with kept, every episode of the show.
+  otherEpisodes: Record<string, OtherEpisode[]>;
+  // Copies that went back to streaming lately, newest first (Recently removed).
+  removed: RemovedRow[];
+  // Copies under way, all together and per show (by show key); null while nothing is copying.
+  copyRun: { all: CopyRun; shows: Record<string, CopyRun> } | null;
   asks: Ask[];
   // The latest job of each kind the page or the command started (jobs.ts), and where the full sync under way is.
   jobs: Partial<Record<JobKind, Job>>;
   syncing: Progress | null;
 };
+
+// member: the friend is in this MediaPeer's group; the group card on Sharing shows them, not the Friends card.
+export type FriendView = { id: FriendId; name: string; online: boolean | null; titles: TitleCounts; member?: boolean };
+export type TitleCounts = { movies: number; shows: number; episodes: number };
 
 // Signed in, the node also says the port the friend calls it on, for the access rule the page offers.
 export type TailscaleView = Exclude<TailscaleState, { state: 'running' }> | (Extract<TailscaleState, { state: 'running' }> & { port: number });
@@ -48,18 +68,32 @@ export type Typical = { movieBytes?: number; episodeBytes?: number };
 // 'limit': the most space copies may use; 'floor': the space always kept empty; 'unlimited-floor': that space, with no
 // limit for copies set.
 export type StoppedBy = 'limit' | 'floor' | 'unlimited-floor';
-export type Season = { season: number; episodes: number };
+
+// Copies under way as one run (docs/screens.md): the copies that landed since the saver's queue was last
+// empty, the one copying and the ones waiting their turn. bytes of total: total counts a typical size for each copy
+// waiting (estimated), and is absent while a size can't be told. bytesPerSec: the copy under way's, when it is one of
+// the run's.
+export type CopyRun = { copies: number; landed: number; bytes: number; total?: number; estimated: boolean; bytesPerSec?: number };
 
 // reasons is empty for a title you saved yourself. kind: what the copy is for, and goesWhen when MediaPeer removes it,
 // in plain words. An episode also has its show's key (for the poster), its show ("Lost (2004)"), season and episode,
 // to fold by show; a movie has none of them. A copy on its way back to streaming has no row. release: what Stream
-// instead can do (docs/step4-screens.md, round 6): 'managed' when Radarr or Sonarr has the copy, 'hearted' while a heart keeps
+// instead can do (docs/screens.md): 'managed' when Radarr or Sonarr has the copy, 'hearted' while a heart keeps
 // it, else 'yes' (a copy only: copy.state 'none' has nothing to remove).
-type Kept = { itemKey: string; title: string; reasons: Reason[]; kind: CopyKind; goesWhen: string; copy: Exclude<SaveStatus, { state: 'removing' }> | { state: 'none' }; release: 'yes' | 'hearted' | 'managed' };
+type Kept = { itemKey: string; title: string; reasons: Reason[]; kind: CopyKind; goesWhen: string; copy: KeptCopy; release: 'yes' | 'hearted' | 'managed' };
+// A copy under way has its bytes from the saver's memory while it runs, and a recent speed (CopyProgress).
+export type KeptCopy = Exclude<SaveStatus, { state: 'removing' | 'copying' }> | (Extract<SaveStatus, { state: 'copying' }> & { bytesPerSec?: number }) | { state: 'none' };
 type KeptEpisode = { showKey: string; show: string; season: number; episode: number };
 export type KeptRow = Kept & (KeptEpisode | { [K in keyof KeptEpisode]?: never });
 
-export type FriendLibrary = { friend: string; movies: LibMovie[]; shows: LibShow[] };
+// A copy that went back to streaming in the last REMOVED_DAYS (docs/screens.md): what let it go, when,
+// and the friends it streams from now (none until the next sync puts its pointer back). A title kept again has no row.
+// An episode also has its show, season and episode, as a kept one does.
+export type RemovedRow = { itemKey: string; title: string; why: RemovedWhy; removedAt: string; from: FriendId[] } & (KeptEpisode | { [K in keyof KeptEpisode]?: never });
+
+// Every friend's titles you lack, in one list as your media server shows them. from: the friends that have a title, in
+// the order they were connected; a show is from each friend that has any of its episodes.
+export type FriendLibrary = { friends: { id: FriendId; name: string }[]; movies: LibMovie[]; shows: LibShow[] };
 
 type Copy = Exclude<SaveStatus['state'], 'removing'> | 'none';
 
@@ -73,6 +107,7 @@ export type LibMovie = {
   rating?: number;
   officialRating?: string;
   copy: Copy;
+  from: FriendId[];
 };
 
 // seasons: the episodes you lack, per season. added: the newest episode's date.
@@ -86,26 +121,30 @@ export type LibShow = {
   rating?: number;
   officialRating?: string;
   savedEpisodes: number;
+  from: FriendId[];
 };
 
-type Stored = Pick<State, 'setup' | 'pairing' | 'lastSync' | 'writeMode' | 'dryRun' | 'friendCatalog' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
-export type ViewSource = Stored & { name: string; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; syncing?: Progress | null };
+type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
+// own: your server's catalog at the last sync. copies: what the saver is doing, from its memory. removed: the copies
+// gone back to streaming lately (store.removed). fills: what Sonarr was asked about missing episodes (store.fills).
+export type ViewSource = Stored & { name: string; own?: Catalog; removed?: Removed[]; fills?: Fill[]; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; syncing?: Progress | null; copies?: SaverReport };
 
 export function buildView(src: ViewSource): View {
-  const { setup, pairing, lastSync, writeMode, dryRun } = src;
+  const { setup, lastSync, writeMode, dryRun } = src;
   const shown = shownPointers(dryRun, writeMode);
   const usedBytes = src.saves.reduce((sum, r) => sum + (r.status.state === 'saved' || r.status.state === 'removing' ? r.status.bytes : 0), 0);
   const typical = typicalSizes(shown, src.saves);
-  const kept = keptRows(src.protectedTitles, src.saves, pairing.state === 'paired' ? pairing.peer.name : 'your friend');
+  const copies = src.copies ?? { landed: [] };
+  const kept = keptRows(src.protectedTitles, src.saves, src.friends.map((f) => f.name), copies);
+  const episodes = episodeSources(dryRun, writeMode, src.own);
+  const removed = removedRows(src.removed ?? [], kept, streamsFrom(episodes));
+  const friends = friendViews(src.friends, lastSync, shown);
+  const invite = src.invites.reduce<{ expiresAt: string } | null>((newest, i) => (!newest || i.expiresAt > newest.expiresAt ? { expiresAt: i.expiresAt } : newest), null);
   return {
     me: { name: src.name },
     server: setup.state === 'linked' ? { state: 'linked', kind: setup.kind, url: setup.url, sharedLibraryIds: setup.sharedLibraryIds } : { state: 'needs-server' },
-    friend:
-      pairing.state === 'paired'
-        ? { state: 'paired', name: pairing.peer.name, online: friendOnline(lastSync) }
-        : pairing.state === 'code-issued'
-          ? { state: 'waiting', expiresAt: pairing.expiresAt }
-          : { state: 'unpaired' },
+    friends,
+    invite,
     lastSync: lastSync ? { at: lastSync.at, ok: problems(lastSync).length === 0, problems: problems(lastSync) } : null,
     titles: {
       writing: writeMode.state === 'writing',
@@ -125,7 +164,9 @@ export function buildView(src: ViewSource): View {
     access: src.access,
     tailscale: src.tailscale,
     kept,
-    keptSeasons: keptSeasons(kept, src.friendCatalog),
+    otherEpisodes: otherEpisodes(episodesOf(kept), episodes, episodesOf(removed), src.fills),
+    removed,
+    copyRun: copyRun(kept, copies.landed, typical),
     asks: src.asks.filter((a) => a.state === 'open' || a.state === 'failed').sort((a, b) => b.askedAt.localeCompare(a.askedAt)),
     jobs: src.jobs ?? {},
     syncing: src.syncing ?? null,
@@ -135,14 +176,20 @@ export function buildView(src: ViewSource): View {
 export const arrState = (server: ArrServer | undefined): ArrState =>
   server ? { state: 'set-up', url: server.url, ...(server.version && { version: server.version }), ...(server.savesAt && { savesAt: server.savesAt }) } : { state: 'not-set-up' };
 
-// null until a sync has asked the friend: a sync from before pairing did not.
-export const friendOnline = (r: SyncResult | undefined): boolean | null => (!r || (!r.friend.ok && r.friend.error === NOT_PAIRED) ? null : r.friend.ok);
+// null until a sync has asked the friend: one from before they were connected did not.
+export const friendOnline = (r: SyncResult | undefined, id: FriendId): boolean | null => r?.friends[id]?.ok ?? null;
+
+// Each friend as the page and GET /api/friends show them, with the titles only they give of those shown.
+export function friendViews(friends: Friend[], lastSync: SyncResult | undefined, shown: PointerPlan[]): FriendView[] {
+  const only = (id: FriendId) => titleCounts(shown.filter((p) => p.sources.length === 1 && p.sources[0]!.friend === id));
+  return friends.map((f) => ({ id: f.id, name: f.name, online: friendOnline(lastSync, f.id), titles: only(f.id), member: f.member !== undefined }));
+}
 
 // Plain sentences for what went wrong. Not linked and not paired are states the page shows elsewhere, not problems.
 export function problems(r: SyncResult): string[] {
   const out: string[] = [];
   if (!r.own.ok && r.own.error !== NOT_LINKED) out.push(r.own.error);
-  if (!r.friend.ok && r.friend.error !== NOT_PAIRED) out.push(r.friend.error);
+  for (const answer of Object.values(r.friends)) if (!answer.ok) out.push(answer.error);
   if (r.carry && !r.carry.ok) out.push(r.carry.error);
   if (r.handoff?.failed) out.push(`${plural(r.handoff.failed, 'saved copy', 'saved copies')} not handed to Radarr or Sonarr yet; MediaPeer tries again.`);
   if (r.pointers && !r.pointers.ok) out.push(r.pointers.error);
@@ -154,9 +201,11 @@ export function problems(r: SyncResult): string[] {
   return out;
 }
 
-// Protected titles and saved copies, newest copy first; protected titles with no copy last, by title. friend: the
-// friend's name, for a copy kept because they no longer have the title.
-export function keptRows(protectedTitles: Stored['protectedTitles'], saves: SaveRecord[], friend: string): KeptRow[] {
+// Protected titles and saved copies, newest copy first; protected titles with no copy last, by title. friends: the
+// friends' names, for a copy kept because none of them has the title any more. copies: the copy under way's bytes and
+// speed, from the saver's memory: the record has them only as of its last checkpoint.
+export function keptRows(protectedTitles: Stored['protectedTitles'], saves: SaveRecord[], friends: string[], copies: SaverReport = { landed: [] }): KeptRow[] {
+  const lost = lostBy(friends);
   const staying = saves.filter((r) => r.status.state !== 'removing');
   const records = new Map(staying.map((r) => [r.itemKey, r]));
   const protectedKeys = new Set(protectedTitles.map((t) => t.itemKey));
@@ -170,24 +219,86 @@ export function keptRows(protectedTitles: Stored['protectedTitles'], saves: Save
     .sort((a, b) => when(b).localeCompare(when(a)) || a.title.localeCompare(b.title))
     .map(({ itemKey, title, reasons, record }): KeptRow => {
       const kind = record ? copyKind(record) : reasons.includes('hearted') ? 'hearted' : 'watching';
-      const copy = record && record.status.state !== 'removing' ? record.status : { state: 'none' as const };
+      const copy = copyOf(record?.status, copies.copying?.itemKey === itemKey ? copies.copying : undefined);
       const release = copy.state === 'handed-over' ? 'managed' : reasons.includes('hearted') || kind === 'hearted' ? 'hearted' : 'yes';
-      const row = { itemKey, title, reasons, kind, goesWhen: goesWhen(kind, reasons, record?.keptBecause, friend), copy, release } as const;
+      const row = { itemKey, title, reasons, kind, goesWhen: goesWhen(kind, reasons, record?.keptBecause, lost), copy, release } as const;
       return itemKey.startsWith('episode:') ? { ...row, ...episodeOf(itemKey, title) } : row;
     });
 }
 
-// When MediaPeer removes a copy, in the page's words.
-export function goesWhen(kind: CopyKind, reasons: Reason[], keptBecause: KeptBecause | undefined, friend: string): string {
+export const episodesOf = <T extends { showKey?: string }>(rows: T[]) => rows.filter((r): r is T & { showKey: string } => r.showKey !== undefined);
+
+// The copies gone back to streaming lately, newest first, but those kept again. from: the friends each streams from now.
+export function removedRows(removed: Removed[], kept: KeptRow[], from: (itemKey: string) => FriendId[]): RemovedRow[] {
+  const keptKeys = new Set(kept.map((r) => r.itemKey));
+  return removed
+    .filter((r) => !keptKeys.has(r.itemKey))
+    .sort((a, b) => b.removedAt.localeCompare(a.removedAt) || a.itemKey.localeCompare(b.itemKey))
+    .map(({ itemKey, relPath, why, removedAt }): RemovedRow => {
+      const title = titleOf(relPath);
+      const row = { itemKey, title, why, removedAt, from: from(itemKey) };
+      return itemKey.startsWith('episode:') ? { ...row, ...episodeOf(itemKey, title) } : row;
+    });
+}
+
+// A copy as Kept safe shows it: one on its way out is none; one under way has the saver's bytes and speed (now).
+function copyOf(status: SaveStatus | undefined, now: CopyProgress | undefined): KeptCopy {
+  if (!status || status.state === 'removing') return { state: 'none' };
+  if (status.state !== 'copying' || !now) return status;
+  const total = now.total ?? status.total;
+  return { state: 'copying', bytes: now.bytes, ...(total !== undefined && { total }), ...(now.bytesPerSec !== undefined && { bytesPerSec: now.bytesPerSec }) };
+}
+
+// Copies under way as one run, all together and per show: what landed since the saver's queue was last empty, the copy
+// copying, and the copies queued. A copy waiting counts the typical size of its kind, or else the size of the copy
+// under way when it is of that kind. null while nothing copies and nothing landed this run.
+export function copyRun(kept: KeptRow[], landed: SaverReport['landed'], typical: Typical): View['copyRun'] {
+  const copying = kept.find((r) => r.copy.state === 'copying');
+  const now = copying?.copy.state === 'copying' ? copying.copy : undefined;
+  if (!now && landed.length === 0) return null;
+  const queued = kept.filter((r) => r.copy.state === 'queued');
+  const movie = (key: string) => key.startsWith('movie:');
+  const estimate = (key: string) => (movie(key) ? typical.movieBytes : typical.episodeBytes) ?? (copying && movie(copying.itemKey) === movie(key) ? now?.total : undefined);
+  const runOf = (show?: string): CopyRun | undefined => {
+    const ours = (key: string) => show === undefined || (!movie(key) && showKeyOf(key) === show);
+    const done = landed.filter((l) => ours(l.itemKey));
+    const current = copying && ours(copying.itemKey) ? now : undefined;
+    if (!current && done.length === 0) return undefined;
+    const waiting = queued.filter((r) => ours(r.itemKey)).map((r) => estimate(r.itemKey));
+    const doneBytes = done.reduce((sum, l) => sum + l.bytes, 0);
+    const sized = (current === undefined || current.total !== undefined) && waiting.every((b) => b !== undefined);
+    const total = sized ? doneBytes + (current?.total ?? 0) + waiting.reduce<number>((sum, b) => sum + b!, 0) : undefined;
+    return {
+      copies: done.length + (current ? 1 : 0) + waiting.length,
+      landed: done.length,
+      bytes: doneBytes + (current?.bytes ?? 0),
+      ...(total !== undefined && { total }),
+      estimated: waiting.length > 0,
+      ...(current?.bytesPerSec !== undefined && { bytesPerSec: current.bytesPerSec }),
+    };
+  };
+  const shows = new Set([...landed.map((l) => l.itemKey), ...(copying ? [copying.itemKey] : [])].filter((key) => !movie(key)).map(showKeyOf));
+  return { all: runOf()!, shows: Object.fromEntries([...shows].map((show) => [show, runOf(show)!])) };
+}
+
+// A copy is kept for good once no friend has its title: the one friend by name, or all of them.
+function lostBy(friends: string[]): string {
+  const [one, ...more] = friends;
+  if (!one) return 'your friend no longer has it';
+  return more.length ? 'your friends no longer have it' : `${one.charAt(0).toUpperCase()}${one.slice(1)} no longer has it`;
+}
+
+// When MediaPeer removes a copy, in the page's words. lost: who no longer has the title, for a copy kept because of it.
+export function goesWhen(kind: CopyKind, reasons: Reason[], keptBecause: KeptBecause | undefined, lost: string): string {
   if (kind === 'watching') return 'Removed after you finish it, or after 30 days without playing';
   if (kind === 'hearted') return reasons.includes('watching') ? 'Removed when you un-heart it and finish it' : 'Removed when you un-heart it';
-  if (keptBecause === 'friend-lost') return `Yours to keep: ${friend.charAt(0).toUpperCase()}${friend.slice(1)} no longer has it`;
+  if (keptBecause === 'friend-lost') return `Yours to keep: ${lost}`;
   if (keptBecause === 'file-changed') return 'Yours to keep: its file was changed outside MediaPeer';
   return 'Yours to keep';
 }
 
 // The page asks for its view every few seconds, and a friend's library can be 20,000 pointers: counted in one pass.
-function titleCounts(shown: PointerPlan[]): { movies: number; shows: number; episodes: number } {
+function titleCounts(shown: PointerPlan[]): TitleCounts {
   const shows = new Set<string>();
   let movies = 0;
   for (const p of shown) {
@@ -195,31 +306,6 @@ function titleCounts(shown: PointerPlan[]): { movies: number; shows: number; epi
     else shows.add(showKeyOf(p.itemKey));
   }
   return { movies, shows: shows.size, episodes: shown.length - movies };
-}
-
-// "episode:tvdb:73739:1:2" titled "Lost (2004) - S01E02" is episode 2 of season 1 of "Lost (2004)".
-function episodeOf(itemKey: string, title: string) {
-  const [, , , season, episode] = itemKey.split(':');
-  return { showKey: showKeyOf(itemKey), show: title.replace(/ - S\d+E\d+(-E\d+)?$/, ''), season: Number(season), episode: Number(episode) };
-}
-
-// The friend's seasons of each show in kept, by show key: how many episode files each season has. Specials (season
-// 0) are left out, as MediaPeer never points at them. A show the friend no longer has, or no catalog yet, has no key.
-function keptSeasons(kept: KeptRow[], friendCatalog: Catalog | undefined): Record<string, Season[]> {
-  const wanted = new Set(kept.flatMap((row) => (row.showKey ? [row.showKey] : [])));
-  if (wanted.size === 0) return {};
-  const shows = new Map<string, Map<number, Set<number>>>();
-  for (const e of friendCatalog?.episodes ?? []) {
-    if (e.season === 0) continue;
-    for (const key of showKeys(e.series).filter((k) => wanted.has(k))) {
-      const seasons = shows.get(key) ?? new Map<number, Set<number>>();
-      seasons.set(e.season, (seasons.get(e.season) ?? new Set()).add(e.episode));
-      shows.set(key, seasons);
-    }
-  }
-  return Object.fromEntries(
-    [...shows].map(([key, seasons]) => [key, [...seasons].sort(([a], [b]) => a - b).map(([season, episodes]) => ({ season, episodes: episodes.size }))]),
-  );
 }
 
 // What copies can still take: what the limit for copies and the space always kept empty both still allow, never
@@ -259,26 +345,33 @@ export function shownPointers(dryRun: DryRun | undefined, writeMode: WriteMode):
   return (dryRun?.pointers ?? []).filter((p) => !only || only.has(p.itemKey));
 }
 
-export function buildLibrary(friend: string, pointers: PointerPlan[], friendCatalog: Catalog | undefined, saves: SaveRecord[]): FriendLibrary {
+// friends and catalogs: each friend and their latest catalog, in the friends' order; a show's details are the first
+// friend's that has it.
+export function buildLibrary(friends: Pick<Friend, 'id' | 'name'>[], pointers: PointerPlan[], catalogs: Catalog[], saves: SaveRecord[]): FriendLibrary {
   // A copy on its way back to streaming shows as none: the title streams from the friend again.
   const copies = new Map(saves.flatMap((r) => (r.status.state === 'removing' ? [] : [[r.itemKey, r.status.state] as const])));
-  const details = new Map((friendCatalog?.shows ?? []).flatMap((show) => showKeys(show).map((key) => [key, show] as const)));
+  const details = new Map<string, Show>();
+  for (const show of catalogs.flatMap((c) => c.shows ?? [])) for (const key of showKeys(show)) if (!details.has(key)) details.set(key, show);
   const movies: LibMovie[] = [];
-  const shows = new Map<string, { title: string; year?: number; added: string; seasons: Map<number, number>; saved: number }>();
-  for (const { itemKey, item } of pointers) {
+  const shows = new Map<string, { title: string; year?: number; added: string; seasons: Map<number, number>; saved: number; from: Set<FriendId> }>();
+  // A pointer's sources are in the friends' order already; a show gathers its episodes' and is put in that order.
+  const order = new Map(friends.map((f, i) => [f.id, i]));
+  const inOrder = (ids: Iterable<FriendId>) => [...ids].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
+  for (const { itemKey, item, sources } of pointers) {
     if (item.kind === 'movie') {
-      movies.push({ key: itemKey, title: item.title, ...(item.year !== undefined && { year: item.year }), added: item.dateAdded, ...movieDetails(item), copy: copies.get(itemKey) ?? 'none' });
+      movies.push({ key: itemKey, title: item.title, ...(item.year !== undefined && { year: item.year }), added: item.dateAdded, ...movieDetails(item), copy: copies.get(itemKey) ?? 'none', from: sources.map((s) => s.friend) });
       continue;
     }
     const key = showKeyOf(itemKey);
-    const show = shows.get(key) ?? { title: item.series.title, year: item.series.year, added: item.dateAdded, seasons: new Map(), saved: 0 };
+    const show = shows.get(key) ?? { title: item.series.title, year: item.series.year, added: item.dateAdded, seasons: new Map(), saved: 0, from: new Set() };
     show.added = item.dateAdded > show.added ? item.dateAdded : show.added;
     show.seasons.set(item.season, (show.seasons.get(item.season) ?? 0) + 1);
     if (copies.has(itemKey)) show.saved++;
+    for (const s of sources) show.from.add(s.friend);
     shows.set(key, show);
   }
   return {
-    friend,
+    friends: friends.map(({ id, name }) => ({ id, name })),
     movies,
     shows: [...shows].map(([key, s]) => ({
       key,
@@ -288,6 +381,7 @@ export function buildLibrary(friend: string, pointers: PointerPlan[], friendCata
       seasons: [...s.seasons].sort(([a], [b]) => a - b).map(([season, episodes]) => ({ season, episodes })),
       ...showDetails(details.get(key)),
       savedEpisodes: s.saved,
+      from: inOrder(s.from),
     })),
   };
 }

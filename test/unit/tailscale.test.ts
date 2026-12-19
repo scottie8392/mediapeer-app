@@ -188,7 +188,7 @@ test('the pairing code waits for the sign-in, then carries the node address', as
   try {
     const early = await fetchAdmin(alex, 'POST', '/api/pair/code');
     assert.deepEqual([early.status, early.body.error], [409, 'Sign in with Tailscale first.']);
-    assert.equal(alex.store.get('pairing').state, 'unpaired');
+    assert.deepEqual(alex.store.get('invites'), []);
     node.set({ state: 'running', address: '100.64.0.7', name: 'mediapeer-alex' });
     const issued = await fetchAdmin(alex, 'POST', '/api/pair/code');
     assert.equal(issued.status, 200);

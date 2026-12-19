@@ -59,6 +59,8 @@ async function startServe(stack: Stack, scratch: string, name: string, env: Reco
       MEDIAPEER_TAILSCALE_BIN_DIR: stack.tailnet.bin,
       MEDIAPEER_TAILSCALE_LOGIN_SERVER: stack.tailnet.controlUrl,
       MEDIAPEER_TAILSCALE_PROXY_PORT: String(proxyPort),
+      // The test tailnet's relay is Headscale's own, on plain HTTP (tailnet.sh).
+      TS_DEBUG_USE_DERP_HTTP: '1',
       ...env,
     },
   });
@@ -184,7 +186,7 @@ describe('MediaPeer with its own Tailscale node, on a local Headscale', { skip: 
 
     // A code for an address no machine in Sam's Tailscale has, as when Alex's MediaPeer is not shared with Sam: refused
     // at once, with the reason, read from Sam's own tailscaled.
-    const nowhere = issueCode({ state: 'unpaired' }, `http://100.64.0.250:${alex.port}`, new Date()).code;
+    const nowhere = issueCode(`http://100.64.0.250:${alex.port}`, new Date()).code;
     const refusedAt = Date.now();
     const refused = await sam.call('POST', '/api/pair/redeem', { code: nowhere });
     t.diagnostic(`a code for a machine not shared was refused in ${Date.now() - refusedAt} ms`);
@@ -203,7 +205,8 @@ describe('MediaPeer with its own Tailscale node, on a local Headscale', { skip: 
       return res.body;
     }, 240_000);
     t.diagnostic(`paired ${Math.round((Date.now() - asked) / 1000)} s after both were signed in`);
-    assert.deepEqual(paired, { state: 'paired', friend: 'Alex2' });
+    const [asSam] = (await sam.call('GET', '/api/friends')).body.friends;
+    assert.deepEqual(paired, { state: 'paired', friend: 'Alex2', id: asSam.id });
     const checkedAt = Date.now();
     assert.deepEqual((await sam.call('POST', '/api/link/check', {})).body, { state: 'ok', machine: 'mediapeer-alex2' }, 'the light check, on the paired friend');
     t.diagnostic(`the light check took ${Date.now() - checkedAt} ms`);

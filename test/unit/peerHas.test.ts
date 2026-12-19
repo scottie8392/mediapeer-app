@@ -4,8 +4,9 @@ import { sha256 } from '../../src/pairing.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, rawEpisode, rawMovie, rawSeries, startFakeMediaServer } from '../fakes/mediaServer.ts';
 import type { FakeLibrary } from '../fakes/mediaServer.ts';
+import { asFriend } from '../fakes/friend.ts';
 
-// POST /api/peer/has (docs/step4-screens.md, round 5): the friend's quick check asks which of its titles this MediaPeer still
+// POST /api/peer/has (docs/screens.md): the friend's quick check asks which of its titles this MediaPeer still
 // shares, before it removes a copy. A yes there lets a copy go, so it must be a title shared and on the server now.
 
 const TOKEN = 't'.repeat(43);
@@ -25,7 +26,7 @@ for (const kind of ['emby', 'jellyfin'] as const) {
     try {
       const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId, LIBS.shows.itemId] };
       assert.equal((await peer.call('POST', '/api/setup/server', login)).status, 200);
-      peer.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(TOKEN) } } });
+      peer.store.put({ friends: [asFriend({ name: 'Sam', url: 'http://127.0.0.1:9', outboundToken: 'x', inboundTokenHash: sha256(TOKEN) })] });
       const has = async (keys: unknown, token = TOKEN) => peer.peer('POST', '/api/peer/has', { keys }, { authorization: `Bearer ${token}` });
       const asked = [MATRIX, HEAT, FROZEN, MONK, 'movie:tmdb:1'];
       const writes = own.writes().length;

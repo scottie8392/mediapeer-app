@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { friendEpisode, friendMovie, FRIEND_TOKEN, startFakeFriend } from '../fakes/friend.ts';
+import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, startFakeFriend } from '../fakes/friend.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, startFakeMediaServer } from '../fakes/mediaServer.ts';
 
@@ -50,7 +50,7 @@ test(`the admin API and the peer listener each answer within ${LIMIT_MS} ms whil
   const alex = await startMediaPeer('Alex', { pointers: { root, rootOnServer: '/data/mediapeer' }, dir: join(dir, 'data') });
   try {
     assert.equal((await alex.call('POST', '/api/setup/server', { kind: 'emby', url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] })).status, 200);
-    alex.store.put({ pairing: { state: 'paired', peer: { name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' } } });
+    alex.store.put({ friends: [asFriend({ name: 'Sam', url: friend.url, outboundToken: FRIEND_TOKEN, inboundTokenHash: '00' })] });
     assert.equal((await alex.call('POST', '/api/sync')).status, 200, "a first sync reads Sam's library");
 
     // The calls come from another thread, with its own event loop, as the page and a player would from outside.

@@ -7,7 +7,7 @@ export const GOOGLE_SIGNUP = 'https://accounts.google.com/signup';
 export const TAILSCALE_SIGNUP = 'https://login.tailscale.com/start';
 export const TAILSCALE_KEYS = 'https://login.tailscale.com/admin/settings/keys';
 
-export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', opened: {}, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, error: null });
+export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', opened: {}, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, chose: false, error: null });
 
 const job = (s) => running(s.view, 'group');
 const groupOf = (v) => v.group ?? null;
@@ -114,7 +114,11 @@ export function startPage(s) {
 export function groupCard(s) {
   const v = s.view;
   const grp = groupOf(v);
-  if (!grp) return offersCard(s) || (v.friends.length ? '' : `<div class="card"><h2>Group</h2>${groupChoice(s)}</div>`);
+  if (!grp) {
+    if (!v.friends.length || s.group.chose) return offersCard(s) || `<div class="card"><h2>Group</h2>${groupChoice(s)}</div>`;
+    return offersCard(s) || `<div class="card"><h2>Group</h2><p class="mut">Move your friends into a group: start one, and each friend you're connected with gets an invite on their Home. Nothing in your libraries changes.</p>
+    <div class="btns"><button type="button" class="btn pri" data-a="group-mode" data-mode="start">Start a group</button><button type="button" class="btn" data-a="group-mode" data-mode="join">I have an invite</button></div></div>`;
+  }
   if (grp.arriving) return arrivingCard(s, grp);
   const g = s.group;
   const working = job(s);

@@ -504,7 +504,7 @@ function groupCall(key, work) {
 }
 
 const groupActions = {
-  'group-mode': (el) => Object.assign(s.group, { mode: el.dataset.mode, error: null, preview: null }),
+  'group-mode': (el) => Object.assign(s.group, { mode: el.dataset.mode, chose: true, error: null, preview: null }),
   'group-preview': () => groupCall('group-preview', async () => (s.group.preview = await api('api/group/preview', { code: s.group.code.trim() }))),
   'group-cancel': () => Object.assign(s.group, { preview: null, error: null }),
   'group-join': () => groupJob('group-join', 'api/group/join', { code: s.group.code.trim(), consent: true }, "You're in the group. The members' titles are on their way."),

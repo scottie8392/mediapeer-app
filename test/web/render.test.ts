@@ -1549,7 +1549,7 @@ describe('the link to the friend on Home and on Sharing, with Check now', () => 
   test('Health and Sharing say whether the last sync reached the friend, with Check now beside it', () => {
     assert.match(words(STATES['ts-full']!()), /Health Link to Alex Online Check now Last sync/);
     assert.match(words(offline()), /Health Link to Alex Offline Check now Last sync/);
-    assert.match(words(STATES['ts-full']!(), 'sharing'), /What Alex can see from your server\. Friends Alex 1,008 movies · 273 shows Online Check now Remove… Connect another friend Your libraries Alex sees/);
+    assert.match(words(STATES['ts-full']!(), 'sharing'), /What Alex can see from your server\. Group Move your friends into a group.* I have an invite Friends Alex 1,008 movies · 273 shows Online Check now Remove… Connect another friend Your libraries Alex sees/);
     assert.match(page(offline(), 'sharing').html, /<button class="btn slim" data-a="link-check" data-friend="a1e0a1e0">Check now<\/button>/);
   });
 
@@ -1990,6 +1990,13 @@ describe('after the last friend is removed', () => {
 
 describe('a group (docs/groups.md)', () => {
   const g = (s: PageState) => (s as unknown as { group: Record<string, unknown> }).group;
+
+  test('connected friends and no group: Sharing offers to move them into a group, then the choice', () => {
+    const shown = text(page(STATES['friends']!(), 'sharing').html);
+    assert.match(shown, /Group Move your friends into a group: start one, and each friend you're connected with gets an invite on their Home\. Nothing in your libraries changes\. Start a group I have an invite/);
+    const start = text(page(STATES['friends']!(), 'sharing', (s) => Object.assign(g(s), { mode: 'start', chose: true })).html);
+    assert.match(start, /Only start a group if nobody you know has one\./);
+  });
 
   test('setup asks join first, and Start warns to ask a friend for an invite instead', () => {
     const join = text(page(STATES['group-setup']!(), 'home').html);

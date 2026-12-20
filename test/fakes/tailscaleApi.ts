@@ -45,6 +45,11 @@ export async function startFakeTailscaleApi(backend: ApiBackend, firstToken = ne
   const accessTokens = new Set<string>();
   let policySet = false;
   let revoked = false;
+  // The login the account was made with, as GET /api/v2/tailnet/-/users gives its owner; null: Tailscale does not let
+  // the token read users (404, "user does not have access to read users").
+  let owner: string | null = null;
+  // How long each answer waits, as a slow or stuck Tailscale.
+  let delayMs = 0;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -60,6 +65,8 @@ export async function startFakeTailscaleApi(backend: ApiBackend, firstToken = ne
       res.end(JSON.stringify(json));
     };
     const b = (body ?? {}) as Record<string, any>;
+    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (res.destroyed) return;
     try {
       if (req.method === 'POST' && path === '/api/v2/tailnet/-/acl') {
         if (auth !== 'api') return send(401, { message: 'API token invalid' });
@@ -98,6 +105,11 @@ export async function startFakeTailscaleApi(backend: ApiBackend, firstToken = ne
         if (auth === 'none') return send(401, { message: 'API token invalid' });
         return send(200, { devices: (await backend.listDevices()).map((d) => ({ id: d.id, nodeId: `n${d.id}`, name: d.name, hostname: d.name, ...(d.tags && { tags: d.tags }) })) });
       }
+      if (req.method === 'GET' && path === '/api/v2/tailnet/-/users') {
+        if (auth === 'none') return send(401, { message: 'API token invalid' });
+        if (owner === null) return send(404, { message: 'user does not have access to read users' });
+        return send(200, { users: [{ id: 'u1', displayName: 'MediaPeer Group', loginName: owner, tailnetId: 'T1', created: new Date().toISOString(), type: 'member', role: 'owner', status: 'active', deviceCount: 0 }] });
+      }
       const device = /^\/api\/v2\/device\/([^/]+)$/.exec(path);
       if (req.method === 'DELETE' && device) {
         if (auth === 'none') return send(401, { message: 'API token invalid' });
@@ -114,6 +126,15 @@ export async function startFakeTailscaleApi(backend: ApiBackend, firstToken = ne
     calls,
     get apiToken() {
       return apiToken;
+    },
+    get owner() {
+      return owner;
+    },
+    set owner(login: string | null) {
+      owner = login;
+    },
+    set delayMs(ms: number) {
+      delayMs = ms;
     },
     // As when someone with the group's login revokes the OAuth client.
     revokeClients: () => void (revoked = true),

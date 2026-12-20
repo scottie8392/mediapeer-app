@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { format, promisify } from 'node:util';
 import { checkResetCode, gate, makeResetCode, RESET_MS, startThrottle } from '../../src/auth.ts';
 import type { GateRequest } from '../../src/auth.ts';
-import { eventually, freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
+import { spawnServe, startMediaPeer } from '../fakes/mediaPeer.ts';
 import type { Reply } from '../fakes/mediaPeer.ts';
 
 // docs/screens.md: the login and where the page opens.
@@ -222,15 +222,12 @@ test("the command's token works in place of a session; a wrong one does not; onl
 
 test('serve: the page listens on every address by default, MEDIAPEER_ADMIN_USER/PASSWORD set the login at start, and the command keeps working', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'mediapeer-login-'));
-  const adminPort = await freePort();
-  const env = { ...process.env, MEDIAPEER_DATA: dir, MEDIAPEER_BIND: '127.0.0.1', MEDIAPEER_PORT: String(await freePort()), MEDIAPEER_ADMIN_PORT: String(adminPort) };
-  const server = spawn(process.execPath, [CLI, 'serve'], { env: { ...env, MEDIAPEER_ADMIN_USER: 'alex', MEDIAPEER_ADMIN_PASSWORD: PASSWORD }, stdio: ['ignore', 'pipe', 'ignore'] });
-  let out = '';
-  server.stdout.on('data', (chunk) => (out += chunk));
-  const exited = new Promise((resolve) => server.once('exit', resolve));
+  const env = { ...process.env, MEDIAPEER_DATA: dir };
+  // MEDIAPEER_ADMIN_BIND left out: serve's default.
+  const server = await spawnServe({ ...env, MEDIAPEER_ADMIN_BIND: undefined, MEDIAPEER_ADMIN_USER: 'alex', MEDIAPEER_ADMIN_PASSWORD: PASSWORD });
+  const { adminPort } = server;
   try {
-    await eventually(async () => (out.includes('admin page') ? true : undefined), 10_000);
-    assert.match(out, new RegExp(`admin page on http://0\\.0\\.0\\.0:${adminPort}`));
+    assert.match(server.output(), new RegExp(`admin page on http://0\\.0\\.0\\.0:${adminPort}`));
     const base = `http://127.0.0.1:${adminPort}`;
     assert.deepEqual(await (await fetch(`${base}/api/auth`)).json(), { state: 'login' });
     const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: 'alex', password: PASSWORD }) });
@@ -238,8 +235,7 @@ test('serve: the page listens on every address by default, MEDIAPEER_ADMIN_USER/
     const { stdout } = await run(process.execPath, [CLI, 'settings'], { env: { ...env, MEDIAPEER_ADMIN_URL: base } });
     assert.deepEqual(JSON.parse(stdout).access, { tailscaleOnly: false });
   } finally {
-    server.kill('SIGTERM');
-    await exited;
+    await server.stop();
     rmSync(dir, { recursive: true, force: true });
   }
   await assert.rejects(run(process.execPath, [CLI, 'serve'], { env: { ...env, MEDIAPEER_ADMIN_USER: 'alex', MEDIAPEER_ADMIN_PASSWORD: 'short' } }), (err: { code: number; stderr: string }) => {

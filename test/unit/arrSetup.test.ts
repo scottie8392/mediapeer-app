@@ -1,25 +1,25 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { format, promisify } from 'node:util';
+import { format } from 'node:util';
 import { arrConfig, savesOnArr, seedArr } from '../../src/arr.ts';
 import { arrCandidates, arrPlaces } from '../../src/arrSetup.ts';
 import { openStore } from '../../src/store.ts';
 import { startFakeArr } from '../fakes/arr.ts';
 import type { FakeArr } from '../fakes/arr.ts';
-import { eventually, freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
+import { freePort, spawnServe, startMediaPeer } from '../fakes/mediaPeer.ts';
 import type { Reply } from '../fakes/mediaPeer.ts';
 
 // docs/reference.md, "Radarr and Sonarr": Radarr and Sonarr set up from the page.
 
-const run = promisify(execFile);
-const CLI = new URL('../../src/cli.ts', import.meta.url).pathname;
+// Each test's folders, under the checkout's own data/ (git ignores it), not the system's temp folder: on Unraid /tmp
+// is RAM.
+const SCRATCH = process.env.MEDIAPEER_TEST_SCRATCH ?? new URL('../../data/test-scratch', import.meta.url).pathname;
+mkdirSync(SCRATCH, { recursive: true });
 
 async function scenario(work: (t: { alex: Awaited<ReturnType<typeof startMediaPeer>>; radarr: FakeArr; sonarr: FakeArr; saves: string; dir: string }) => Promise<void>) {
-  const dir = mkdtempSync(join(tmpdir(), 'mediapeer-arrsetup-'));
+  const dir = mkdtempSync(join(SCRATCH, 'mediapeer-arrsetup-'));
   const saves = join(dir, 'saves');
   mkdirSync(saves);
   const radarr = await startFakeArr('radarr', join(dir, 'movies'), {});
@@ -123,42 +123,30 @@ test('start-up settings fill in only a server the store lacks', async () => {
   assert.deepEqual(seedArr({}, { radarr: env, saveRootOnArr: '/saved' }), { radarr: env, saveRootOnArr: '/saved' });
   assert.deepEqual(seedArr({ sonarr: page, saveRootOnArr: '/mine' }, { radarr: env, sonarr: { url: 'http://x', key: 'y' }, saveRootOnArr: '/saved' }), { radarr: env, sonarr: page, saveRootOnArr: '/mine' });
 
-  const dir = mkdtempSync(join(tmpdir(), 'mediapeer-arrseed-'));
+  const dir = mkdtempSync(join(SCRATCH, 'mediapeer-arrseed-'));
   const store = openStore(dir);
   store.put({ arr: { sonarr: page } });
   store.close();
-  const adminPort = await freePort();
-  const server = spawn(process.execPath, [CLI, 'serve'], {
-    env: {
-      ...process.env,
-      MEDIAPEER_DATA: dir,
-      MEDIAPEER_BIND: '127.0.0.1',
-      MEDIAPEER_PORT: String(await freePort()),
-      MEDIAPEER_ADMIN_BIND: '127.0.0.1',
-      MEDIAPEER_ADMIN_PORT: String(adminPort),
-      MEDIAPEER_RADARR_URL: env.url,
-      MEDIAPEER_RADARR_KEY: env.key,
-      MEDIAPEER_SONARR_URL: 'http://other:8989',
-      MEDIAPEER_SONARR_KEY: 'from-env-too',
-    },
-    stdio: 'ignore',
+  const server = await spawnServe({
+    MEDIAPEER_DATA: dir,
+    MEDIAPEER_RADARR_URL: env.url,
+    MEDIAPEER_RADARR_KEY: env.key,
+    MEDIAPEER_SONARR_URL: 'http://other:8989',
+    MEDIAPEER_SONARR_KEY: 'from-env-too',
   });
-  const exited = new Promise((resolve) => server.once('exit', resolve));
   try {
-    const base = `http://127.0.0.1:${adminPort}`;
-    await eventually(() => fetch(base).then(() => true, () => undefined), 10_000);
     const token = readFileSync(join(dir, 'admin-token'), 'utf8');
-    const view = await (await fetch(`${base}/api/view`, { headers: { authorization: `Bearer ${token}` } })).json();
-    assert.deepEqual(view.arr, { radarr: { state: 'set-up', url: env.url }, sonarr: { state: 'set-up', url: page.url } });
+    const res = await fetch(`${server.adminUrl}/api/view`, { headers: { authorization: `Bearer ${token}` } });
+    const view = await res.json().catch(() => ({}));
+    assert.deepEqual(view.arr, { radarr: { state: 'set-up', url: env.url }, sonarr: { state: 'set-up', url: page.url } }, `HTTP ${res.status}; serve said:\n${server.output()}`);
   } finally {
-    server.kill('SIGTERM');
-    await exited;
+    await server.stop();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("MediaPeer finds where each app sees its folder in the media share, with GET calls only, and deletes its check file", async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mediapeer-arrfind-'));
+  const dir = mkdtempSync(join(SCRATCH, 'mediapeer-arrfind-'));
   const share = join(dir, 'media');
   mkdirSync(join(share, 'movies'), { recursive: true });
   mkdirSync(join(share, 'tv'), { recursive: true });

@@ -7,13 +7,15 @@ export const GOOGLE_SIGNUP = 'https://accounts.google.com/signup';
 export const TAILSCALE_SIGNUP = 'https://login.tailscale.com/start';
 export const TAILSCALE_KEYS = 'https://login.tailscale.com/admin/settings/keys';
 
-export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', opened: {}, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, chose: false, error: null });
+export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', check: null, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, chose: false, error: null });
 
 const job = (s) => running(s.view, 'group');
 const groupOf = (v) => v.group ?? null;
 const offersOf = (v) => v.groupOffers ?? [];
-// A suggested name for the group's Google account, from this MediaPeer's name.
+// A suggested Gmail address for the group's Google account (the part before @gmail.com), from this MediaPeer's name.
 export const suggestedEmail = (v) => `${String(v.me.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'our'}.mediapeer.group`;
+// The names to type in Google's First name and Last name boxes: the group's, never an address.
+export const GOOGLE_NAMES = { first: 'MediaPeer', last: 'Group' };
 
 // One line of what happened in the group, as everyone sees it.
 export function lineText(l) {
@@ -82,31 +84,66 @@ export function offersCard(s) {
 
 // --- Starting ---
 
-// The guided start (docs/groups.md, "Starting the group"): three sites open in new tabs; each step ticks itself when
-// the person comes back to this page; then one paste, and MediaPeer does the rest.
+// The start page's checks (docs/groups.md, "Starting the group"). The group's email counts once it is a whole address;
+// the token's check (POST /api/group/check, run by web/app.js as it is pasted) is the answer for this token and this
+// email, kept in g.check as { for: startKey(g), state: 'checking' | 'ok' | 'bad', login?, error? }.
+export const groupEmail = (g) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(g.email.trim()) ? g.email.trim() : '');
+export const startKey = (g) => `${g.token.trim()}\n${groupEmail(g).toLowerCase()}`;
+export function startChecks(g) {
+  const check = g.token.trim() && g.check?.for === startKey(g) ? g.check : null;
+  const google = Boolean(groupEmail(g) && g.password);
+  const token = check?.state === 'ok';
+  // A token Tailscale took is the proof the group's Tailscale account exists.
+  return { google, tailscale: token, token, check, ready: google && token };
+}
+
+const copyBtn = (text) => `<button type="button" class="btn slim" data-a="copy" data-text="${esc(text)}">Copy</button>`;
+
+// The guided start: each step has what the person types right where they make it, and a check only once MediaPeer has
+// confirmed it. Start the group is the one button, at the end, pressable when every step has its check.
 export function startPage(s) {
   const g = s.group;
   const v = s.view;
   const working = job(s);
   if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
   if (offersOf(v).length || groupOf(v)) return '';
-  const step = (n, key, title, body, link, label) => {
-    const done = g.opened[key];
-    return `<div class="gstep${done ? ' done' : ''}"><span class="ic ${done ? 'ok' : 'wait'}">${done ? '✓' : n}</span><div class="grow"><b>${title}</b><span class="mut">${body}</span>
-    <div class="btns"><a class="btn${done ? '' : ' pri'}" href="${link}" target="_blank" rel="noopener" data-a="group-open" data-step="${key}">${label} ↗</a></div></div></div>`;
-  };
-  const email = suggestedEmail(v);
+  const c = startChecks(g);
+  const step = (n, done, title, body, link, label) =>
+    `<div class="gstep${done ? ' done' : ''}"><span class="ic ${done ? 'ok' : 'wait'}" aria-label="${done ? 'Confirmed' : `Step ${n}`}">${done ? '✓' : n}</span><div class="grow"><b>${title}</b>
+    <div class="btns"><a class="btn${done ? '' : ' pri'}" href="${link}" target="_blank" rel="noopener">${label} ↗</a></div>${body}</div></div>`;
+  const address = suggestedEmail(v);
+  const email = groupEmail(g);
+  const name = (label, value) => `<div class="row"><span class="grow">${label}</span><code>${esc(value)}</code>${copyBtn(value)}</div>`;
+  const googleSays = c.google
+    ? check('ok', "Address and password in. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale.")
+    : g.email.trim() && !email
+      ? `<span class="bad">Type the whole address, such as ${esc(address)}@gmail.com.</span>`
+      : '';
+  const google = `<span class="mut">In Google's sign-up, type the group's name, not yours:</span>${name('First name', GOOGLE_NAMES.first)}${name('Last name', GOOGLE_NAMES.last)}
+    <span class="mut">When Google asks for an address, choose <b>Create your own Gmail address</b> and type:</span>${name('Address', address)}
+    <span class="mut">If it is taken, Google offers another. Type the address you ended up with here.</span>
+    <label class="lab" for="g-email">The group's Gmail address</label><input class="inp" id="g-email" type="email" data-g="email" value="${esc(g.email)}" autocomplete="off" spellcheck="false" placeholder="${esc(address)}@gmail.com">
+    <label class="lab" for="g-pass">Its password (kept on this server only)</label><input class="inp" id="g-pass" type="password" data-g="password" value="${esc(g.password)}" autocomplete="new-password">${googleSays}`;
+  const tailscale = `<span class="mut">Choose <b>Sign up with Google</b> and pick ${email ? `<b>${esc(email)}</b>` : 'the account you just made'}.</span>${c.tailscale ? check('ok', 'Confirmed: the token from this account works.') : '<span class="mut">This ticks when the token in step 3 checks out.</span>'}`;
+  const tokenSays = !g.token.trim()
+    ? '<span class="mut">MediaPeer checks it with Tailscale as soon as you paste it, and changes nothing there until you press Start the group.</span>'
+    : !c.check
+      ? `<div class="btns"><button type="button" class="btn" data-a="group-check">Check the token</button></div>`
+      : c.check.state === 'checking'
+        ? `<div class="run" role="status"><span>Checking the token with Tailscale…</span><span class="bar busy" role="img" aria-label="Checking"><i></i></span></div>`
+        : c.check.state === 'ok'
+          ? check('ok', `Tailscale took the token. The account has no devices of its own${c.check.login ? `, and it is <b>${esc(c.check.login)}</b>, the group's Google account.` : `. Tailscale did not show which Google account made it: be sure it was ${email ? `<b>${esc(email)}</b>` : "the group's"}.`}`)
+          : `<div class="badbox" role="alert"><span>${esc(c.check.error)}</span><div class="btns"><button type="button" class="btn" data-a="group-check">Check again</button></div></div>`;
+  const token = `<span class="mut">Press <b>Generate access token…</b>, set it to expire in 1 day, press <b>Generate</b>, then <b>Copy</b>, and paste it here.</span>
+    <label class="lab" for="g-token">The access token</label><input class="inp" id="g-token" data-g="token" value="${esc(g.token)}" autocomplete="off" spellcheck="false" placeholder="tskey-api-…">${tokenSays}`;
   return `<div class="card"><p class="mut"><b>Only start a group if nobody you know has one.</b> If a friend already uses MediaPeer, ask them for an invite instead.</p>
-  <p class="mut">A group needs its own Tailscale account, made once, that belongs to the group and not to you. Then nobody's leaving breaks it. It is free for up to 50 servers.</p>
-  ${step(1, 'google', 'Make a Google account for the group', `Suggested name: <code>${esc(email)}</code> <button type="button" class="btn slim" data-a="copy" data-text="${esc(email)}">Copy</button><br>Keep its password: MediaPeer keeps it too, on this server only.`, GOOGLE_SIGNUP, 'Open Google sign-up')}
-  ${step(2, 'tailscale', 'Sign up to Tailscale with it', 'Choose <b>Sign up with Google</b> and pick the account you just made.', TAILSCALE_SIGNUP, 'Open Tailscale sign-up')}
-  ${step(3, 'keys', 'Make an access token', 'Press <b>Generate access token…</b>, set it to expire in 1 day, press <b>Generate</b>, then <b>Copy</b>.', TAILSCALE_KEYS, 'Open Tailscale keys')}
+  <p class="mut">A group needs its own Google and Tailscale accounts, made once, that belong to the group and not to you. Then nobody's leaving breaks it. Tailscale is free for up to 50 servers.</p>
   <form class="stack" data-form="group-start">
-  <label class="lab" for="g-token">4. Paste the access token here</label><input class="inp" id="g-token" data-g="token" value="${esc(g.token)}" autocomplete="off" spellcheck="false" placeholder="tskey-api-…">
-  <label class="lab" for="g-email">The group's Google email</label><input class="inp" id="g-email" data-g="email" value="${esc(g.email)}" autocomplete="off" placeholder="${esc(email)}@gmail.com">
-  <label class="lab" for="g-pass">Its password (kept on this server only)</label><input class="inp" id="g-pass" type="password" data-g="password" value="${esc(g.password)}" autocomplete="new-password">
-  <span class="mut">MediaPeer sets up the group's network with the token, then forgets it. You can delete the token in Tailscale afterwards.</span>
-  ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-start', 'Start the group', 'Starting…', `type="submit"${g.token.trim() ? '' : ' disabled'}`)}</div></form></div>`;
+  ${step(1, c.google, 'Make a Google account for the group', google, GOOGLE_SIGNUP, 'Open Google sign-up')}
+  ${step(2, c.tailscale, 'Sign up to Tailscale with it', tailscale, TAILSCALE_SIGNUP, 'Open Tailscale sign-up')}
+  ${step(3, c.token, 'Make an access token', token, TAILSCALE_KEYS, 'Open Tailscale keys')}
+  <span class="mut">${c.ready ? 'Every step is checked.' : 'Start the group works once every step has its check.'} MediaPeer sets up the group's network with the token, then forgets it. You can delete the token in Tailscale afterwards.</span>
+  ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-start', 'Start the group', 'Starting…', `type="submit"${c.ready ? '' : ' disabled'}`)}</div></form></div>`;
 }
 
 // --- Sharing: the group ---

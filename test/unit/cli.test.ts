@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { authenticate } from '../../src/mediaserver.ts';
 import { LIBS, rawMovie, startFakeMediaServer } from '../fakes/mediaServer.ts';
-import { eventually, freePort, startMediaPeer } from '../fakes/mediaPeer.ts';
+import { eventually, spawnServe, startMediaPeer } from '../fakes/mediaPeer.ts';
 import type { ServerKind } from '../../src/domain.ts';
 import { openStore } from '../../src/store.ts';
 
@@ -157,27 +157,13 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
   test(`${kind}: MEDIAPEER_SERVICE_USER names the user setup makes, and a hand-made mediapeer user is left alone`, async () => {
     const own = await startFakeMediaServer({ kind, libraries: [LIBS.movies], items: [] });
     const dir = mkdtempSync(join(tmpdir(), 'mediapeer-cli-'));
-    const adminPort = await freePort();
-    const adminUrl = `http://127.0.0.1:${adminPort}`;
-    const server = spawn(process.execPath, [CLI, 'serve'], {
-      env: {
-        ...process.env,
-        MEDIAPEER_DATA: join(dir, 'data'),
-        MEDIAPEER_BIND: '127.0.0.1',
-        MEDIAPEER_PORT: String(await freePort()),
-        MEDIAPEER_ADMIN_BIND: '127.0.0.1',
-        MEDIAPEER_ADMIN_PORT: String(adminPort),
-        MEDIAPEER_SERVICE_USER: 'mediapeer-test',
-      },
-      stdio: 'ignore',
-    });
-    const exited = new Promise((resolve) => server.once('exit', resolve));
+    const server = await spawnServe({ MEDIAPEER_DATA: join(dir, 'data'), MEDIAPEER_SERVICE_USER: 'mediapeer-test' });
+    const { adminUrl } = server;
     try {
       const sam = { Id: 'e'.repeat(32), Name: 'mediapeer', password: 'sam-pw', Policy: { IsHidden: true, EnableAllFolders: true } };
       own.users.push(sam);
       const before = structuredClone(sam);
       writeFileSync(join(dir, 'key'), own.apiKey);
-      await eventually(() => fetch(adminUrl).then(() => true, () => undefined));
 
       const { stdout } = await run(process.execPath, [CLI, 'setup', '--kind', kind, '--url', own.url, '--admin-key-file', join(dir, 'key'), '--share', LIBS.movies.itemId], {
         env: { ...process.env, MEDIAPEER_ADMIN_URL: adminUrl, MEDIAPEER_DATA: join(dir, 'data') },
@@ -192,8 +178,7 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
       assert.deepEqual(own.writes().filter((w) => JSON.stringify(w).includes(sam.Id)), [], 'no write names the hand-made user');
       assert.ok(await authenticate(own, 'mediapeer', 'sam-pw'), 'Sam still signs in');
     } finally {
-      server.kill('SIGTERM');
-      await exited;
+      await server.stop();
       rmSync(dir, { recursive: true, force: true });
       await own.close();
     }
@@ -218,24 +203,14 @@ test('a save folder inside the pointer folder is refused; one set after write mo
   assert.equal((await first.call('POST', '/api/write-mode', { movieLibraryId: LIBS.movies.itemId, tvLibraryId: LIBS.shows.itemId })).status, 200);
   await first.close();
 
-  const adminPort = await freePort();
-  const adminUrl = `http://127.0.0.1:${adminPort}`;
-  const server = spawn(process.execPath, [CLI, 'serve'], {
-    env: {
-      ...process.env,
-      MEDIAPEER_DATA: data,
-      MEDIAPEER_BIND: '127.0.0.1',
-      MEDIAPEER_PORT: String(await freePort()),
-      MEDIAPEER_ADMIN_BIND: '127.0.0.1',
-      MEDIAPEER_ADMIN_PORT: String(adminPort),
-      MEDIAPEER_POINTER_ROOT: pointers.root,
-      MEDIAPEER_POINTER_ROOT_ON_SERVER: pointers.rootOnServer,
-      MEDIAPEER_SAVE_ROOT: join(dir, 'saved'),
-      MEDIAPEER_SAVE_ROOT_ON_SERVER: '/data/saved',
-    },
-    stdio: 'ignore',
+  const server = await spawnServe({
+    MEDIAPEER_DATA: data,
+    MEDIAPEER_POINTER_ROOT: pointers.root,
+    MEDIAPEER_POINTER_ROOT_ON_SERVER: pointers.rootOnServer,
+    MEDIAPEER_SAVE_ROOT: join(dir, 'saved'),
+    MEDIAPEER_SAVE_ROOT_ON_SERVER: '/data/saved',
   });
-  const exited = new Promise((resolve) => server.once('exit', resolve));
+  const { adminUrl } = server;
   const cli = (...args: string[]) => run(process.execPath, [CLI, ...args], { env: { ...process.env, MEDIAPEER_ADMIN_URL: adminUrl, MEDIAPEER_DATA: data } });
   try {
     await eventually(async () => (own.locations.get(LIBS.shows.itemId)!.includes('/data/saved/TV') ? true : undefined));
@@ -250,8 +225,7 @@ test('a save folder inside the pointer folder is refused; one set after write mo
       return true;
     });
   } finally {
-    server.kill('SIGTERM');
-    await exited;
+    await server.stop();
     rmSync(dir, { recursive: true, force: true });
     await own.close();
   }
@@ -276,29 +250,16 @@ test('a media share that is not a full path is refused; at each start MediaPeer 
 
   // The fix in the Docker form: the share MediaPeer has is now one the server sees, and saving the form restarts it.
   own.mounts.set('/media', share);
-  const adminPort = await freePort();
-  const env = {
-    ...process.env,
-    MEDIAPEER_DATA: data,
-    MEDIAPEER_BIND: '127.0.0.1',
-    MEDIAPEER_PORT: String(await freePort()),
-    MEDIAPEER_ADMIN_BIND: '127.0.0.1',
-    MEDIAPEER_ADMIN_PORT: String(adminPort),
-    MEDIAPEER_MEDIA_ROOT: share,
-  };
-  const server = spawn(process.execPath, [CLI, 'serve'], { env, stdio: 'ignore' });
-  const exited = new Promise((resolve) => server.once('exit', resolve));
-  const adminUrl = `http://127.0.0.1:${adminPort}`;
+  const server = await spawnServe({ MEDIAPEER_DATA: data, MEDIAPEER_MEDIA_ROOT: share });
+  const { adminUrl } = server;
   const cli = (...args: string[]) => run(process.execPath, [CLI, ...args], { env: { ...process.env, MEDIAPEER_ADMIN_URL: adminUrl, MEDIAPEER_DATA: data } });
   try {
-    await eventually(async () => (await fetch(adminUrl).then(() => true).catch(() => undefined)));
     const hooked = JSON.parse((await cli('write-mode', '--movies', LIBS.movies.itemId, '--tv', LIBS.shows.itemId)).stdout);
     assert.equal(hooked.writeMode.state, 'writing');
     assert.deepEqual(own.locations.get(LIBS.movies.itemId), ['/media/Movies', '/media/mediapeer/titles/Movies', '/media/mediapeer/saved/Movies']);
     assert.deepEqual(JSON.parse((await cli('folders-check')).stdout), { state: 'found' });
   } finally {
-    server.kill('SIGTERM');
-    await exited;
+    await server.stop();
   }
 
   // Another share in the Docker form, which the server sees at another path: the next start finds the new path.
@@ -306,13 +267,11 @@ test('a media share that is not a full path is refused; at each start MediaPeer 
   own.locations.set(LIBS.shows.itemId, ['/data/Shows']);
   own.mounts.clear();
   own.mounts.set('/data', share);
-  const again = spawn(process.execPath, [CLI, 'serve'], { env: { ...env, MEDIAPEER_ADMIN_PORT: String(await freePort()), MEDIAPEER_PORT: String(await freePort()) }, stdio: 'ignore' });
-  const stopped = new Promise((resolve) => again.once('exit', resolve));
+  const again = await spawnServe({ MEDIAPEER_DATA: data, MEDIAPEER_MEDIA_ROOT: share });
   try {
     await eventually(async () => (own.locations.get(LIBS.movies.itemId)!.includes('/data/mediapeer/titles/Movies') ? true : undefined));
   } finally {
-    again.kill('SIGTERM');
-    await stopped;
+    await again.stop();
     const store = openStore(data);
     assert.deepEqual(store.get('folders'), { state: 'found', rootOnServer: '/data' });
     store.close();

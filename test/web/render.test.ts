@@ -2008,10 +2008,45 @@ describe('a group (docs/groups.md)', () => {
     assert.match(start, /Open Google sign-up .* Open Tailscale sign-up .* Open Tailscale keys/);
   });
 
-  test('a step of the start page ticks itself once the person came back from it', () => {
-    const { html } = page(STATES['group-setup']!(), 'home', (s) => Object.assign(g(s), { mode: 'start', opened: { google: true } }));
-    assert.match(html, /<div class="gstep done">.*Make a Google account/);
-    assert.doesNotMatch(html, /<div class="gstep done">[^]*Sign up to Tailscale with it[^]*<div class="gstep done">/);
+  // Each step holds what the person types, and its check means MediaPeer confirmed it (web/group.js, startChecks).
+  test("the start page: what to type sits in its step, and a step's check means MediaPeer confirmed it", () => {
+    const TOKEN = 'tskey-api-kAbc-123';
+    const EMAIL = 'sam.mediapeer.group@gmail.com';
+    const start = (g2: Record<string, unknown>) => page(STATES['group-setup']!(), 'home', (s) => Object.assign(g(s), { mode: 'start', ...g2 })).html;
+    const done = (html: string) => [...html.matchAll(/<div class="gstep( done)?">/g)].map((m) => Boolean(m[1]));
+    const startOn = (html: string) => !/<button[^>]*type="submit" disabled[^>]*>Start the group/.test(html);
+    const key = (email: string) => `${TOKEN}\n${email}`;
+
+    const empty = start({});
+    const words = text(empty);
+    assert.match(words, /type the group's name, not yours: First name MediaPeer Copy Last name Group Copy When Google asks for an address, choose Create your own Gmail address and type: Address (\S+)\.mediapeer\.group Copy If it is taken, Google offers another\. Type the address you ended up with here\. The group's Gmail address Its password/);
+    assert.ok(empty.indexOf('id="g-email"') < empty.indexOf('Sign up to Tailscale with it'), "the group's email is in step 1");
+    assert.ok(empty.indexOf('id="g-pass"') < empty.indexOf('Sign up to Tailscale with it'), 'its password too');
+    assert.ok(empty.indexOf('id="g-token"') > empty.indexOf('Make an access token') && empty.indexOf('id="g-token"') < empty.indexOf('Start the group'), 'the token is in step 3');
+    assert.equal((empty.match(/data-form="group-start"/g) ?? []).length, 1, 'one form, one Start');
+    assert.deepEqual([done(empty), startOn(empty)], [[false, false, false], false]);
+
+    assert.match(text(start({ email: 'sam.mediapeer.group' })), /Type the whole address, such as/);
+    const google = start({ email: EMAIL, password: 'pw' });
+    assert.deepEqual([done(google), startOn(google)], [[true, false, false], false], 'step 1 needs a whole address and a password');
+    assert.match(text(google), /Address and password in\. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale\./);
+    assert.deepEqual(done(start({ email: EMAIL })), [false, false, false], 'no password, no check');
+
+    const checking = start({ email: EMAIL, password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'checking' } });
+    assert.match(text(checking), /Checking the token with Tailscale…/);
+    assert.deepEqual([done(checking), startOn(checking)], [[true, false, false], false]);
+
+    const good = start({ email: EMAIL, password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'ok', login: EMAIL } });
+    assert.deepEqual([done(good), startOn(good)], [[true, true, true], true]);
+    assert.match(text(good), new RegExp(`Confirmed: the token from this account works\\..*Tailscale took the token\\. The account has no devices of its own, and it is ${EMAIL.replaceAll('.', '\\.')} ?, the group's Google account\\.`));
+    assert.match(text(start({ email: EMAIL, password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'ok', login: null } })), /Tailscale did not show which Google account made it: be sure it was sam\.mediapeer\.group@gmail\.com ?\./);
+    const stale = start({ email: 'other.mediapeer.group@gmail.com', password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'ok', login: EMAIL } });
+    assert.deepEqual([done(stale), startOn(stale)], [[true, false, false], false], 'a check of another email counts for nothing');
+    assert.deepEqual(done(start({ email: EMAIL, password: '', token: TOKEN, check: { for: key(EMAIL), state: 'ok', login: EMAIL } })), [false, true, true]);
+
+    const bad = start({ email: EMAIL, password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'bad', error: 'This Tailscale account already has your own devices. Use a new account made for the group. MediaPeer changed nothing in it.' } });
+    assert.deepEqual([done(bad), startOn(bad)], [[true, false, false], false]);
+    assert.match(text(bad), /This Tailscale account already has your own devices\. Use a new account made for the group\. MediaPeer changed nothing in it\. Check again/);
   });
 
   test('the join screen says what joining shares, with whom, and that leaving is open', () => {

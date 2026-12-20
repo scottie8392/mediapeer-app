@@ -703,6 +703,11 @@ function post(session: Session, state: string, path: string, body: unknown, late
         v.titles = { ...t, movies: t.movies - gone.titles.movies, shows: t.shows - gone.titles.shows, episodes: t.episodes - gone.titles.episodes };
       });
     }
+    // The start page's token check: a token with "bad" in it is an account with devices of its own, one with "slow" in it
+    // waits (see the server below).
+    case 'group/check':
+      if (String(b.token).includes('bad')) return fail(502, 'This Tailscale account already has your own devices. Use a new account made for the group. MediaPeer changed nothing in it.');
+      return ok({ login: typeof b.email === 'string' ? b.email : null });
     case 'group/preview':
       return ok({ group: "Alex's group", by: 'Alex', members: ['Alex', 'Sam'], rejoin: false, outside: [] });
     case 'group/invite':
@@ -946,7 +951,7 @@ export function startFixture(port = 0, defaultState = process.env.MP_FIXTURE_STA
         if (!contentType?.startsWith('application/json')) return sendJson(res, fail(415, 'Send JSON.'));
         if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return sendJson(res, fail(403, 'Wrong origin.'));
         // A check of the link takes seconds, so its steps show while it runs (MP_FIXTURE_LINK_MS).
-        const slow = ['pair/redeem', 'link/check'].includes(path.slice(4)) ? Number(process.env.MP_FIXTURE_LINK_MS ?? 150) : 150;
+        const slow = ['pair/redeem', 'link/check'].includes(path.slice(4)) ? Number(process.env.MP_FIXTURE_LINK_MS ?? 150) : path === 'api/group/check' && JSON.stringify(body).includes('slow') ? 60_000 : 150;
         await new Promise((r) => setTimeout(r, slow));
         const reply = post(session, state, path.slice(4), body, /respond-async/.test(String(req.headers.prefer ?? '')));
         if (reply.status === 202) res.setHeader('preference-applied', 'respond-async');

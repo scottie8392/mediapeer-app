@@ -64,7 +64,19 @@ test('a pair moves into a group with no pointer changed; a new member joins; adm
   const refused = await alex.call('POST', '/api/group/start', { token: 'tskey-api-wrong-000' });
   assert.equal(refused.status, 502);
   assert.equal(alex.store.get('group'), null, 'a refused token starts nothing');
-  const started = await alex.call('POST', '/api/group/start', { token: api.apiToken, email: 'alexs.mediapeer.group@example.com', password: 'kept-here' });
+  // The start page's check of the pasted token: read-only, and the account's login must be the group's email.
+  const email = 'alexs.mediapeer.group@example.com';
+  const reads = api.calls.length;
+  assert.deepEqual((await alex.call('POST', '/api/group/check', { token: api.apiToken, email })).body, { login: null }, 'Tailscale did not show the login');
+  api.owner = 'alex@example.com';
+  const other = await alex.call('POST', '/api/group/check', { token: api.apiToken, email });
+  assert.deepEqual([other.status, other.body.error.split('.')[0]], [502, 'This Tailscale account is alex@example']);
+  assert.equal((await alex.call('POST', '/api/group/start', { token: api.apiToken, email, password: 'kept-here' })).status, 502, 'Start checks the same');
+  api.owner = email;
+  assert.deepEqual((await alex.call('POST', '/api/group/check', { token: api.apiToken, email })).body, { login: email });
+  assert.deepEqual([...new Set(api.calls.slice(reads).map((c) => c.method))], ['GET'], 'checks only read');
+  assert.equal(alex.store.get('group'), null);
+  const started = await alex.call('POST', '/api/group/start', { token: api.apiToken, email, password: 'kept-here' });
   assert.equal(started.status, 200, JSON.stringify(started.body));
   assert.deepEqual(started.body, { offered: ['Sam'], notReached: [] });
   assert.equal(alexTs.calls.filter((c) => c.startsWith('join ')).length, 1);

@@ -263,7 +263,18 @@ describe('every press answers within 5 s, and long work shows its progress', { s
 
     // A group: Alex starts it, Sam takes the offer, Riley joins by invite, then leaves.
     const inGroup = (v: any) => v.group !== null;
-    await alex.press('group', 'Start the group', '/api/group/start', { token: api.apiToken, email: 'alexs.mediapeer.group@example.com', password: 'only-on-admin-boxes' }, { later: 'group', done: inGroup });
+    // The start page checks the token as it is pasted (no press): a bad one, a Tailscale that does not answer, the good one.
+    const email = 'alexs.mediapeer.group@example.com';
+    api.owner = email;
+    const bad = await alex.press('group', 'Token check (a bad token)', '/api/group/check', { token: 'tskey-api-wrong-000', email });
+    assert.match(`${bad.status} ${bad.body.error}`, /^502 Tailscale did not take that access token/);
+    api.delayMs = 8_000;
+    const stuck = await alex.press('group', 'Token check (Tailscale not answering)', '/api/group/check', { token: api.apiToken, email });
+    api.delayMs = 0;
+    assert.match(`${stuck.status} ${stuck.body.error}`, /^502 Tailscale did not answer in time/);
+    const good = await alex.press('group', 'Token check (the good token)', '/api/group/check', { token: api.apiToken, email });
+    assert.deepEqual([good.status, good.body], [200, { login: email }]);
+    await alex.press('group', 'Start the group', '/api/group/start', { token: api.apiToken, email, password: 'only-on-admin-boxes' }, { later: 'group', done: inGroup });
     const offer = await until("Sam's offer", async () => (await sam.view()).groupOffers[0]);
     await sam.press('group', 'Join the group (offer)', '/api/group/join', { from: offer.from, consent: true }, { later: 'group', done: inGroup });
     const invite = (await alex.press('group', 'Invite someone', '/api/group/invite')).body.code;

@@ -154,5 +154,6 @@ dialog::backdrop{background:rgb(0 0 0 / .6);overflow:hidden;overscroll-behavior:
  .row select.pick{flex:1 1 100%;width:100%}
 }
 /* A group (web/group.js): the start page's steps, each ticking itself when done. */
-.gstep{display:flex;align-items:flex-start;gap:12px;margin:14px 0}.gstep .grow>b,.gstep .grow>.mut{display:block}.gstep .grow>.mut{margin-top:2px}.gstep .btns{margin-top:8px}
-.gstep.done .grow>b{color:var(--mut)}
+.gstep{display:flex;align-items:flex-start;gap:12px;margin:14px 0}.gstep>.grow>b,.gstep>.grow>.mut{display:block}.gstep .btns{margin-top:8px}
+.gstep.done>.grow>b{color:var(--mut)}
+.gstep>.grow{display:flex;flex-direction:column;gap:8px;min-width:0}.gstep .btns{margin-top:0}.gstep .row{min-height:44px}.gstep .row code{font-weight:600}

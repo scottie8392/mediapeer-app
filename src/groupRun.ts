@@ -21,7 +21,7 @@ import {
   verifyText,
 } from './group.ts';
 import type { EventBody, Group, GroupCode, GroupEvent, GroupSecret, Identity, Member, Roster } from './group.ts';
-import { mintKey, removeDevice, setUpNetwork, TAILSCALE_API } from './groupNet.ts';
+import { checkAccount, mintKey, removeDevice, setUpNetwork, TAILSCALE_API } from './groupNet.ts';
 import { BadRequest, NotFound } from './http.ts';
 import type { Config, Handler, Loop } from './http.ts';
 import { NotReady } from './hookup.ts';
@@ -327,12 +327,23 @@ async function joinNow(deps: Deps, text: string, code: GroupCode, report: Report
 // The press of Start the group (docs/groups.md, "Starting the group"): MediaPeer writes the rules and makes the OAuth
 // client with the API access token made in the group's new Tailscale network, keeps only the client, and forgets the
 // token. A token that cannot do it is told at once, on the form; the rest runs as the group job (start).
-export async function setUp(deps: Deps, token: string): Promise<GroupSecret> {
-  const { store, config } = deps;
+export async function setUp(deps: Deps, token: string, email?: string): Promise<GroupSecret> {
+  mayStart(deps);
+  return setUpNetwork(apiBase(deps.config), token, deps.config.peerPort, email);
+}
+
+// The start page's check of a pasted token, before Start the group: read-only (checkAccount), and within CHECK_MS so
+// the page answers within 5 s (test/integration/presses.test.ts).
+export const CHECK_MS = 4_000;
+export async function check(deps: Deps, token: string, email?: string): Promise<{ login: string | null }> {
+  mayStart(deps);
+  return checkAccount(apiBase(deps.config), token, email, CHECK_MS);
+}
+
+function mayStart({ store, config }: Deps): void {
   if (store.get('group')) throw new NotReady('You are already in a group.');
   if (store.get('groupOffers').length > 0) throw new NotReady('A friend has invited you to a group. Join it instead of starting a second one.');
   node(config);
-  return setUpNetwork(apiBase(config), token, config.peerPort);
 }
 
 // Each friend connected by code is offered an invite over the link they have today, all at once, before this machine

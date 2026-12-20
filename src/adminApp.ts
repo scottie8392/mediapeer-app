@@ -387,8 +387,15 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       if (typeof token !== 'string' || (email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
         throw new BadRequest('Send {"token": "tskey-api-...", "email"?: "...", "password"?: "..."}.');
       }
-      const secret = await groups.setUp(groupDeps, token);
+      const secret = await groups.setUp(groupDeps, token, email?.trim() || undefined);
       return longWork(prefer, 'group', (report) => groups.start(groupDeps, { secret, email, password }, report), (r) => r);
+    },
+
+    // The start page's look at a pasted token (GET calls to Tailscale only): {"login": "..." | null}, or why not.
+    'POST /api/group/check': async ({ body }) => {
+      const { token, email } = isRecord(body) ? body : {};
+      if (typeof token !== 'string' || (email !== undefined && typeof email !== 'string')) throw new BadRequest('Send {"token": "tskey-api-...", "email"?: "..."}.');
+      return { status: 200, json: await groups.check(groupDeps, token, email?.trim() || undefined) };
     },
 
     'POST /api/group/invite': async () => ({ status: 200, json: await groups.invite(groupDeps) }),

@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -23,6 +24,39 @@ export async function freePort(): Promise<number> {
   const { port } = probe.address() as AddressInfo;
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   return port;
+}
+
+const CLI = new URL('../../src/cli.ts', import.meta.url).pathname;
+
+// `mediapeer serve` in its own process. freePort's port is free only at the moment it is asked: in the suite (8 files
+// at once, each opening servers and connections) another process can take it before serve binds it. serve then stops
+// with EADDRINUSE, after its other port already answers, and a wait for "the port answers" can be answered by the
+// other process. So ready means serve printed both of its own "on http://...:<port>" lines; a serve that lost a port
+// that way starts again on two new ones; anything else fails with what serve printed.
+export async function spawnServe(env: Record<string, string | undefined>, ms = 30_000) {
+  for (let attempt = 1; ; attempt++) {
+    const port = await freePort();
+    const adminPort = await freePort();
+    const child = spawn(process.execPath, [CLI, 'serve'], {
+      // A variable given as undefined is left out: serve's own default.
+      env: Object.fromEntries(Object.entries({ ...process.env, MEDIAPEER_BIND: '127.0.0.1', MEDIAPEER_ADMIN_BIND: '127.0.0.1', ...env, MEDIAPEER_PORT: String(port), MEDIAPEER_ADMIN_PORT: String(adminPort) }).filter(([, v]) => v !== undefined)),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout.on('data', (c) => (output += c));
+    child.stderr.on('data', (c) => (output += c));
+    const exited = new Promise<void>((resolve) => child.once('exit', (code, signal) => resolve(void (output += `[serve exited: ${code ?? signal}]\n`))));
+    const up = () => new RegExp(`media server on http://\\S+:${port}\\b`).test(output) && new RegExp(`admin page on http://\\S+:${adminPort}\\b`).test(output);
+    for (const end = Date.now() + ms; !up() && child.exitCode === null && child.signalCode === null && Date.now() < end; ) await new Promise((resolve) => setTimeout(resolve, 25));
+    const stop = async () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+      await exited;
+    };
+    if (up()) return { port, adminPort, adminUrl: `http://127.0.0.1:${adminPort}`, output: () => output, stop };
+    await stop();
+    if (attempt < 3 && output.includes('EADDRINUSE')) continue;
+    throw new Error(`mediapeer serve did not start (try ${attempt}); it said:\n${output}`);
+  }
 }
 
 export type Reply = { status: number; body: any; headers: Headers };

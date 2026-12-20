@@ -1,4 +1,4 @@
-import { blankGroup } from './group.js';
+import { blankGroup, groupEmail, startKey } from './group.js';
 import { blankFeedback, feedbackDialog, feedbackFoot, feedbackIssue, feedbackReady } from './feedback.js';
 import { releaseDialog, releaseTarget } from './kept.js';
 import { libraryResults, seasonDialog, sortsFor } from './library.js';
@@ -490,6 +490,35 @@ function groupJob(key, path, body, doneText) {
   });
 }
 
+// The start page's token check (web/group.js, startChecks): read-only, run CHECK_AFTER_MS after the token or the group's
+// email last changed, and kept only while both are still what it checked. It shows Checking at once.
+const CHECK_AFTER_MS = 400;
+let checkTimer;
+function startEdited() {
+  clearTimeout(checkTimer);
+  const g = s.group;
+  const key = startKey(g);
+  if (!g.token.trim()) return void (g.check = null);
+  if (g.check?.for === key) return;
+  g.check = { for: key, state: 'checking' };
+  checkTimer = setTimeout(() => checkToken(key), CHECK_AFTER_MS);
+}
+
+async function checkToken(key) {
+  if (startKey(s.group) !== key) return;
+  s.group.check = { for: key, state: 'checking' };
+  render();
+  let answer;
+  try {
+    answer = { state: 'ok', login: (await api('api/group/check', { token: s.group.token.trim(), email: groupEmail(s.group) || undefined })).login };
+  } catch (e) {
+    answer = { state: 'bad', error: e.message };
+  }
+  if (startKey(s.group) !== key) return;
+  s.group.check = { for: key, ...answer };
+  render();
+}
+
 // A group call whose error shows in the group's card.
 function groupCall(key, work) {
   return run(key, async () => {
@@ -511,8 +540,8 @@ const groupActions = {
   'group-offer-join': (el) => groupJob('group-join', 'api/group/join', { from: el.dataset.from, consent: true }, "You're in the group. Nothing in your libraries changed."),
   'group-offer-decline': (el) => groupCall('group-decline', () => api('api/group/offers/decline', { from: el.dataset.from })),
   // The link opens in a new tab by itself; the step ticks when the person comes back to this page.
-  'group-open': (el) => void (s.group.pendingStep = el.dataset.step),
-  'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: s.group.email.trim() || undefined, password: s.group.password || undefined }, 'Your group is ready. MediaPeer forgot the access token: you can delete it in Tailscale.'),
+  'group-check': () => checkToken(startKey(s.group)),
+  'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: groupEmail(s.group), password: s.group.password }, 'Your group is ready. MediaPeer forgot the access token: you can delete it in Tailscale.'),
   'group-invite': () => groupCall('group-invite', async () => (s.group.invite = await api('api/group/invite', {}))),
   'group-invite-close': () => (s.group.invite = null),
   'group-remove-ask': async (el) => {
@@ -1003,8 +1032,11 @@ document.addEventListener('input', (e) => {
     renderResults();
   } else if (el.dataset.g !== undefined) {
     s.group[el.dataset.g] = el.value;
-    // A token pasted in full is enough: the button needs no extra look.
-    if (el.dataset.g === 'token') render();
+    // On the start page each field's check shows as it is typed.
+    if (el.closest('[data-form="group-start"]')) {
+      startEdited();
+      render();
+    }
   } else if (el.dataset.w && el.tagName === 'INPUT') {
     s.wiz[el.dataset.w] = el.value;
   } else if (el.dataset.c) {
@@ -1042,14 +1074,6 @@ $('feedback').addEventListener('close', () => {
 $('release').addEventListener('close', () => {
   s.releasing = null;
   s.releaseError = null;
-  render();
-});
-
-// Back from a site the group's start page opened: that step is done (web/group.js, startPage).
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible' || !s.group.pendingStep) return;
-  s.group.opened = { ...s.group.opened, [s.group.pendingStep]: true };
-  s.group.pendingStep = null;
   render();
 });
 

@@ -72,6 +72,20 @@ async function countFiles(store: Store, gaps: Gap[], report: Report): Promise<Fi
   return files;
 }
 
+// One file count at a time: a press while the early count (trashTick, a new Radarr or Sonarr) still runs follows
+// that count and its progress instead of starting a second one.
+let counting: { done: Promise<Files>; hear: Set<Report> } | undefined;
+function countOnce(store: Store, gaps: Gap[], report: Report): Promise<Files> {
+  if (counting) {
+    counting.hear.add(report);
+    return counting.done;
+  }
+  const hear = new Set<Report>([report]);
+  const done = countFiles(store, gaps, (p) => hear.forEach((r) => r(p))).finally(() => (counting = undefined));
+  counting = { done, hear };
+  return done;
+}
+
 // Reads each app's profiles and stores what keeps them from the minimum. files: count the files the block would
 // replace too (a press, or a new Radarr or Sonarr); the timer's check keeps the last count.
 export async function checkTrash(store: Store, report: Report = () => undefined, { files = false }: { files?: boolean } = {}): Promise<TrashCheck> {
@@ -92,7 +106,7 @@ export async function checkTrash(store: Store, report: Report = () => undefined,
     }
   }
   const back = gaps.some((g) => g.kind === 'format' && `${g.which}:${g.profileId}` in t.snapshots);
-  const counted = files && !apps.some((a) => a.error) ? await countFiles(store, gaps, report) : t.check?.files;
+  const counted = files && !apps.some((a) => a.error) ? await countOnce(store, gaps, report) : t.check?.files;
   const check: TrashCheck = { at: new Date().toISOString(), apps, gaps, own, back, ...(counted && { files: counted }) };
   put(store, { check });
   return check;
@@ -101,8 +115,8 @@ export async function checkTrash(store: Store, report: Report = () => undefined,
 // The one press: every gap closed in every profile. The formats missing are made first; each profile is kept as it
 // was before its first change. Then each app runs its own "search all cutoff unmet", once (trashTick follows it).
 export async function applyTrash(store: Store, report: Report): Promise<TrashCheck> {
-  report({ step: 'checking' });
-  await checkTrash(store, report, { files: true });
+  // The profiles only: the files were counted before (early, in the background) and Fix it must not wait for them.
+  await checkTrash(store, report);
   for (const [which, server] of servers(store)) {
     const first = await readApp(store, which, server);
     const missing = blockFor(which).filter((b) => !first.formats.some((f) => f.name === b.format.name));
@@ -188,7 +202,11 @@ export async function removeAllTrash(store: Store, report: Report = () => undefi
 export async function trashTick(store: Store, now = Date.now()): Promise<void> {
   if (servers(store).length === 0) return;
   const at = trashOf(store).check?.at;
+  // The first tick after start-up (or after an upgrade to this version) counts the files too, so the Quality check
+  // has its numbers before anyone opens it.
+  // It runs on its own: the sync does not wait for it.
   if (!at || now - Date.parse(at) >= RECHECK_MS) await checkTrash(store);
+  if (!trashOf(store).check?.files) void checkTrash(store, undefined, { files: true }).catch(() => undefined);
   for (const [which, server] of servers(store)) {
     const search = trashOf(store).searches?.[which];
     if (!search || search.endedAt) continue;

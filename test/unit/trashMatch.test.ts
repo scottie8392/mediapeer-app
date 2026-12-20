@@ -189,3 +189,22 @@ test("the TRaSH client's fence: only the block's formats, known profiles, format
   refused('POST', '/api/v3/command', { name: 'MoviesSearch', movieIds: [12] });
   refused('POST', '/api/v3/command', { name: 'RenameFiles', files: [1] });
 });
+
+test('the files are counted early, in the background, by the first tick; Fix it does not count them again', async () => {
+  const { store, radarr } = await setup(MEMBER);
+  await trashTick(store);
+  for (let i = 0; i < 100 && !store.get('trash')?.check?.files; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(store.get('trash')!.check!.files, 'counted before anyone opens the Quality check');
+  const before = radarr.requests.filter((r) => r.path === '/api/v3/movie').length;
+  await applyTrash(store, () => undefined);
+  assert.equal(radarr.requests.filter((r) => r.path === '/api/v3/movie').length, before, 'Fix it reads no files');
+  assert.ok(store.get('trash')!.check!.files, 'the count is kept');
+});
+
+test('a press while the early count runs follows it instead of starting a second count', async () => {
+  const { store, radarr } = await setup(MEMBER);
+  const steps: string[] = [];
+  await Promise.all([checkTrash(store, undefined, { files: true }), checkTrash(store, (p) => steps.push(p.step), { files: true })]);
+  assert.equal(radarr.requests.filter((r) => r.path === '/api/v3/movie').length, 1, 'one count');
+  assert.ok(steps.includes('reading'), 'the press shows the running count');
+});

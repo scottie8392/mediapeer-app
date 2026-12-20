@@ -6,6 +6,12 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.15] - 2026-12-20
+
+### Changed
+
+- The Quality check counts your files in the background as soon as MediaPeer starts or Radarr or Sonarr is connected, so its numbers are ready when you open it. Fix it no longer counts them again: it updates the profiles and starts the search in seconds.
+
 ## [0.5.0-beta.14] - 2026-12-19
 
 ### Added
@@ -208,7 +214,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...HEAD
+[0.5.0-beta.15]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...v0.5.0-beta.15
 [0.5.0-beta.14]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.13...v0.5.0-beta.14
 [0.5.0-beta.13]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.12...v0.5.0-beta.13
 [0.5.0-beta.12]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.11...v0.5.0-beta.12

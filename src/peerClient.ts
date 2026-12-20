@@ -1,7 +1,7 @@
 import { request } from 'node:http';
 import { Readable } from 'node:stream';
 import { isContainer, isRecord, pickIds } from './domain.ts';
-import type { Catalog, Details, Episode, Friend, Movie, Show } from './domain.ts';
+import type { Catalog, CopyFacts, Details, Episode, Friend, Movie, NotShared, Quality, Show } from './domain.ts';
 
 // Every call this MediaPeer makes to the friend's MediaPeer, with the token the friend gave at pairing, and the parse of
 // what it answers. Pairing itself (pairing.ts) is the one call without a token.
@@ -101,7 +101,16 @@ export function parseCatalog(raw: unknown): Catalog {
     movies: raw.movies.flatMap((m) => parseMovie(m) ?? []),
     episodes: raw.episodes.flatMap((e) => parseEpisode(e) ?? []),
     shows: Array.isArray(raw.shows) ? raw.shows.flatMap((s) => parseShow(s) ?? []) : [],
+    ...(Array.isArray(raw.belowBar) && { belowBar: raw.belowBar.slice(0, BELOW_BAR).flatMap((b) => parseNotShared(b) ?? []) }),
   };
+}
+
+const BELOW_BAR = 5_000;
+
+function parseNotShared(b: unknown): NotShared | undefined {
+  if (!isRecord(b) || typeof b.key !== 'string' || !/^(movie|episode):/.test(b.key) || b.key.length > 200) return undefined;
+  if (typeof b.title !== 'string' || b.title.length > 300 || typeof b.why !== 'string' || b.why.length > 200) return undefined;
+  return { key: b.key, title: b.title, why: b.why };
 }
 
 function parseShow(s: unknown): Show | undefined {
@@ -132,6 +141,7 @@ function parseMovie(m: unknown): Movie | undefined {
     isDisc: m.isDisc === true,
     sizeBytes: typeof m.sizeBytes === 'number' && m.sizeBytes >= 0 ? m.sizeBytes : undefined,
     container: isContainer(m.container) ? m.container : undefined,
+    ...parseQuality(m),
     ...parseDetails(m),
   };
 }
@@ -159,7 +169,27 @@ function parseEpisode(e: unknown): Episode | undefined {
     isDisc: e.isDisc === true,
     ...(typeof e.sizeBytes === 'number' && e.sizeBytes >= 0 && { sizeBytes: e.sizeBytes }),
     container: isContainer(e.container) ? e.container : undefined,
+    ...parseQuality(e),
   };
+}
+
+// A copy's quality (domain.ts, Quality), as a friend's MediaPeer from 0.5.0-beta.14 on sends it; each fact that is not
+// the right shape is left out.
+function parseQuality(raw: Record<string, unknown>): Pick<CopyFacts, 'quality' | 'sharedAnyway' | 'lowerQuality'> {
+  const q = isRecord(raw.quality) ? raw.quality : undefined;
+  const count = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1e7 ? v : undefined);
+  const quality: Quality = {};
+  if (q) {
+    if (typeof q.release === 'string' && q.release !== '' && q.release.length <= 300) quality.release = q.release;
+    if (typeof q.codec === 'string' && /^[a-z0-9_]{1,20}$/.test(q.codec)) quality.codec = q.codec;
+    if (typeof q.hdr === 'boolean') quality.hdr = q.hdr;
+    if (typeof q.released === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(q.released)) quality.released = q.released;
+    for (const key of ['width', 'height', 'videoKbps', 'minutes'] as const) {
+      const n = count(q[key]);
+      if (n !== undefined) quality[key] = n;
+    }
+  }
+  return { ...(Object.keys(quality).length > 0 && { quality }), ...(raw.sharedAnyway === true && { sharedAnyway: true }), ...(raw.lowerQuality === true && { lowerQuality: true }) };
 }
 
 const text = (v: unknown) => (typeof v === 'string' ? v : undefined);

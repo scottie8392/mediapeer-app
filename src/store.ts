@@ -1,3 +1,5 @@
+import { NO_TRASH } from './trashMatch.ts';
+import type { TrashState } from './trashMatch.ts';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
@@ -7,6 +9,7 @@ import type { ArrSettings } from './arr.ts';
 import type { Access, Login, Session } from './auth.ts';
 import type { PointerChange } from './pointers.ts';
 import type { Group } from './group.ts';
+import type { BelowBar } from './quality.ts';
 import type { GroupLogin, GroupOffer } from './groupRun.ts';
 import type { Ask, Carry, Catalog, DryRun, Fill, FolderCheck, Friend, FriendId, Invite, PointerRecord, ProtectedTitle, ProtectSettings, Release, Removed, SaveRecord, SaveSettings, ScanDue, Setup, SyncResult, WriteMode } from './domain.ts';
 
@@ -38,6 +41,12 @@ export type State = {
   groupInvites: Invite[];
   groupOffers: GroupOffer[];
   groupLogin: GroupLogin | null;
+  // The quality bar (quality.ts): the titles you share although they are below it, by key; and the copies it hid
+  // from your friends at the last sync.
+  sharedAnyway: string[];
+  belowBar?: BelowBar[];
+  // The TRaSH minimum in Radarr and Sonarr (trashMatch.ts): the last check, and what MediaPeer changed, to put back.
+  trash: TrashState;
   // The host the admin page was first opened at by someone logged in (adminApp.ts): the play base's default.
   playHost?: string;
 };
@@ -60,6 +69,8 @@ const DEFAULTS: Partial<State> = {
   groupInvites: [],
   groupOffers: [],
   groupLogin: null,
+  sharedAnyway: [],
+  trash: NO_TRASH,
 };
 
 // Records kept one per title, by item key.

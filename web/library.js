@@ -1,5 +1,6 @@
 // The friends' library: search, filters, sort, the poster grid and the season dialog. With several friends, a From
 // filter and each title's friends on its tile (GET /api/library: friends, and each title's from).
+import { notSharedLines } from './quality.js';
 import { andList, busyBtn, bytes, canSave, cap, diskPicture, esc, fmt, friendName, measured, nameOf, pill, plural, poster, serverLabel, several, whoseHtml } from './ui.js';
 
 const FAMILY = new Set(['G', 'PG', 'TV-Y', 'TV-Y7', 'TV-Y7-FV', 'TV-G', 'TV-PG']);
@@ -71,7 +72,7 @@ export function library(s) {
   const hi = s.welcome
     ? `<div class="okbox hi"><div class="head"><span class="grow"><h2>You're all set: these are now in your ${sv}</h2><span>${plural(v.titles.movies, 'movie')} and ${plural(v.titles.shows, 'show')} from ${f}, ready to play from your TV, phone or browser. Here's the newest. Have a look around.</span></span><button class="q" data-a="welcome-close" aria-label="Close">✕</button></div></div>`
     : '';
-  const head = `${hi}<h1>${cap(whoseHtml(v))} library</h1><p class="sub">What ${f} ${several(v) ? 'have' : 'has'} and you don't. It already plays in your ${sv}. Save one to keep your own copy.</p>${roomCard(v)}`;
+  const head = `${hi}<h1>${cap(whoseHtml(v))} library</h1><p class="sub">What ${f} ${several(v) ? 'have' : 'has'} and you don't. It already plays in your ${sv}. Save one to keep your own copy.</p>${notSharedLines(s)}${roomCard(v)}`;
   if (!s.library) return `<div class="scr">${head}<p class="mut">Loading ${fs} titles…</p></div>`;
   const lib = s.library;
   const fl = s.filters;
@@ -110,8 +111,9 @@ export function libraryResults(s) {
 
 const COPY_BADGE = { none: 'Plays now', queued: 'Waiting to copy', copying: 'Copying', 'waiting-space': 'Waiting for space', failed: 'Copy failed', saved: '✓ Saved', 'handed-over': '✓ Saved' };
 
+// The tile's line: year, rating, genre, and Lower quality for an older x265 re-encode (docs/reference.md, "Quality bar").
 function meta(t, extra) {
-  return [t.year, t.rating !== undefined ? `★ ${t.rating.toFixed(1)}` : '', t.genres?.[0] ? esc(t.genres[0]) : '', extra].filter(Boolean).join(' · ');
+  return [t.year, t.rating !== undefined ? `★ ${t.rating.toFixed(1)}` : '', t.genres?.[0] ? esc(t.genres[0]) : '', extra, t.lowerQuality ? 'Lower quality' : ''].filter(Boolean).join(' · ');
 }
 
 function art(s, key, title, badge) {

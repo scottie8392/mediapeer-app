@@ -164,7 +164,8 @@ test('a title Radarr already has a file for keeps its file and the saved copy st
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { handoff: false } })).status, 200);
     await savedAndScanned(t);
     assert.equal((await t.sync()).handoff, undefined, 'turned off');
-    assert.equal(t.radarr!.requests.length, 0);
+    // Only the TRaSH minimum's check reads Radarr's settings (trashRun.ts).
+    assert.deepEqual(t.radarr!.requests.filter((r) => !/^\/api\/v3\/(qualityprofile|customformat|notification)$/.test(r.path) || r.method !== 'GET'), []);
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { handoff: true } })).status, 200);
     await t.sync(); // turning it on starts a sync of its own; this one follows it
     assert.deepEqual(t.alex.store.get('lastSync')?.handoff, undefined, 'nothing left to hand over');

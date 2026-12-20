@@ -172,6 +172,14 @@ At the end of **Drive space**, **Held twice** says how many titles your group ho
 - **Recently removed** lists the copies that went back to streaming in the last 30 days, and why: **Watched**, **Removed after 30 days without playing**, **Let go with Stream instead** or **Un-hearted**. A show's episodes fold into one row, or show on the show's own card while some of it is still kept.
 - A copy under way shows a bar with how much has arrived, its speed and the time left, such as **Copying: 43%, 2.1 GB of 4.8 GB · 11.4 MB/s · 4 min left**. A show's card adds up its episodes being copied, and Home's **Saved for you** adds up every copy, such as **Copying 11 titles: 2 done · 2.6 GB of about 17.2 GB**. A copy still waiting counts as a typical size, so the total says "about". The bars move by themselves and are still there after a reload.
 
+## Quality
+
+Your group shares only good copies, by the [TRaSH Guides](https://trash-guides.info/) standard. A copy from a known low-quality group is never shown to your friends or saved. An x265 re-encode of a title released in 2016 or later waits for a better copy; an older one, or one your Radarr or Sonarr searched for and found nothing better, is shared with a **Lower quality** tag. Old and SD copies, such as a DVD rip of an old show, still count. Nothing on your server changes: your copy stays yours.
+
+- Under **Quality check** (on **Sharing**, on **Home** while a title is held back, and in setup) you see which of your titles won't be shared and why. **Share anyway** shares one all the same.
+- **Quality check**: if you use Radarr or Sonarr, one **Fix it** sets them up the same way before you join or start a group: low-quality groups, raw disc copies and 3D never come in, and an x265 re-encode comes in only when nothing better exists and is swapped when a better copy appears. Before you press, it says what it found in plain words and how many of your files are below the group's quality; the exact changes open under "What stays the same". Then Radarr and Sonarr each search for better copies once. Scores you set on purpose stay unless you choose Block. **Undo** any profile in Settings, or **Remove everything MediaPeer added**. It works with Recyclarr and Notifiarr, though their next sync can undo it; MediaPeer then tells you.
+- Your friends see a quiet line on their library page, such as **2 titles from Sam aren't shared: below TRaSH quality**, which opens to the titles. When another member has a good copy, it says whose copy they get instead.
+
 ## More friends
 
 ### Invite someone

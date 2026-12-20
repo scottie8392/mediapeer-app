@@ -57,6 +57,15 @@ export function jobText(s, kind, progress) {
       waiting: 'Waiting for MediaPeer to finish what it is doing…',
       reaching: `Reaching your friend's MediaPeer through Tailscale${done ? ` · try ${fmt(done + 1)}` : ''}…`,
     },
+    trash: {
+      waiting: 'Waiting for MediaPeer to finish what it is doing…',
+      checking: 'Reading your Radarr and Sonarr profiles…',
+      reading: total ? counted('Counting the files in your shows') : 'Counting the files of your movies…',
+      formats: counted("Adding TRaSH's Unwanted formats"),
+      blocking: counted('Blocking below-TRaSH copies in your profiles'),
+      undoing: total ? counted('Putting your profiles back') : 'Putting your profiles back…',
+      searching: 'Asking Radarr and Sonarr to search for better copies…',
+    },
     remove: {
       waiting: 'Waiting for the sync under way…',
       removing: counted(`Taking ${gone} titles out`),

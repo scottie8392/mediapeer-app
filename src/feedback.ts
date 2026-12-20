@@ -132,7 +132,7 @@ const STATE_WORDS = new Set(
     'needs-server', 'linked', 'emby', 'jellyfin', 'unpaired', 'code-issued', 'paired', 'dry-run', 'writing', 'movie', 'episode', 'show', 'hearted',
     'watching', 'queued', 'copying', 'waiting-space', 'failed', 'saved', 'removing', 'handed-over', 'kept', 'protected', 'manual', 'forever',
     'friend-lost', 'file-changed', 'save', 'ask', 'open', 'yes', 'done', 'expired', 'folder-added', 'files-changed', 'radarr', 'sonarr', 'owned',
-    'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'tmdb', 'tvdb', 'imdb', 'unknown', 'movies', 'tvshows', 'mixed',
+    'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'below-bar', 'tmdb', 'tvdb', 'imdb', 'unknown', 'movies', 'tvshows', 'mixed',
     'watched', 'unplayed', 'stream-instead', 'unhearted', 'asked',
   ],
 );

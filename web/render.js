@@ -36,6 +36,8 @@ export function initialState() {
     posters: posterLoader(),
     place: null,
     open: new Set(),
+    // The Quality check's Fix it was pressed: its second screen shows until Continue (quality.js).
+    trashFixed: false,
     confirmUnhook: false,
     welcome: false,
     busy: null,

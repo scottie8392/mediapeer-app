@@ -1,3 +1,4 @@
+import type { TrashView } from './trashRun.ts';
 import type { Job, JobKind, Progress } from './jobs.ts';
 import type { ArrServer, ArrSettings } from './arr.ts';
 import { titleOf } from './asks.ts';
@@ -16,11 +17,16 @@ import { NOT_LINKED } from './sync.ts';
 // What the admin page shows, as GET /api/view and GET /api/library answer it (docs/screens.md).
 
 import type { GroupView, OfferView } from './groupRun.ts';
+import type { BelowBar, FriendBelowBar } from './quality.ts';
 
 export type View = {
   // The group this MediaPeer is in, and invites from friends connected by code (groupRun.ts): added by GET /api/view.
   group?: GroupView | null;
   groupOffers?: OfferView[];
+  // The quality bar (quality.ts): your copies it hides from your friends, as of the last sync; null before the first.
+  // Added by GET /api/view.
+  // fromFriends: what each friend's MediaPeer did not share for its quality, and whose copy you get instead.
+  quality?: { hidden: BelowBar[] | null; fromFriends: FriendBelowBar[]; trash?: TrashView };
   me: { name: string };
   server: { state: 'needs-server' } | { state: 'linked'; kind: ServerKind; url: string; sharedLibraryIds: string[] };
   // In the order they were connected. online is null until a sync has asked that friend; titles counts the titles
@@ -108,6 +114,8 @@ export type LibMovie = {
   officialRating?: string;
   copy: Copy;
   from: FriendId[];
+  // An older x265 re-encode, the best copy the group has (quality.ts): tagged Lower quality.
+  lowerQuality?: true;
 };
 
 // seasons: the episodes you lack, per season. added: the newest episode's date.
@@ -122,6 +130,8 @@ export type LibShow = {
   officialRating?: string;
   savedEpisodes: number;
   from: FriendId[];
+  // Some of its episodes are older x265 re-encodes: tagged Lower quality.
+  lowerQuality?: true;
 };
 
 type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
@@ -353,20 +363,21 @@ export function buildLibrary(friends: Pick<Friend, 'id' | 'name'>[], pointers: P
   const details = new Map<string, Show>();
   for (const show of catalogs.flatMap((c) => c.shows ?? [])) for (const key of showKeys(show)) if (!details.has(key)) details.set(key, show);
   const movies: LibMovie[] = [];
-  const shows = new Map<string, { title: string; year?: number; added: string; seasons: Map<number, number>; saved: number; from: Set<FriendId> }>();
+  const shows = new Map<string, { title: string; year?: number; added: string; seasons: Map<number, number>; saved: number; from: Set<FriendId>; lower?: true }>();
   // A pointer's sources are in the friends' order already; a show gathers its episodes' and is put in that order.
   const order = new Map(friends.map((f, i) => [f.id, i]));
   const inOrder = (ids: Iterable<FriendId>) => [...ids].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
   for (const { itemKey, item, sources } of pointers) {
     if (item.kind === 'movie') {
-      movies.push({ key: itemKey, title: item.title, ...(item.year !== undefined && { year: item.year }), added: item.dateAdded, ...movieDetails(item), copy: copies.get(itemKey) ?? 'none', from: sources.map((s) => s.friend) });
+      movies.push({ key: itemKey, title: item.title, ...(item.year !== undefined && { year: item.year }), added: item.dateAdded, ...movieDetails(item), copy: copies.get(itemKey) ?? 'none', from: sources.map((s) => s.friend), ...(item.lowerQuality && { lowerQuality: true as const }) });
       continue;
     }
     const key = showKeyOf(itemKey);
-    const show = shows.get(key) ?? { title: item.series.title, year: item.series.year, added: item.dateAdded, seasons: new Map(), saved: 0, from: new Set() };
+    const show = shows.get(key) ?? { title: item.series.title, year: item.series.year, added: item.dateAdded, seasons: new Map<number, number>(), saved: 0, from: new Set<FriendId>(), lower: undefined as true | undefined };
     show.added = item.dateAdded > show.added ? item.dateAdded : show.added;
     show.seasons.set(item.season, (show.seasons.get(item.season) ?? 0) + 1);
     if (copies.has(itemKey)) show.saved++;
+    if (item.lowerQuality) show.lower = true;
     for (const s of sources) show.from.add(s.friend);
     shows.set(key, show);
   }
@@ -382,6 +393,7 @@ export function buildLibrary(friends: Pick<Friend, 'id' | 'name'>[], pointers: P
       ...showDetails(details.get(key)),
       savedEpisodes: s.saved,
       from: inOrder(s.from),
+      ...(s.lower && { lowerQuality: true as const }),
     })),
   };
 }

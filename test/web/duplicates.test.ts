@@ -84,7 +84,7 @@ describe('Settings, Drive space: the titles your group holds twice', () => {
     assert.match(open, /aria-expanded="true"><span class="fold">Hide the biggest/);
     const rows = [...group(open).matchAll(/<div class="row">([\s\S]*?)<\/div>/g)].map((m) => words(m[1]!).trim());
     assert.equal(rows.length, 20);
-    assert.deepEqual(rows.slice(0, 2), ['Monk (1992) · 9 episodes You, Alex 34.3 GB', 'Lost (1985) You, Alex, Riley 22 GB']);
+    assert.deepEqual(rows.slice(0, 2), ["Monk (1992) · 9 episodes You, Alex · best copy: Alex's 34.3 GB", 'Lost (1985) You, Alex, Riley 22 GB']);
     assert.ok(rows.some((r) => / Alex, Riley /.test(r) && !r.includes('You')), 'a title only friends hold names them alone');
     const unsized = settings(several(), heldTwice(BOTH, 14, { unknown: 4, partly: true }), ['twice']);
     assert.ok(words(unsized).includes('size unknown') && /at least \d/.test(words(group(unsized))), 'a copy of unknown size, with part of its space known or none');

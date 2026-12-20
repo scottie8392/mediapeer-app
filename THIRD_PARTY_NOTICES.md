@@ -2,6 +2,10 @@
 
 MediaPeer's own code is free software under the GNU AGPL, version 3 ([LICENSE](LICENSE)). The Docker image `ghcr.io/scottie8392/mediapeer` and the page also carry other people's software, each under its own license. The image holds this file in `/app/THIRD_PARTY_NOTICES.md`, next to `/app/LICENSE`.
 
+## TRaSH Guides custom formats
+
+`src/trash/` holds custom formats from the [TRaSH Guides](https://github.com/TRaSH-Guides/Guides) (`docs/json/<app>/cf/`), unchanged but for formatting, at the commit named in `src/trash/SOURCE.md`. They are used under the MIT license, copied in full in that file. Copyright (c) 2021 TRaSH.
+
 ## Tailscale 1.106.5
 
 The image holds the `tailscale` and `tailscaled` programs, unchanged, in `/usr/local/bin`. They come from Tailscale's official static build for `linux/amd64`, version 1.106.5, checked against the checksum Tailscale publishes. Their source is at <https://github.com/tailscale/tailscale/tree/v1.106.5>, under the BSD 3-Clause license below.

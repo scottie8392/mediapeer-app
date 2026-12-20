@@ -6,6 +6,14 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.14] - 2026-12-19
+
+### Added
+
+- A quality bar from the TRaSH Guides: a copy from a low-quality group, a raw disc copy or a 3D copy is not shown to your friends and is never saved. An x265 re-encode of a title released in 2016 or later waits for a better copy; an older one, or one your Radarr or Sonarr found nothing better for, is shared with a Lower quality tag. Old and SD copies still count. Under Quality check you see which of your titles won't be shared and why, and can press Share anyway on any of them. Your friends see a quiet count of what you held back, so no title goes missing without a reason.
+- Quality check: if you use Radarr or Sonarr, one Fix it press, needed before you join or start a group, sets up every profile so low-quality copies stop coming in and x265 re-encodes are taken only when nothing better exists, then has Radarr and Sonarr search once for better copies. It first says in plain words what it found and how many of your files are below the group's quality. Members already in a group see it on Home. Scores you set on purpose stay. Undo any profile, or Remove everything MediaPeer added. Works with Recyclarr and Notifiarr.
+- Best copy wins: when several of you have a title, everyone plays and saves the best copy (a straight download or disc over a re-encode, then the higher resolution, then the higher bit rate).
+
 ## [0.5.0-beta.13] - 2026-12-19
 
 ### Changed
@@ -200,7 +208,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.13...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...HEAD
+[0.5.0-beta.14]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.13...v0.5.0-beta.14
 [0.5.0-beta.13]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.12...v0.5.0-beta.13
 [0.5.0-beta.12]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.11...v0.5.0-beta.12
 [0.5.0-beta.11]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.10...v0.5.0-beta.11

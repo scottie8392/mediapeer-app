@@ -36,7 +36,18 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 // the age rating, such as "PG-13" or "TV-MA".
 export type Details = { genres?: string[]; rating?: number; officialRating?: string };
 
-export type Movie = Details & {
+// What a copy's file is, for the quality bar (quality.ts). release: the file's name without its extension, which
+// often still is the release name, such as "Heat.1995.1080p.BluRay.x264-GROUP". width and height: the picture's, in
+// pixels. codec: the video's, as the server names it, such as hevc, h264 or av1. hdr: HDR or Dolby Vision.
+// videoKbps: the video's bit rate. minutes: the running time. released: the day the title came out (a movie's
+// release, an episode's air date), YYYY-MM-DD. Each is absent when the server did not say.
+export type Quality = { release?: string; width?: number; height?: number; codec?: string; hdr?: boolean; videoKbps?: number; minutes?: number; released?: string };
+
+// quality: what the file is (above). sharedAnyway: below the quality bar, and shared by its owner all the same.
+// lowerQuality: an older x265 re-encode the bar shares, tagged Lower quality (quality.ts).
+export type CopyFacts = { sizeBytes?: number; container?: string; quality?: Quality; sharedAnyway?: true; lowerQuality?: true };
+
+export type Movie = Details & CopyFacts & {
   kind: 'movie';
   itemId: string;
   title: string;
@@ -44,8 +55,6 @@ export type Movie = Details & {
   ids: MovieIds;
   dateAdded: string;
   isDisc: boolean;
-  sizeBytes?: number;
-  container?: string;
 };
 
 export type Series = { title: string; year?: number; ids: SeriesIds };
@@ -53,7 +62,7 @@ export type Series = { title: string; year?: number; ids: SeriesIds };
 // A show's details, once per catalog rather than on each of its episodes. itemId is the series item, for its poster.
 export type Show = Series & Details & { itemId: string };
 
-export type Episode = {
+export type Episode = CopyFacts & {
   kind: 'episode';
   itemId: string;
   series: Series;
@@ -63,22 +72,25 @@ export type Episode = {
   title?: string;
   dateAdded: string;
   isDisc: boolean;
-  sizeBytes?: number;
-  container?: string;
 };
 
 export type Item = Movie | Episode;
 
 export type ServerInfo = { kind: ServerKind; name: string; version: string };
 
-// shows: the series of the episodes. Absent from a catalog read before step 4.
+// shows: the series of the episodes. Absent from a catalog read before step 4. belowBar: the titles the owner's
+// MediaPeer did not share for being below the quality bar (quality.ts), so friends see why they are missing.
 export type Catalog = {
   server: ServerInfo;
   takenAt: string;
   movies: Movie[];
   episodes: Episode[];
   shows?: Show[];
+  belowBar?: NotShared[];
 };
+
+// A title left out of a catalog for its quality: one of its keys, its name ("Heat (1995)", "Monk (2002) S01E02") and why.
+export type NotShared = { key: string; title: string; why: string };
 
 // A friend that has a pointer's title, with the item key that friend's server knows it by: two servers can know one
 // movie by different ids, such as one by TMDb and one by IMDb only.
@@ -99,7 +111,7 @@ export type WriteMode = { state: 'dry-run' } | { state: 'writing'; movieLibraryI
 // the folders it was asked to look in, longest first.
 export type FolderCheck = { state: 'unchecked'; error?: string } | { state: 'found'; rootOnServer: string } | { state: 'not-seen'; libraryPaths: string[]; tried: string[] };
 
-export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season'] as const;
+export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'below-bar'] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 export type Skip = { item: Item; reason: SkipReason };
 

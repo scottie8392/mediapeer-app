@@ -118,7 +118,7 @@ test('specials, disc images and items with no usable id are skipped with their r
   assert.deepEqual(r.counts, {
     movies: 0,
     episodes: 0,
-    skipped: { owned: 0, duplicate: 0, 'disc-image': 1, 'no-provider-id': 2, 'special-season': 1 },
+    skipped: { owned: 0, duplicate: 0, 'disc-image': 1, 'no-provider-id': 2, 'special-season': 1, 'below-bar': 0 },
   });
 });
 

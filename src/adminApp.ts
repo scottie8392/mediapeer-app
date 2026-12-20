@@ -7,6 +7,9 @@ import { episodePrefix, parseReleaseTarget, parseSaveTarget, parseServer, parseS
 import type { ServerLogin } from './adminParse.ts';
 import { arrConfig, getBackFrom } from './arr.ts';
 import { arrRoutes } from './arrRoutes.ts';
+import { qualityRoutes } from './qualityRoutes.ts';
+import { removeAllTrash, trashBlocksJoining, trashView } from './trashRun.ts';
+import { notShared } from './quality.ts';
 import { answerAsk } from './asks.ts';
 import { gate, startThrottle, viaTailscale } from './auth.ts';
 import type { Who } from './auth.ts';
@@ -64,6 +67,10 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
   };
   let removing: Friend | undefined;
   const groupDeps = { store, config, loop };
+  // Starting or joining a group waits for the TRaSH minimum when Radarr or Sonarr is connected.
+  const mustMeetTrash = async () => {
+    if (await trashBlocksJoining(store)) throw new NotReady('Finish the Quality check first: press Fix it, then join.');
+  };
   // An invite pasted ({code}), or the one a friend connected by code offered ({from: <friend id>}).
   const inviteOf = (body: unknown): string => {
     const { code, from } = isRecord(body) ? body : {};
@@ -246,7 +253,12 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
     'POST /api/unhook': async ({ prefer }) => {
       const pointers = folders.need('pointers');
-      return longWork(prefer, 'unhook', (report) => loop.serial(() => unhook(store, pointers, report)), (unhooked) => unhooked);
+      return longWork(prefer, 'unhook', (report) => loop.serial(async () => {
+        const unhooked = await unhook(store, pointers, report);
+        // Taking MediaPeer out puts Radarr and Sonarr back too; an app that does not answer keeps its record for Undo.
+        await removeAllTrash(store).catch(() => undefined);
+        return unhooked;
+      }), (unhooked) => unhooked);
     },
 
     'POST /api/titles/move': async ({ body, prefer }) => {
@@ -353,7 +365,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       });
       const ts = await tailscaleState();
       const { group, offers } = groups.groupView(store, ts, (id) => friendOnline(lastSync, id));
-      return { status: 200, json: { ...view, group, groupOffers: offers } };
+      return { status: 200, json: { ...view, group, groupOffers: offers, quality: { hidden: store.get('belowBar') ?? null, fromFriends: notShared(friends.map((f) => ({ ...f, catalog: store.friendCatalog(f.id) })), dryRun), trash: trashView(store) } } };
     },
 
     'GET /api/library': async () => ({
@@ -381,12 +393,14 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return { status: 200, json: { repo: config.feedbackRepo ?? FEEDBACK_REPO, details: feedbackDetails(store, { quickSeconds: config.quickSeconds ?? 0, extra }) } };
     },
 
-    // A group (docs/groups.md; groupRun.ts). Starting, joining, leaving, removing and moving run as the group job.
+    // A group (docs/groups.md; groupRun.ts). Starting or joining one needs the TRaSH minimum first, when Radarr or
+    // Sonarr is connected (docs/reference.md, "The TRaSH minimum"). Starting, joining, leaving, removing and moving run as the group job.
     'POST /api/group/start': async ({ body, prefer }) => {
       const { token, email, password } = isRecord(body) ? body : {};
       if (typeof token !== 'string' || (email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
         throw new BadRequest('Send {"token": "tskey-api-...", "email"?: "...", "password"?: "..."}.');
       }
+      await mustMeetTrash();
       const secret = await groups.setUp(groupDeps, token, email?.trim() || undefined);
       return longWork(prefer, 'group', (report) => groups.start(groupDeps, { secret, email, password }, report), (r) => r);
     },
@@ -408,6 +422,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       if (!isRecord(body) || body.consent !== true) throw new BadRequest('Send {"consent": true} with the invite: joining shares your ticked libraries with every member.');
       // An invite that cannot be used here is told at once; what follows runs behind the group the page shows.
       groups.preview(store, code);
+      await mustMeetTrash();
       return longWork(prefer, 'group', (report) => groups.join(groupDeps, code, report), (r) => r);
     },
 
@@ -420,7 +435,11 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
     'POST /api/group/leave': async ({ body, prefer }) => {
       const { handTo, withoutAdmin } = isRecord(body) ? body : {};
       const opts = { ...(typeof handTo === 'string' && { handTo: handTo as MemberId }), withoutAdmin: withoutAdmin === true };
-      return longWork(prefer, 'group', (report) => groups.leave(groupDeps, opts, report), (sync) => ({ left: true, sync }));
+      return longWork(prefer, 'group', async (report) => {
+        const sync = await groups.leave(groupDeps, opts, report);
+        await removeAllTrash(store).catch(() => undefined);
+        return sync;
+      }, (sync) => ({ left: true, sync }));
     },
 
     // What removing a member takes away, for its confirm: the same counts as removing a friend.
@@ -467,6 +486,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
 
     ...authRoutes(store, throttle),
     ...arrRoutes(store, config),
+    ...qualityRoutes(store, longWork),
   };
 
   const streamers: Record<string, Streamer> = {

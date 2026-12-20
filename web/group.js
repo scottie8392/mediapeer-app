@@ -1,5 +1,6 @@
 // A group (docs/groups.md): the first choice of setup (join one, or start one), the start page, the join screen with
 // its consent, an invite a friend offered, the members on Sharing, and the Group account card on Settings.
+import { fixStep, fixUp } from './quality.js';
 import { progressBlock, running } from './jobs.js';
 import { andList, busyBtn, check, day, esc, fmt, formError } from './ui.js';
 
@@ -32,6 +33,8 @@ export function lineText(l) {
 
 // Join first and by default: most people are invited. Start is for the one person whose friends have no group yet.
 export function groupChoice(s) {
+  // With Radarr or Sonarr connected, the TRaSH minimum comes first (quality.js).
+  if (fixUp(s)) return `<h1>Quality check</h1>${fixIntro(s)}${fixStep(s)}`;
   const g = s.group;
   const v = s.view;
   const offer = offersOf(v)[0];
@@ -43,6 +46,9 @@ export function groupChoice(s) {
   ${choice('start', 'Start a new group', 'Nobody I know has one yet.')}
   ${g.mode === 'start' ? startPage(s) : joinForm(s)}`;
 }
+
+// Above screen 1 only: why the Quality check stands before the group.
+const fixIntro = (s) => (s.trashFixed || running(s.view, 'trash') ? '' : '<p class="sub">Everyone in a group shares good copies. One fix first.</p>');
 
 // --- Joining ---
 
@@ -79,7 +85,8 @@ function offerBox(s, o) {
 
 export function offersCard(s) {
   const o = offersOf(s.view)[0];
-  return o && !groupOf(s.view) ? `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${offerBox(s, o)}</div>` : '';
+  if (!o || groupOf(s.view)) return '';
+  return `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${fixUp(s) ? `${fixIntro(s)}${fixStep(s)}` : offerBox(s, o)}</div>`;
 }
 
 // --- Starting ---

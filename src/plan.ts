@@ -1,9 +1,12 @@
 import { isId, SKIP_REASONS } from './domain.ts';
-import type { Catalog, DryRun, Episode, FriendId, Item, Movie, PointerPlan, PointerRecord, SeriesIds, Skip, SkipReason } from './domain.ts';
+import { compareCopies, isAnime, verdict } from './quality.ts';
+import type { Catalog, DryRun, Episode, FriendId, Item, Movie, PointerPlan, PointerRecord, SeriesIds, Skip, SkipReason, Source } from './domain.ts';
 
 // One pointer per title, whichever friends have it (docs/several-friends.md, "Which friend a title comes from").
 // friends: each friend's catalog, in the order they were connected. The first friend that has a title gives its
-// pointer; each later one is a source. recorded: the pointers written now. A title that has one keeps its path and
+// pointer's path; each later one is a source. Best copy wins (quality.ts, compareCopies): the sources are put best
+// copy first, the order plays and saves ask them in, and the pointer's item is the best copy; between copies as good,
+// the earlier friend's comes first. recorded: the pointers written now. A title that has one keeps its path and
 // item key, whichever friend has it now, so the server keeps its item, hearts and watch position. last: the plan
 // they were written from, which knows each one by every key its friends know the title by.
 export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }[], opts: { playBase: string; recorded?: PointerRecord[]; last?: DryRun }): DryRun {
@@ -17,6 +20,8 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
   }
   const base = opts.playBase.replace(/\/+$/, '');
   const pointers: PointerPlan[] = [];
+  // Each source's copy, to rank the sources once every friend's is in.
+  const copies = new Map<Source, Item>();
   const planned = new Map<string, PointerPlan>();
   const paths = new Set<string>();
   const skipped: Skip[] = [];
@@ -25,16 +30,19 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
 
   for (const { id, catalog } of friends) {
     const seen = new Set<string>();
+    const animeShows = new Set((catalog.shows ?? []).filter((s) => isAnime(s.genres)).flatMap(showKeys));
+    const anime = (item: Item) => (item.kind === 'movie' ? isAnime(item.genres) : showKeys(item.series).some((k) => animeShows.has(k)));
     const items = [...sortMovies(catalog.movies), ...sortEpisodes(catalog.episodes)];
     for (const item of items) {
       const keys = itemKeys(item);
-      const reason = skipReason(item, keys, owned, seen);
+      const reason = skipReason(item, keys, owned, seen) ?? (belowBar(item, anime(item)) ? 'below-bar' : undefined);
       if (reason) {
         if (!keys.some((k) => earlier.has(k))) skipped.push({ item, reason });
         continue;
       }
       for (const key of keys) seen.add(key);
-      const source = { friend: id, key: primaryKey(item) };
+      const source: Source = { friend: id, key: primaryKey(item) };
+      copies.set(source, item);
       const had = keys.map((k) => planned.get(k)).find((p) => p !== undefined);
       if (had) {
         had.sources.push(source);
@@ -56,6 +64,11 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
     for (const item of items) for (const key of itemKeys(item)) earlier.add(key);
   }
 
+  for (const p of pointers) {
+    if (p.sources.length < 2) continue;
+    p.sources.sort((a, b) => compareCopies(copies.get(a)!, copies.get(b)!));
+    p.item = copies.get(p.sources[0]!)!;
+  }
   pointers.sort((a, b) => compare(a.relPath, b.relPath));
   const skippedCounts = Object.fromEntries(SKIP_REASONS.map((r) => [r, 0])) as Record<SkipReason, number>;
   for (const s of skipped) skippedCounts[s.reason]++;
@@ -69,6 +82,10 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
     },
   };
 }
+
+// A copy below the quality bar that its owner did not share anyway (quality.ts). A friend's MediaPeer hides those
+// itself; this holds for one on an older version, or with an older copy of TRaSH's formats.
+const belowBar = (item: Item, anime: boolean) => item.quality !== undefined && !item.sharedAnyway && !item.lowerQuality && !verdict(item, { anime }).pass;
 
 function skipReason(item: Item, keys: string[], owned: Set<string>, seen: Set<string>): SkipReason | undefined {
   if (keys.length === 0) return 'no-provider-id';

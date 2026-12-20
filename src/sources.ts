@@ -34,7 +34,7 @@ function indexOf(plan: DryRun): Map<string, Source[]> {
 }
 
 // The friends to ask for a title by its key, each with the key that friend knows it by: the title's sources in the
-// order the friends were connected, with the friends that did not answer the last sync moved last. A title the plan
+// plan's order, best copy first (plan.ts), with the friends that did not answer the last sync moved last. A title the plan
 // does not know (no sync has planned yet) is asked of every friend by its own key.
 export function friendsFor(store: Pick<Store, 'get'>, key: string): Ask[] {
   const friends = store.get('friends');
@@ -43,9 +43,10 @@ export function friendsFor(store: Pick<Store, 'get'>, key: string): Ask[] {
   const rank = (s: Source) => friends.findIndex((f) => f.id === s.friend);
   const last = store.get('lastSync');
   const away = (s: Source) => (last?.friends[s.friend]?.ok === false ? 1 : 0);
+  const order = new Map(sources.map((s, i) => [s, i]));
   return [...sources]
     .filter((s) => rank(s) >= 0)
-    .sort((a, b) => away(a) - away(b) || rank(a) - rank(b))
+    .sort((a, b) => away(a) - away(b) || order.get(a)! - order.get(b)!)
     .map((s) => ({ friend: friends[rank(s)]!, key: s.key }));
 }
 

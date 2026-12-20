@@ -8,6 +8,7 @@ const WHY: Record<SkipReason, string> = {
   'disc-image': 'Disc image: does not play through a pointer',
   'no-provider-id': 'No TMDB, IMDb or TVDB id to match on',
   'special-season': 'Special (season 0): left out in v1',
+  'below-bar': 'Below TRaSH quality: a better copy is needed',
 };
 
 export function renderDryRunPage(title: string, rows: [string, string][], dryRun: DryRun): string {

@@ -14,7 +14,7 @@ import { markChanged, rescan, writePointers } from './hookup.ts';
 import type { PointerConfig } from './hookup.ts';
 import { copyKind, deleteCopy, fileOf, keepReasons, NO_ANSWER, planKeep, sameFile, saveFolder } from './keeper.ts';
 import type { FriendSays } from './keeper.ts';
-import { careClient, readOnlyClient, sizesIn, userDataClient } from './mediaserver.ts';
+import { careClient, readOnlyClient, factsIn, userDataClient } from './mediaserver.ts';
 import type { Placed } from './mediaserver.ts';
 import { fetchFriendCatalog, ForgotYou } from './peerClient.ts';
 import { dryRun, itemKeys } from './plan.ts';
@@ -22,14 +22,16 @@ import { applyReleases, careOf, countedUsers, fingerprint, protect, readCare, re
 import type { Care, CareRead, Held } from './protector.ts';
 import type { CareClient } from './mediaserver.ts';
 import { insideRoot, removeLeftovers } from './pointers.ts';
+import { searchedAt, trashTick } from './trashRun.ts';
+import { applyBar } from './quality.ts';
 import { pointerPathOf, queueSaves, retryDelay } from './saver.ts';
 import type { SaveConfig } from './saver.ts';
 import { anyFriendSays, askingFriends, keyFor } from './sources.ts';
 import type { Store } from './store.ts';
 
-// The file sizes a sync may look up on a Jellyfin server (mediaserver.ts, Sizes), in 40 calls: a big library's sizes
-// fill over its first syncs rather than hold the first one for minutes.
-const SIZE_LOOKUPS = 2_000;
+// The files a sync may look up for their size and quality (mediaserver.ts, Facts), in 40 calls: a big library's
+// facts fill over its first syncs rather than hold the first one for minutes.
+const FACT_LOOKUPS = 2_000;
 
 // A sync's outcome before setup and pairing: a state, not a failure.
 export const NOT_LINKED = 'Your media server is not linked yet.';
@@ -86,7 +88,7 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
     try {
       const client = readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: setup.apiKey });
       const roots = [pointers?.rootOnServer, saves?.rootOnServer].filter((r): r is string => r !== undefined);
-      const read = await client.ownCatalog(pointers?.rootOnServer, roots, { known: sizesIn(store.get('ownCatalog')), lookUpAtMost: SIZE_LOOKUPS });
+      const read = await client.ownCatalog(pointers?.rootOnServer, roots, { known: factsIn(store.get('ownCatalog')), lookUpAtMost: FACT_LOOKUPS });
       return { own: { ok: true }, ...read };
     } catch (err) {
       return { own: { ok: false, error: (err as Error).message } };
@@ -109,6 +111,10 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const own = read.own;
   const placed = read.placed;
   if (read.catalog) ownCatalog = read.catalog;
+  if (read.catalog && placed) recordBelowBar(store, read.catalog, placed);
+  // The TRaSH minimum read again now and then, and a few titles searched for a better copy (trashRun.ts). A Radarr or
+  // Sonarr that does not answer never holds up the sync.
+  if (run === 'full') await trashTick(store).catch(() => undefined);
 
   await breathe();
   // The copies already on their way out go only on the friend's yes this sync, and only when nothing keeps them now:
@@ -170,6 +176,15 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   result.tookMs = Date.now() - started;
   if (run === 'full') store.put({ lastSync: result });
   return result;
+}
+
+// Your copies below the quality bar (quality.ts), for your page: the server's catalog is what the libraries you share
+// hold (the service user sees only them), less MediaPeer's own copies, which passed the bar where they came from.
+function recordBelowBar(store: Store, catalog: Catalog, placed: Placed): void {
+  const ours = new Set(placed.values());
+  const yours = { ...catalog, movies: catalog.movies.filter((m) => !ours.has(m.itemId)), episodes: catalog.episodes.filter((e) => !ours.has(e.itemId)) };
+  const { hidden } = applyBar(yours, new Set(store.get('sharedAnyway')), searchedAt(store));
+  if (JSON.stringify(hidden) !== JSON.stringify(store.get('belowBar'))) store.put({ belowBar: hidden });
 }
 
 // Each long step of a sync over a big library (reading a catalog, planning, recording) holds the event loop for up to

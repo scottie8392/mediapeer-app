@@ -20,6 +20,14 @@ let toastTimer;
 // A failed call throws its plain message, with the status, any Retry-After seconds and the answer itself.
 // A 401 {login: true} means no session: the page switches to the login form. later: long work answers at once with
 // its job (src/jobs.ts), which the view then follows.
+// A TRaSH press: the job starts and answers at once; the page follows it in the view, and the card says when it is done.
+function trashJob(key, path, body) {
+  return run(key, async () => {
+    await api(path, body, true);
+    await refresh();
+  });
+}
+
 async function api(path, body, later = false) {
   let res;
   const headers = { 'content-type': 'application/json', ...(later && { prefer: 'respond-async' }) };
@@ -188,6 +196,12 @@ function load() {
   // Home says why a friend can't be reached, not only that the last sync could not: each checked once a visit.
   if (phase === 'app' && s.route === 'home') for (const f of s.view.friends) if (f.online === false && !s.links[f.id]) checkLink(f.id);
   if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
+  // The Quality check reads Radarr and Sonarr once when nothing has yet.
+  const trash = s.view.quality?.trash;
+  if (trash?.arrs.length && !trash.check && !running(s.view, 'trash') && !loading.has('trash-check') && !failed.has('trash-check')) {
+    loading.add('trash-check');
+    api('api/trash/check', {}, true).catch(() => failed.add('trash-check')).finally(() => refresh());
+  }
   if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
   if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
   if (phase === 'app' && s.route === 'settings' && s.view.friends.length) once('duplicates', 'api/duplicates');
@@ -587,6 +601,25 @@ const groupActions = {
 
 const actions = {
   ...groupActions,
+  'share-anyway': (el) =>
+    run(`share:${el.dataset.key}`, async () => {
+      const anyway = el.dataset.anyway === 'true';
+      await api('api/quality/share', { key: el.dataset.key, anyway });
+      toast(anyway ? 'Shared anyway. Your friends get it at their next sync.' : 'Hidden again from your friends at their next sync.');
+      await refresh();
+    }),
+  // The TRaSH minimum (quality.js): each press starts the trash job, followed in the view, or saves a choice.
+  'trash-check': () => trashJob('trash-check', 'api/trash/check', {}),
+  'trash-apply': () => ((s.trashFixed = true), trashJob('trash-apply', 'api/trash/apply', {})),
+  'trash-undo': (el) => trashJob(`trash-undo:${el.dataset.which}:${el.dataset.id}`, 'api/trash/undo', { which: el.dataset.which, id: Number(el.dataset.id) }),
+  'trash-remove-all': () => trashJob('trash-remove-all', 'api/trash/remove-all', {}),
+  // Screen 2 of the fix: Continue goes back to where the member was (joining, Home, setup).
+  'trash-fixed-ok': () => (s.trashFixed = false),
+  'trash-own': (el) =>
+    run(`trash-own:${el.dataset.key}:${el.dataset.block}`, async () => {
+      await api('api/trash/own', { key: el.dataset.key, block: el.dataset.block === 'true' });
+      await refresh();
+    }),
   next: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) + 1),
   back: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) - 1),
   pick: (el) => {

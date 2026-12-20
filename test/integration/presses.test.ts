@@ -260,8 +260,29 @@ describe('every press answers within 5 s, and long work shows its progress', { s
     assert.equal(add.status, 202, JSON.stringify(add.body));
     await alex.press('add', 'Continue (keep settings)', '/api/settings', { save: { mode: 'save', enabled: true } });
     await alex.press('add', 'Sync now', '/api/sync', {}, { later: 'sync' });
+    await alex.press('quality', 'Share anyway', '/api/quality/share', { key: 'movie:tmdb:603', anyway: true });
+    await alex.press('quality', 'Hide again', '/api/quality/share', { key: 'movie:tmdb:603', anyway: false });
 
-    // A group: Alex starts it, Sam takes the offer, Riley joins by invite, then leaves.
+    // The TRaSH minimum against a real Radarr 7: every press, then Radarr as it was, byte for byte.
+    const radarrGet = async (path: string) => (await fetch(`${stack.radarr.url}${path}`, { headers: { 'X-Api-Key': stack.radarr.apiKey } })).json();
+    const radarrBefore = { profiles: await radarrGet('/api/v3/qualityprofile'), formats: await radarrGet('/api/v3/customformat') };
+    const trashOf = async () => (await alex.view()).quality.trash;
+    await alex.press('quality', 'TRaSH: Check now', '/api/trash/check', {}, { later: 'trash' });
+    assert.ok((await trashOf()).check.gaps.length > 0, 'a fresh Radarr does not meet the TRaSH minimum');
+    await alex.press('quality', 'TRaSH: Fix it', '/api/trash/apply', {}, { later: 'trash' });
+    const applied = await trashOf();
+    assert.deepEqual(applied.check.gaps.filter((g: any) => g.which === 'radarr'), [], JSON.stringify(applied.check));
+    assert.ok(applied.changed.length > 0);
+    const [first] = applied.changed[0].split(':').slice(1).map(Number);
+    await alex.press('quality', 'TRaSH: Undo one profile', '/api/trash/undo', { which: 'radarr', id: first }, { later: 'trash' });
+    await alex.press('quality', 'TRaSH: Remove everything MediaPeer added', '/api/trash/remove-all', {}, { later: 'trash' });
+    assert.deepEqual({ profiles: await radarrGet('/api/v3/qualityprofile'), formats: await radarrGet('/api/v3/customformat') }, radarrBefore, 'Radarr is as it was');
+
+    // A group: with Radarr short of the TRaSH minimum, Alex can't start one until Fix it. Then Alex starts it, Sam
+    // takes the offer, Riley joins by invite, then leaves.
+    const refused = await alex.call('POST', '/api/group/start', { token: api.apiToken });
+    assert.deepEqual([refused.status, refused.body.error], [409, 'Finish the Quality check first: press Fix it, then join.']);
+    await alex.press('quality', 'TRaSH: Fix it (before the group)', '/api/trash/apply', {}, { later: 'trash' });
     const inGroup = (v: any) => v.group !== null;
     // The start page checks the token as it is pasted (no press): a bad one, a Tailscale that does not answer, the good one.
     const email = 'alexs.mediapeer.group@example.com';

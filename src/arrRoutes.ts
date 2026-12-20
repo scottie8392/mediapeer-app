@@ -2,6 +2,7 @@ import { ARR_NAME } from './arr.ts';
 import type { Which } from './arr.ts';
 import { posix } from 'node:path';
 import { arrCandidates, checkArr, findArr } from './arrSetup.ts';
+import { checkTrash } from './trashRun.ts';
 import type { Saves } from './arrSetup.ts';
 import { isRecord } from './domain.ts';
 import { BadRequest } from './http.ts';
@@ -43,6 +44,8 @@ export function arrRoutes(store: Store, config: Config): Record<string, Handler>
       if (!checked.ok) return { status: 400, json: 'tried' in checked ? { ...checked, inShare: saves !== undefined && 'probe' in saves && saves.under !== '' } : checked };
       const next = { ...store.get('arr'), [w]: checked.server };
       store.put({ arr: next });
+      // The TRaSH minimum is read from the new app's profiles in the background (trashRun.ts).
+      void checkTrash(store, undefined, { files: true }).catch(() => undefined);
       return { status: 200, json: { ok: true, arr: arrState(next[w]) } };
     },
 

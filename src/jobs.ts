@@ -3,15 +3,17 @@
 // while one runs joins it, so pressing a button twice never runs the work twice. GET /api/view carries the latest job
 // of each kind, so a page reloaded mid-way shows where the work is.
 
-export type JobKind = 'add' | 'move' | 'unhook' | 'sync' | 'remove' | 'group' | 'pair';
+export type JobKind = 'add' | 'move' | 'unhook' | 'sync' | 'remove' | 'group' | 'pair' | 'trash';
 
 // waiting: behind other work. folders: adding MediaPeer's folders to libraries, or taking them out. reading: the two
 // catalogs. writing, removing: pointers, done of total. scanning: asking the media server to look at its libraries.
 // checking: reading what people hearted and are watching.
 // For a group (groupRun.ts): rules, setting up the group's network; offering, asking the friends connected by code;
 // network, moving into the group's network; reaching, finding the other members there. For a pairing (pair):
-// reaching, the friend's MediaPeer, done tries so far.
-export type JobStep = 'waiting' | 'folders' | 'reading' | 'writing' | 'removing' | 'scanning' | 'checking' | 'rules' | 'offering' | 'network' | 'reaching';
+// reaching, the friend's MediaPeer, done tries so far. For the TRaSH minimum (trash): checking, reading the profiles;
+// reading, counting the files a block would replace; formats, making TRaSH's formats; blocking, profiles changed;
+// undoing, profiles put back; searching, asking each app to search for better copies.
+export type JobStep = 'waiting' | 'folders' | 'reading' | 'writing' | 'removing' | 'scanning' | 'checking' | 'rules' | 'offering' | 'network' | 'reaching' | 'formats' | 'blocking' | 'undoing' | 'searching';
 export type Progress = { step: JobStep; done?: number; total?: number };
 export type Report = (progress: Progress) => void;
 

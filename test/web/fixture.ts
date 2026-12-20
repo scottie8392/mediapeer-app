@@ -459,6 +459,86 @@ const VIEWS: Record<string, () => View> = {
   'twice-no-sizes': () => VIEWS.friends!(),
   'twice-none': () => VIEWS.friends!(),
   // Setup's first choice (join, or start a group), then the start page; a friend connected by code offering their group.
+  // The quality bar (web/quality.js): three titles hidden, one shared anyway.
+  'quality-hidden': () => ({
+    ...VIEWS.full!(),
+    quality: {
+      hidden: [
+        { key: 'movie:tmdb:7001', title: 'Digger (2026)', rule: 'x265 (HD)', why: 'A better copy should exist. Waiting for it.' },
+        { key: 'movie:tmdb:7002', title: 'Quiet Harbor (2024)', rule: 'LQ', why: 'From a low-quality release group' },
+        { key: 'episode:tvdb:81189:1:2', title: 'Paper Engine (2019) S01E02', rule: 'Bit rate floor', why: 'Too compressed: 1.1 Mbps at 1080p', sharedAnyway: true },
+        { key: 'movie:tmdb:7003', title: 'Velvet Road (2021)', rule: 'BR-DISK', why: 'A raw disc copy that does not play' },
+      ],
+      fromFriends: [],
+    },
+  }),
+  'quality-none': () => ({ ...VIEWS.full!(), quality: { hidden: [], fromFriends: [] } }),
+  // The TRaSH minimum: a member set up away from TRaSH (a minimum of -1500, BR-DISK let through at -500), with gaps
+  // in Radarr and Sonarr, and the files a block would replace counted.
+  'trash-gaps': () => {
+    const v = VIEWS['quality-hidden']!();
+    const gap = (which: 'radarr' | 'sonarr', profileId: number, profile: string, kind: 'format' | 'upgrades' | 'minimum', words: string, format?: string) => ({ key: `${which}:${profileId}:${kind}:${format ?? ''}`, which, profileId, profile, kind, words, ...(format && { format, was: 0 }) });
+    const classic = 'WEB-1080p + Remux (classic/rare)';
+    const check = {
+      at: at(0),
+      apps: [
+        { which: 'radarr' as const, profiles: [{ id: 4, name: 'HD-1080p', changed: false }, { id: 5, name: classic, changed: false }] },
+        { which: 'sonarr' as const, profiles: [{ id: 1, name: 'WEB-1080p', changed: false }] },
+      ],
+      gaps: [
+        { ...gap('radarr', 4, 'HD-1080p', 'format', "x265 re-encodes at HD aren't held back for a better copy in HD-1080p (Radarr)", 'x265 (HD)'), score: -1000 },
+        { ...gap('radarr', 4, 'HD-1080p', 'format', "Copies from poor-quality groups aren't blocked in HD-1080p (Radarr)", 'LQ'), score: -10000 },
+        { ...gap('radarr', 5, classic, 'format', `3D copies aren't blocked in ${classic} (Radarr)`, '3D'), score: -10000 },
+        gap('radarr', 5, classic, 'upgrades', `Copies in ${classic} (Radarr) aren't swapped for a better one: upgrades are off`),
+        { ...gap('sonarr', 1, 'WEB-1080p', 'format', "x265 re-encodes at HD aren't blocked in WEB-1080p (Sonarr)", 'x265 (HD)'), score: -10000 },
+      ],
+      own: [{ key: `radarr:5:format:BR-DISK`, which: 'radarr' as const, profileId: 5, profile: classic, format: 'BR-DISK', score: -500, words: `Your ${classic} profile allows raw disc copies on purpose (scored -500)`, block: false }],
+      back: false,
+      files: { at: at(0), radarr: { movies: 81 }, sonarr: { episodes: 884, shows: 55 } },
+    };
+    return { ...v, quality: { ...v.quality!, trash: { arrs: ['radarr', 'sonarr'] as ('radarr' | 'sonarr')[], check, changed: [], searches: {} } } };
+  },
+  // After Fix it: every profile meets it; the titles held back wait for a better copy.
+  'trash-done': () => {
+    const v = VIEWS['trash-gaps']!();
+    const check = { ...v.quality!.trash!.check!, gaps: [], apps: v.quality!.trash!.check!.apps.map((a) => ({ ...a, profiles: a.profiles.map((p) => ({ ...p, changed: true })) })) };
+    return { ...v, quality: { ...v.quality!, trash: { ...v.quality!.trash!, check, changed: ['radarr:4', 'radarr:5', 'sonarr:1'], searches: { radarr: { id: 77, startedAt: at(2), status: 'completed', endedAt: at(1) }, sonarr: { id: 78, startedAt: at(2), status: 'started' } } } } };
+  },
+  // The same, with no title held back: the findings and the press on one screen.
+  'trash-gaps-only': () => {
+    const v = VIEWS['trash-gaps']!();
+    return { ...v, quality: { ...v.quality!, hidden: [] } };
+  },
+  // Something changed a profile back after the block (a Notifiarr or Recyclarr sync).
+  'trash-back': () => {
+    const v = VIEWS['trash-done']!();
+    const t = v.quality!.trash!;
+    return { ...v, quality: { ...v.quality!, trash: { ...t, check: { ...t.check!, back: true, gaps: VIEWS['trash-gaps']!().quality!.trash!.check!.gaps.slice(0, 1) } } } };
+  },
+  // Setup's last step with its Quality check.
+  'trash-setup': () => ({ ...VIEWS.friends!(), quality: VIEWS['trash-gaps']!().quality }),
+  // Joining a group with Radarr and Sonarr short of the TRaSH minimum: the Quality check comes first. fixing: the
+  // press's progress; fixed: the same once done (the page shows screen 2 until Continue).
+  'trash-join': () => ({ ...VIEWS['group-setup']!(), quality: { ...VIEWS['trash-gaps']!().quality!, hidden: [] } }),
+  'trash-fixing': () => ({ ...VIEWS['trash-join']!(), jobs: { trash: { id: 8, kind: 'trash', state: 'running', startedAt: at(0), elapsedMs: 4_000, progress: { step: 'blocking', done: 2, total: 3 } } } }),
+  'trash-fixed': () => ({ ...VIEWS['group-setup']!(), quality: { ...VIEWS['trash-done']!().quality!, hidden: [] } }),
+  // A friend's titles left out for their quality, on the Library page: one shown from Riley instead.
+  'quality-from-friend': () => ({
+    ...VIEWS['friends-asks']!(),
+    quality: {
+      hidden: [],
+      fromFriends: [
+        {
+          friend: ALEX.id,
+          name: ALEX.name,
+          titles: [
+            { key: 'movie:tmdb:7001', title: 'Digger (2026)', why: 'Re-encoded in x265 at HD', instead: RILEY.name },
+            { key: 'movie:tmdb:7004', title: 'Iron Tide (2023)', why: 'From a low-quality release group' },
+          ],
+        },
+      ],
+    },
+  }),
   'group-setup': () => ({ ...base(), server: linked(), tailscale: { state: 'needs-login' } }),
   'group-offer': () => ({ ...VIEWS['ts-full']!(), groupOffers: [OFFER] }),
   // In a group: a plain member, and a group admin; one whose machine is out of the group network.
@@ -497,7 +577,7 @@ export function heldTwice(friends: { id: FriendId; name: string }[], n: number, 
     const known = i < n - unknown ? 1 : partly && i === n - unknown ? 0.4 : 0;
     const extraBytes = Math.round(((show ? 48 : 22) * GB * known) / (1 + i * 0.4));
     const yoursBytes = holders.includes('you') ? Math.round(extraBytes / holders.length) : 0;
-    return { key: `${show ? 'show' : 'movie'}:tmdb:${700 + i}`, title: `${name} (${1985 + ((i * 7) % 38)})`, ...(show && { episodes: 4 + ((i * 5) % 40) }), holders, extraBytes, yoursBytes, sized: known === 1 };
+    return { key: `${show ? 'show' : 'movie'}:tmdb:${700 + i}`, title: `${name} (${1985 + ((i * 7) % 38)})`, ...(show && { episodes: 4 + ((i * 5) % 40) }), holders, extraBytes, yoursBytes, sized: known === 1, best: holders[i % 2]! };
   });
   const sum = (pick: (t: DuplicateTitle) => number) => all.reduce((total, t) => total + pick(t), 0);
   return {
@@ -544,6 +624,7 @@ const JOBS: Record<JobKind, [Progress['step'], number][]> = {
   remove: [['reading', 1000], ['removing', 1500]],
   group: [['network', 1500], ['reaching', 1500]],
   pair: [['reaching', 2000]],
+  trash: [['checking', 600], ['blocking', 1200]],
 };
 function startJob(session: Session, kind: JobKind, end: () => void): Reply {
   const running = session.running;

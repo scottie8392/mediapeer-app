@@ -16,6 +16,9 @@ export type FakeArr = {
   episodes: any[];
   commands: any[];
   requests: { method: string; path: string; body?: any }[];
+  // Quality profiles and custom formats, as Radarr 7 and Sonarr 4 keep them.
+  profiles: any[];
+  formats: any[];
   writes(): { method: string; path: string; body?: any }[];
   close(): Promise<void>;
 };
@@ -28,14 +31,25 @@ const pad = (n: number) => String(n).padStart(2, '0');
 // the box as it is.
 export type Sight = { mounts?: Record<string, string>; rootOnArr?: string };
 
-export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, known: { movies?: KnownMovie[]; series?: KnownSeries[] }, sight: Sight = {}): Promise<FakeArr> {
+// What the app has to start with, for the TRaSH minimum: profiles as Radarr sends them, formats { id, name, ... }, and
+// titles with files: movies { id, qualityProfileId, movieFile }, series { id, qualityProfileId, statistics }, their
+// episodes { id, seriesId, episodeFileId } and episodeFiles { id, seriesId, relativePath, sceneName, mediaInfo }.
+export type Settings = { profiles?: any[]; formats?: any[]; movies?: any[]; series?: any[]; episodes?: any[]; episodeFiles?: any[] };
+export const profile = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
+  id, name, upgradeAllowed: true, cutoff: 7, items: [{ quality: { id: 7, name: 'Bluray-1080p' }, items: [], allowed: true }], minFormatScore: 0, cutoffFormatScore: 10000, minUpgradeFormatScore: 1, formatItems: [], language: { id: 1, name: 'English' }, ...extra,
+});
+
+export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, known: { movies?: KnownMovie[]; series?: KnownSeries[] }, sight: Sight = {}, settings: Settings = {}): Promise<FakeArr> {
+  const profiles: any[] = structuredClone(settings.profiles ?? [profile(1, 'Any'), profile(4, 'HD-1080p')]);
+  const formats: any[] = structuredClone(settings.formats ?? []);
+
   const key = `${kind}-key-0123456789abcdef`;
-  const titles: any[] = [];
-  const episodes: any[] = [];
+  const titles: any[] = structuredClone([...(settings.movies ?? []), ...(settings.series ?? [])]);
+  const episodes: any[] = structuredClone(settings.episodes ?? []);
   const files: { id: number; path: string }[] = [];
   const commands: any[] = [];
   const requests: FakeArr['requests'] = [];
-  let next = 1;
+  let next = 1 + Math.max(0, ...formats.map((f) => f.id), ...profiles.map((p) => p.id), ...titles.map((t) => t.id), ...episodes.map((e) => e.id), ...(settings.episodeFiles ?? []).map((f) => f.id));
   mkdirSync(root, { recursive: true });
   // A folder as this app sees it, here; undefined when it can't.
   const local = (seen: string): string | undefined => {
@@ -76,7 +90,31 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
         }
       }
       if (route === 'GET /api/v3/rootfolder') return send(200, [{ id: 1, path: sight.rootOnArr ?? root }]);
-      if (route === 'GET /api/v3/qualityprofile') return send(200, [{ id: 1, name: 'Any' }, { id: 4, name: 'HD-1080p' }]);
+      if (route === 'GET /api/v3/qualityprofile') return send(200, profiles);
+      if (route === `GET /api/v3/qualityprofile/${id}`) return send(200, profiles.find((p) => p.id === id));
+      // As Radarr does: a profile names every custom format, no more and no fewer.
+      if (route === `PUT /api/v3/qualityprofile/${id}`) {
+        const at = profiles.findIndex((p) => p.id === id);
+        const named = new Set(body.formatItems.map((i: any) => i.format));
+        if (at < 0 || named.size !== formats.length || formats.some((f) => !named.has(f.id))) return send(400, [{ errorMessage: 'All Custom Formats and no extra ones need to be present' }]);
+        profiles[at] = body;
+        return send(202, body);
+      }
+      if (route === 'GET /api/v3/customformat') return send(200, formats);
+      // A new format is added to every profile at 0; one taken away leaves them all.
+      if (route === 'POST /api/v3/customformat') {
+        if (formats.some((f) => f.name === body.name)) return send(400, [{ errorMessage: 'Must be unique' }]);
+        const format = { ...body, id: next++ };
+        formats.push(format);
+        for (const p of profiles) p.formatItems.push({ format: format.id, name: format.name, score: 0 });
+        return send(201, format);
+      }
+      if (route === `DELETE /api/v3/customformat/${id}`) {
+        formats.splice(formats.findIndex((f) => f.id === id), 1);
+        for (const p of profiles) p.formatItems = p.formatItems.filter((i: any) => i.format !== id);
+        return send(200, {});
+      }
+      if (route === 'GET /api/v3/episodefile' && kind === 'sonarr') return send(200, (settings.episodeFiles ?? []).filter((f) => f.seriesId === Number(q('seriesId'))));
       if (route === 'GET /api/v3/languageprofile') return send(404);
       if (route === 'GET /api/v3/command/' + id) return send(200, commands.find((c) => c.id === id));
       if (route === 'GET /api/v3/command') return send(200, commands);
@@ -179,6 +217,8 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
     episodes,
     commands,
     requests,
+    profiles,
+    formats,
     writes: () => requests.filter((r) => r.method !== 'GET'),
     close: () => {
       server.closeAllConnections();

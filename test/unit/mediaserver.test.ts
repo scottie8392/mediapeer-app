@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Catalog } from '../../src/domain.ts';
-import { authenticate, checkRequest, libraryClient, mediapeerApiKey, readOnlyClient, sizesIn, streamItem, UnknownLibrary, WriteRefused } from '../../src/mediaserver.ts';
+import { authenticate, checkRequest, libraryClient, mediapeerApiKey, readOnlyClient, factsIn, streamItem, UnknownLibrary, WriteRefused } from '../../src/mediaserver.ts';
 import type { LibraryScope, Mode } from '../../src/mediaserver.ts';
 import { sha256 } from '../../src/pairing.ts';
 import { fetchFriendCatalog } from '../../src/peerClient.ts';
@@ -114,6 +114,7 @@ test('movies come out as domain movies: ids, year, date, disc images, and no vir
       isDisc: false,
       sizeBytes: undefined,
       container: 'mkv',
+      quality: { release: 'The Matrix (1999)' },
     });
     assert.deepEqual(
       ['Shouty', 'Linked', 'Bare'].map((t) => byTitle[t]!.container),
@@ -393,14 +394,15 @@ test('a stream request passes the byte range to the media server and returns its
 });
 
 // File sizes (src/mediaserver.ts, ITEM_FIELDS and Sizes). The fake sends a size the way each real server does.
+const H264 = [{ Type: 'Video', Codec: 'h264', VideoRange: 'SDR', BitRate: 8_000_000 }];
 const sizedTitles = () => {
   const show = rawSeries(LIBS.shows, 'Monk', 2002, { Tvdb: '78490' });
   return {
     show,
-    heat: rawMovie(LIBS.movies, 'Heat', 1995, { Tmdb: '949' }, { Size: 4_200_000_000 }),
-    matrix: rawMovie(LIBS.movies, 'The Matrix', 1999, { Tmdb: '603' }, { Size: 3_100_000_000 }),
-    pilot: rawEpisode(show, 1, 1, { Size: 700_000_000 }),
-    second: rawEpisode(show, 1, 2, { Size: 710_000_000 }),
+    heat: rawMovie(LIBS.movies, 'Heat', 1995, { Tmdb: '949' }, { Size: 4_200_000_000, Streams: H264 }),
+    matrix: rawMovie(LIBS.movies, 'The Matrix', 1999, { Tmdb: '603' }, { Size: 3_100_000_000, Streams: H264 }),
+    pilot: rawEpisode(show, 1, 1, { Size: 700_000_000, Streams: H264 }),
+    second: rawEpisode(show, 1, 2, { Size: 710_000_000, Streams: H264 }),
     linked: rawEpisode(show, 1, 3, { Path: '/media/tv/Monk/Season 1/Monk S1E3.strm' }),
   };
 };
@@ -429,13 +431,14 @@ test('jellyfin: a read keeps the sizes it already knew by item id, and looks up 
     assert.ok(Object.values(sizesById(none)).every((size) => size === undefined), 'Jellyfin sends no size with the items');
     assert.deepEqual(lookedUp(fake), [], 'a read given no sizes looks none up');
 
-    const first = (await client.ownCatalog(undefined, [], { known: new Map([[heat.Id, 4_000_000_000]]), lookUpAtMost: 2 })).catalog;
+    const heatFacts = { sizeBytes: 4_000_000_000, quality: { release: 'Heat (1995)', codec: 'h264', hdr: false } };
+    const first = (await client.ownCatalog(undefined, [], { known: new Map([[heat.Id, heatFacts]]), lookUpAtMost: 2 })).catalog;
     const truth: Record<string, number> = { [matrix.Id]: 3_100_000_000, [pilot.Id]: 700_000_000, [second.Id]: 710_000_000 };
     assert.equal(sizesById(first)[heat.Id], 4_000_000_000, 'a size known from the last read is kept, not asked again');
     assert.equal(lookedUp(fake).length, 2);
     for (const id of lookedUp(fake)) assert.equal(sizesById(first)[id], truth[id], 'a looked-up size is the file\'s');
 
-    const next = (await client.ownCatalog(undefined, [], { known: sizesIn(first), lookUpAtMost: 2 })).catalog;
+    const next = (await client.ownCatalog(undefined, [], { known: factsIn(first), lookUpAtMost: 2 })).catalog;
     assert.deepEqual(sizesById(next), { [heat.Id]: 4_000_000_000, ...truth, [linked.Id]: undefined });
     assert.equal(lookedUp(fake).length, 3, 'the next read looked up only the one left');
     assert.ok(!lookedUp(fake).includes(linked.Id), 'a .strm has no size to look up');
@@ -469,6 +472,44 @@ for (const kind of ['emby', 'jellyfin'] as const) {
     } finally {
       await peer.close();
       await own.close();
+    }
+  });
+}
+
+// Quality facts (src/mediaserver.ts, Facts; src/quality.ts): the file's name, picture size and running time come with
+// the items; the codec, HDR and video bit rate are looked up in MediaSources, and kept while the file keeps its name.
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: a copy carries its quality, looked up once and kept while its file keeps its name`, async () => {
+    const digger = rawMovie(LIBS.movies, 'Digger', 2026, { Tmdb: '7001' }, {
+      Path: '/media/movies/Digger (2026)/Digger.2026.REPACK.1080p.WEBRip.HEVC.10bit.AAC5.1-LuCYs.mkv',
+      Width: 1920,
+      Height: 1080,
+      RunTimeTicks: 129 * 6e8,
+      Size: 3_300_000_000,
+      Streams: [{ Type: 'Video', Codec: 'hevc', VideoRange: 'SDR', BitRate: 3_400_000 }, { Type: 'Audio', Codec: 'aac', BitRate: 256_000 }],
+    });
+    const uhd = rawMovie(LIBS.movies, 'Dune', 2021, { Tmdb: '438631' }, { Width: 3840, Height: 1600, Size: 30_000_000_000, Streams: [{ Type: 'Video', Codec: 'hevc', VideoRange: 'HDR', VideoRangeType: 'DOVI', BitRate: 20_000_000 }] });
+    const fake = await serverWith(kind, [digger, uhd]);
+    try {
+      const client = readOnlyClient({ kind, url: fake.url, token: fake.apiKey });
+      const first = (await client.ownCatalog(undefined, [], { known: new Map(), lookUpAtMost: 10 })).catalog;
+      const byTitle = Object.fromEntries(first.movies.map((m) => [m.title, m.quality]));
+      assert.deepEqual(byTitle['Digger'], { release: 'Digger.2026.REPACK.1080p.WEBRip.HEVC.10bit.AAC5.1-LuCYs', width: 1920, height: 1080, minutes: 129, codec: 'hevc', hdr: false, videoKbps: 3_400 });
+      assert.deepEqual(byTitle['Dune'], { release: 'Dune (2021)', width: 3840, height: 1600, codec: 'hevc', hdr: true, videoKbps: 20_000 });
+      const asked = lookedUp(fake).length;
+
+      const again = (await client.ownCatalog(undefined, [], { known: factsIn(first), lookUpAtMost: 10 })).catalog;
+      assert.deepEqual(again.movies.map((m) => m.quality), first.movies.map((m) => m.quality));
+      assert.equal(lookedUp(fake).length, asked, 'known facts are not asked again');
+
+      // Radarr replaced the file: same item, new name. Its old facts no longer count.
+      fake.items.find((i) => i.Id === digger.Id)!.Path = '/media/movies/Digger (2026)/Digger.2026.1080p.WEB-DL.H.264-GROUP.mkv';
+      fake.items.find((i) => i.Id === digger.Id)!.Streams = H264;
+      const replaced = (await client.ownCatalog(undefined, [], { known: factsIn(again), lookUpAtMost: 10 })).catalog;
+      assert.equal(replaced.movies.find((m) => m.title === 'Digger')!.quality!.codec, 'h264');
+      assert.deepEqual(fake.writes(), []);
+    } finally {
+      await fake.close();
     }
   });
 }

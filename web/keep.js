@@ -2,6 +2,7 @@
 // MediaPeer keeps and copies, with the parts Settings has (keepChoice, whoList, limitRow, the Radarr and Sonarr form).
 // Each part saves as it changes, as on Settings, and each can wait ("Set up later in Settings"). Continue finishes
 // setup; "If Sam deletes one" is then Copy ahead unless Ask me after was picked or the part was put off.
+import { fixUp, qualityBody } from './quality.js';
 import { progressBlock, running } from './jobs.js';
 import { canDelete, keepChoice } from './kept.js';
 import { arrForm, limitRow, seesSaves, whoList } from './settings.js';
@@ -25,18 +26,21 @@ export function keepStep(s) {
       'Drive space for copies',
       folder ? `${limitRow(s, { help: false })}<p class="mut">${disk ? `Your drive has ${bytes(disk.free)} empty. ` : ''}When copies reach the limit, MediaPeer stops copying and tells you. It never deletes anything to make room.</p>` : noFolder,
     ),
+    ...(v.quality?.hidden?.length || v.quality?.trash?.arrs.length ? [part(s, 'quality', 'Quality check', qualityBody(s), { required: fixUp(s) })] : []),
     part(s, 'arrs', 'Radarr and Sonarr', `<p class="mut">If you use them, MediaPeer hands them the copies it keeps for good, so they are filed and named like your own.</p>${Object.keys(ARR_NAMES).map((id) => arrLine(s, id)).join('')}`),
   ];
   return `<h1>Keep ${fs} titles safe</h1>${top}
   <p class="sub">${canDelete(v)} Choose what MediaPeer keeps for you${adding ? ' while the titles are added' : ''}. You can change any of it later in Settings.</p>
   ${parts.join('')}
-  <div class="btns">${busyBtn(s, 'keep-done', 'Continue', 'Saving…', 'data-a="keep-done"')}</div>`;
+  <div class="btns">${busyBtn(s, 'keep-done', 'Continue', 'Saving…', `data-a="keep-done"${fixUp(s) ? ' disabled' : ''}`)}</div>`;
 }
 
 const noFolder = '<p class="mut">No folder for saved copies is set, so nothing is copied yet. Set one in MediaPeer\'s container settings.</p>';
 
-// One part: its name and "Set up later in Settings"; once put off, one line that brings it back.
-function part(s, id, title, body) {
+// One part: its name and "Set up later in Settings"; once put off, one line that brings it back. required: no
+// putting off (the Quality check while Radarr or Sonarr is short of the TRaSH minimum).
+function part(s, id, title, body, { required = false } = {}) {
+  if (required) return `<section class="card part" aria-label="${title}"><div class="row"><b class="grow">${title}</b><span class="mut">Needed to share</span></div>${body}</section>`;
   const later = s.wiz.later.has(id);
   const button = `<button type="button" class="btn slim" data-a="later" data-part="${id}">${later ? 'Set up now' : 'Set up later in Settings'}</button>`;
   return `<section class="card part${later ? ' later' : ''}" aria-label="${title}"><div class="row"><b class="grow">${title}</b>${later ? '<span class="mut">Later, in Settings</span>' : ''}${button}</div>${later ? '' : body}</section>`;

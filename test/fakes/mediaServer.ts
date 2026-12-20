@@ -292,10 +292,11 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
       const lastPlayed = kind === 'jellyfin' || fields.includes('UserDataLastPlayedDate');
       // An item's Size is its file's size. Measured 2026-12-19: Emby 4.10 sends it when Fields asks for Size; Jellyfin
       // 12.4 ignores that, and both send it inside MediaSources when Fields asks for those.
-      const sized = ({ Size, ...item }: Record<string, unknown> & { Id: string }) => ({
+      // Streams (fake only): the file's video and audio streams, which both send only inside MediaSources.
+      const sized = ({ Size, Streams, ...item }: Record<string, unknown> & { Id: string }) => ({
         ...item,
         ...(Size !== undefined && kind === 'emby' && fields.includes('Size') && { Size }),
-        ...(Size !== undefined && fields.includes('MediaSources') && { MediaSources: [{ Size }] }),
+        ...((Size !== undefined || Streams !== undefined) && fields.includes('MediaSources') && { MediaSources: [{ ...(Size !== undefined && { Size }), ...(Streams !== undefined && { MediaStreams: Streams }) }] }),
       });
       const start = Number(q('StartIndex') ?? 0);
       const limit = Number(q('Limit') ?? matching.length);

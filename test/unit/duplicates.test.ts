@@ -45,7 +45,7 @@ test('a title two of you have counts once: half of the two copies is extra, and 
     extraBytes: 5 * GB,
     yoursBytes: 2 * GB,
     unsized: 0,
-    biggest: [{ key: report.biggest[0]!.key, title: 'Heat (1995)', holders: ['you', SAM.id], extraBytes: 5 * GB, yoursBytes: 2 * GB, sized: true }],
+    biggest: [{ key: report.biggest[0]!.key, title: 'Heat (1995)', holders: ['you', SAM.id], extraBytes: 5 * GB, yoursBytes: 2 * GB, sized: true, best: 'you' }],
     friends: [SAM],
   });
 });
@@ -94,7 +94,7 @@ test('episodes fold into their show, which says how many of its episodes are hel
   const rileys = catalog([], [episode('Breaking Bad', 2008, { tvdb: '81189' }, 1, 1, GB)]);
   const report = duplicates(mine, [sam(sams), riley(rileys)]);
   assert.equal(report.titles, 1);
-  assert.deepEqual({ ...report.biggest[0]!, key: undefined }, { key: undefined, title: 'Monk (2002)', episodes: 3, holders: ['you', SAM.id], extraBytes: 3 * GB, yoursBytes: 1.5 * GB, sized: true });
+  assert.deepEqual({ ...report.biggest[0]!, key: undefined }, { key: undefined, title: 'Monk (2002)', episodes: 3, holders: ['you', SAM.id], extraBytes: 3 * GB, yoursBytes: 1.5 * GB, sized: true, best: 'you' });
 });
 
 test("a show's episodes known by different ids on each server still fold into one show", () => {

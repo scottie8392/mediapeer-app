@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { containerOf, isRecord, pickIds } from './domain.ts';
-import type { Catalog, Details, Episode, Library, Movie, ScanDue, Series, SeriesIds, ServerInfo, ServerKind, ServerUser, Show, UserData, UserPolicy } from './domain.ts';
+import type { Catalog, CopyFacts, Details, Episode, Library, Movie, Quality, ScanDue, Series, SeriesIds, ServerInfo, ServerKind, ServerUser, Show, UserData, UserPolicy } from './domain.ts';
 
 export type Mode = 'readOnly' | 'setup' | 'library' | 'userData';
 export type Server = { kind: ServerKind; url: string };
@@ -84,10 +84,13 @@ const PAGE_SIZE = 10_000;
 // A file's size, measured 2026-12-19 on the test servers: Emby 4.10 sends it as Size when asked, about 10 bytes an
 // item, for a movie or episode with a real file (a .strm has none). Jellyfin 12.4 ignores Size and sends it only
 // inside MediaSources, which costs 0.9 to 1.7 KB an item on the test clip and 1 to 10 KB on real files. So a
-// Jellyfin read keeps the sizes of the last one by item id, and looks up only the missing ones (Sizes).
+// Jellyfin read keeps the sizes of the last one by item id, and looks up only the missing ones (Facts).
+// The picture's Width and Height, and RunTimeTicks, come with the items on both (measured 2026-12-19: Emby sends the
+// two only when asked for, about 20 bytes an item). The codec, HDR and bit rate come only inside MediaSources, so
+// they are looked up the same way as Jellyfin's sizes.
 const ITEM_FIELDS: Record<ServerKind, string> = {
-  emby: 'ProviderIds,DateCreated,Path,ProductionYear,Size',
-  jellyfin: 'ProviderIds,DateCreated,Path',
+  emby: 'ProviderIds,DateCreated,Path,ProductionYear,Size,Width,Height,PremiereDate',
+  jellyfin: 'ProviderIds,DateCreated,Path,Width,Height,PremiereDate',
 };
 // Movies and series also bring what the library screen shows. Measured 2026-12-11: Emby 4.10 sends the two ratings
 // only when asked for; Jellyfin 12.4 always sends them and ignores the names.
@@ -171,24 +174,26 @@ export function primaryImage(conn: Connection, itemId: string, signal: AbortSign
 // Items under MediaPeer's own folders (its pointers and saved copies), by their path on the server.
 export type Placed = Map<string, string>;
 
-// File sizes a Jellyfin read does not get with its items (ITEM_FIELDS): the ones known from an earlier read of the
-// same server, by item id, and how many of the rest it may look up now. Later reads look up the others.
-export type Sizes = { known: ReadonlyMap<string, number>; lookUpAtMost: number };
-const NO_SIZES: Sizes = { known: new Map(), lookUpAtMost: 0 };
+// What a read does not get with its items (ITEM_FIELDS): a file's size on Jellyfin, and on both its codec, HDR and
+// bit rate. known: what an earlier read of the same server found, by item id; it counts while the file has the same
+// name. lookUpAtMost: how many of the rest it may look up now. Later reads look up the others.
+export type Known = Pick<CopyFacts, 'sizeBytes' | 'quality'>;
+export type Facts = { known: ReadonlyMap<string, Known>; lookUpAtMost: number };
+const NO_FACTS: Facts = { known: new Map(), lookUpAtMost: 0 };
 
-// The sizes a catalog holds, by item id: what the next read of the same server starts from.
-export function sizesIn(catalog: Catalog | undefined): Map<string, number> {
-  const known = new Map<string, number>();
-  for (const items of [catalog?.movies ?? [], catalog?.episodes ?? []]) for (const item of items) if (item.sizeBytes !== undefined) known.set(item.itemId, item.sizeBytes);
+// The facts a catalog holds, by item id: what the next read of the same server starts from.
+export function factsIn(catalog: Catalog | undefined): Map<string, Known> {
+  const known = new Map<string, Known>();
+  for (const items of [catalog?.movies ?? [], catalog?.episodes ?? []]) for (const { itemId, sizeBytes, quality } of items) known.set(itemId, { sizeBytes, quality });
   return known;
 }
 
 export type ReadClient = {
   info(): Promise<ServerInfo>;
   libraries(): Promise<Library[]>;
-  catalog(onlyLibraryIds?: string[], skipUnder?: string, sizes?: Sizes): Promise<Catalog>;
+  catalog(onlyLibraryIds?: string[], skipUnder?: string, facts?: Facts): Promise<Catalog>;
   // The own server's catalog without the pointers, and the ids of the items under MediaPeer's folders.
-  ownCatalog(skipUnder: string | undefined, placedUnder: string[], sizes?: Sizes): Promise<{ catalog: Catalog; placed: Placed }>;
+  ownCatalog(skipUnder: string | undefined, placedUnder: string[], facts?: Facts): Promise<{ catalog: Catalog; placed: Placed }>;
   user(): Promise<{ id: string; name: string }>;
   viewIds(): Promise<string[]>;
   // Of these item ids, the ones the server still lists as a file, asked the same way the catalog is read.
@@ -519,25 +524,29 @@ function reader(conn: Connection, call: Call): ReadClient {
     }
   }
 
-  // On Jellyfin, the sizes it did not send: the known ones, then up to lookUpAtMost of the rest looked up. A .strm,
-  // or a file with no extension, is never looked up: it has no size to find, and would take the place of one that has.
-  async function fillSizes(items: (Movie | Episode)[], { known, lookUpAtMost }: Sizes): Promise<void> {
-    if (conn.kind !== 'jellyfin') return;
+  // What the items did not bring: the known facts of a file by the same name, then up to lookUpAtMost of the rest
+  // looked up. A .strm, or a file with no extension, is never looked up: it has nothing to find, and would take the
+  // place of one that has.
+  async function fillFacts(items: (Movie | Episode)[], { known, lookUpAtMost }: Facts): Promise<void> {
     const missing = new Map<string, Movie | Episode>();
+    const lacks = (item: Movie | Episode) => (conn.kind === 'jellyfin' && item.sizeBytes === undefined) || item.quality?.codec === undefined;
     for (const item of items) {
-      if (item.sizeBytes !== undefined) continue;
-      const size = known.get(item.itemId);
-      if (size !== undefined) item.sizeBytes = size;
-      else if (item.container && missing.size < lookUpAtMost) missing.set(item.itemId, item);
+      const was = known.get(item.itemId);
+      if (was && was.quality?.release === item.quality?.release) {
+        item.sizeBytes ??= was.sizeBytes;
+        if (was.quality?.codec !== undefined) item.quality = { ...item.quality, ...streamFacts(was.quality) };
+      }
+      if (lacks(item) && item.container && missing.size < lookUpAtMost) missing.set(item.itemId, item);
     }
     await eachById([...missing.keys()], { Fields: 'MediaSources' }, (id, raw) => {
       const item = missing.get(id);
-      const size = sizeOf(raw);
-      if (item && size !== undefined) item.sizeBytes = size;
+      if (!item) return;
+      item.sizeBytes ??= sizeOf(raw);
+      item.quality = { ...item.quality, ...streamsOf(raw) };
     });
   }
 
-  async function read(onlyLibraryIds: string[] | undefined, skipUnder: string | undefined, placedUnder: string[], sizes: Sizes): Promise<{ catalog: Catalog; placed: Placed }> {
+  async function read(onlyLibraryIds: string[] | undefined, skipUnder: string | undefined, placedUnder: string[], facts: Facts): Promise<{ catalog: Catalog; placed: Placed }> {
     const takenAt = new Date().toISOString();
     const server = await info();
     // With no user to scope it, the server key reads only the libraries the user sees.
@@ -557,7 +566,7 @@ function reader(conn: Connection, call: Call): ReadClient {
     const rawEpisodes = kept(await items('Episode', parents));
     await hiddenSeries(rawEpisodes, series);
     const episodes = rawEpisodes.flatMap((e) => parseEpisode(e, series) ?? []);
-    await fillSizes([...movies, ...episodes], sizes);
+    await fillFacts([...movies, ...episodes], facts);
     // Only the shows of the episodes listed: a series of pointers alone stays out.
     const shows = [...new Set(rawEpisodes.map((e) => str(e.SeriesId)))].flatMap((id) => (id && series.get(id)) || []);
     return { catalog: { server, takenAt, movies, episodes, shows }, placed };
@@ -569,8 +578,8 @@ function reader(conn: Connection, call: Call): ReadClient {
       const raw = await call('GET', '/Library/VirtualFolders');
       return list(raw).flatMap((lib) => parseLibrary(conn.kind, lib) ?? []);
     },
-    catalog: async (onlyLibraryIds, skipUnder, sizes = NO_SIZES) => (await read(onlyLibraryIds, skipUnder, [], sizes)).catalog,
-    ownCatalog: (skipUnder, placedUnder, sizes = NO_SIZES) => read(undefined, skipUnder, placedUnder, sizes),
+    catalog: async (onlyLibraryIds, skipUnder, facts = NO_FACTS) => (await read(onlyLibraryIds, skipUnder, [], facts)).catalog,
+    ownCatalog: (skipUnder, placedUnder, facts = NO_FACTS) => read(undefined, skipUnder, placedUnder, facts),
     async user() {
       const raw = await call('GET', conn.userId ? `/Users/${conn.userId}` : '/Users/Me');
       if (!isRecord(raw) || typeof raw.Id !== 'string') throw new MediaServerError(`${conn.kind} did not say which user this token belongs to`);
@@ -657,9 +666,52 @@ function parseMovie(raw: Record<string, unknown>): Movie {
     isDisc: isDisc(raw),
     sizeBytes: sizeOf(raw),
     container: containerOf(str(raw.Path)),
+    ...qualityOf(raw),
     ...parseDetails(raw),
   };
 }
+
+// What the item brings of its file's quality (domain.ts, Quality): the file's name, the picture's size and the
+// running time; the codec, HDR and bit rate too when it came with its MediaSources. Nothing for a .strm.
+function qualityOf(raw: Record<string, unknown>): { quality?: Quality } {
+  const path = str(raw.Path);
+  if (!containerOf(path)) return {};
+  const ticks = num(raw.RunTimeTicks);
+  const width = int(raw.Width);
+  const height = int(raw.Height);
+  const quality: Quality = {
+    release: path!.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, ''),
+    ...(width && width > 0 && { width }),
+    ...(height && height > 0 && { height }),
+    ...(ticks && ticks > 0 && { minutes: Math.round(ticks / 6e8) }),
+    ...(/^\d{4}-\d{2}-\d{2}/.test(str(raw.PremiereDate) ?? '') && { released: str(raw.PremiereDate)!.slice(0, 10) }),
+    ...streamsOf(raw),
+  };
+  return { quality };
+}
+
+// The video stream's codec, HDR and bit rate, from the first media source. Emby says HDR in VideoRange ("HDR 10") or
+// ExtendedVideoType; Jellyfin in VideoRange ("HDR") and VideoRangeType ("DOVI", "HDR10").
+function streamsOf(raw: Record<string, unknown>): Partial<Quality> {
+  const source = list(raw.MediaSources)[0];
+  const streams = isRecord(source) ? list(source.MediaStreams) : list(raw.MediaStreams);
+  const video = streams.find((s): s is Record<string, unknown> => isRecord(s) && s.Type === 'Video');
+  if (!video) return {};
+  const codec = str(video.Codec)?.toLowerCase();
+  const range = [video.VideoRange, video.VideoRangeType, video.ExtendedVideoType].map((v) => str(v) ?? '');
+  const hdr = range.some((r) => /hdr|dovi|dolby|hlg/i.test(r));
+  const bps = num(video.BitRate);
+  return { ...(codec && { codec }), hdr, ...(bps && bps > 0 && { videoKbps: Math.round(bps / 1000) }), ...dims(video) };
+}
+
+const dims = (video: Record<string, unknown>) => {
+  const width = int(video.Width);
+  const height = int(video.Height);
+  return { ...(width && width > 0 && { width }), ...(height && height > 0 && { height }) };
+};
+
+// The measured part of known facts, to lay over what a new read of the same file brought.
+const streamFacts = ({ codec, hdr, videoKbps }: Quality): Partial<Quality> => ({ ...(codec && { codec }), ...(hdr !== undefined && { hdr }), ...(videoKbps && { videoKbps }) });
 
 // A file's size in bytes: Emby's Size, or the first media source's, as Jellyfin sends it (ITEM_FIELDS).
 function sizeOf(raw: Record<string, unknown>): number | undefined {
@@ -698,6 +750,7 @@ function parseEpisode(raw: Record<string, unknown>, shows: Map<string, Show>): E
     isDisc: isDisc(raw),
     ...(sizeBytes !== undefined && { sizeBytes }),
     container: containerOf(str(raw.Path)),
+    ...qualityOf(raw),
   };
 }
 

@@ -1,5 +1,6 @@
 import type { Catalog, FriendId, Item } from './domain.ts';
 import { itemKeys, showKeys } from './plan.ts';
+import { compareCopies } from './quality.ts';
 
 // The duplicates report on Settings (Drive space): the titles your group holds two or more copies of, and the space
 // keeping one copy of each would free. It only reads: nothing is deleted. Copies match the way the plan matches
@@ -13,14 +14,16 @@ export type Holder = 'you' | FriendId;
 // A movie, or a show with the number of its episodes held twice or more. key: one of its keys, a movie's or its
 // show's. holders: you first, then friends in the order they were connected. extraBytes: the copies past one;
 // yoursBytes: your share of them. sized: every copy's size is known; when not, both are at least this much.
-export type DuplicateTitle = { key: string; title: string; episodes?: number; holders: Holder[]; extraBytes: number; yoursBytes: number; sized: boolean };
+// best: who holds the best copy (quality.ts, compareCopies), the one the group plays and saves; a tie goes to the
+// earlier holder.
+export type DuplicateTitle = { key: string; title: string; episodes?: number; holders: Holder[]; extraBytes: number; yoursBytes: number; sized: boolean; best: Holder };
 
 // unsized: how many titles have a copy of unknown size. biggest: the titles with the most extra space, at most top of
 // them. friends: the friends compared, to name the holders.
 export type DuplicatesReport = { titles: number; extraBytes: number; yoursBytes: number; unsized: number; biggest: DuplicateTitle[]; friends: { id: FriendId; name: string }[] };
 
 type Copy = { holder: Holder; item: Item; keys: string[] };
-type Title = { key: string; named: Copy; episodes: Set<string> | undefined; holders: Set<Holder>; extra: number; yours: number; sized: boolean };
+type Title = { key: string; named: Copy; best: Copy; episodes: Set<string> | undefined; holders: Set<Holder>; extra: number; yours: number; sized: boolean };
 
 // own: your catalog, undefined before your server was read. friends: each friend's latest catalog, in the order they
 // were connected; a friend whose catalog was never read is left out.
@@ -47,11 +50,13 @@ export function duplicates(own: Catalog | undefined, friends: { id: FriendId; na
     const share = (held.size - 1) / held.size;
     const first = group[0]!;
     const key = first.item.kind === 'movie' ? sameItem.find(first.keys[0]!) : sameShow.find(showKeys(first.item.series)[0]!);
-    const title = titles.get(key) ?? { key, named: first, episodes: first.item.kind === 'episode' ? new Set<string>() : undefined, holders: new Set<Holder>(), extra: 0, yours: 0, sized: true };
+    const title = titles.get(key) ?? { key, named: first, best: first, episodes: first.item.kind === 'episode' ? new Set<string>() : undefined, holders: new Set<Holder>(), extra: 0, yours: 0, sized: true };
     titles.set(key, title);
     for (const [holder, theirs] of held) {
       title.holders.add(holder);
       if (rank.get(holder)! < rank.get(title.named.holder)!) title.named = theirs[0]!;
+      const better = compareCopies(theirs[0]!.item, title.best.item);
+      if (better < 0 || (better === 0 && rank.get(holder)! < rank.get(title.best.holder)!)) title.best = theirs[0]!;
       const bytes = copyBytes(theirs);
       if (bytes === undefined) title.sized = false;
       else {
@@ -70,6 +75,7 @@ export function duplicates(own: Catalog | undefined, friends: { id: FriendId; na
     extraBytes: Math.round(t.extra),
     yoursBytes: Math.round(t.yours),
     sized: t.sized,
+    best: t.best.holder,
   }));
   return {
     titles: all.length,

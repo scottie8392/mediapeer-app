@@ -9,7 +9,10 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/scottie8392/mediapeer-app/issues</Support>
   <Project>https://github.com/scottie8392/mediapeer-app</Project>
-  <Overview>For a group of friends: your friends' Emby or Jellyfin movies and shows in your own library, and a copy saved on your server of what you hearted or are watching when the friend who has it removes it. MediaPeer is a Docker app, and this is its Unraid template. It brings its own Tailscale: after installing, open its page (WebUI), sign in with Tailscale, and connect with each friend by a one-time code. Keep the network on bridge.</Overview>
+  <Overview>For a group of friends: everyone sees each other's Emby or Jellyfin movies and shows in their own library, and a copy is saved on your server of what you hearted or are watching when the friend who has it removes it. MediaPeer never deletes, renames or moves your own files. It brings its own Tailscale. After installing, open its page (WebUI): join a group with a friend's invite code, or start a new group. Keep the network on bridge.</Overview>
+  <License>AGPL-3.0-or-later</License>
+  <ReadMe>https://github.com/scottie8392/mediapeer-app#readme</ReadMe>
+  <Beta>true</Beta>
   <Category>MediaServer:Video Network:Other</Category>
   <WebUI>http://[IP]:[PORT:8789]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/scottie8392/mediapeer-app/main/unraid/mediapeer.xml</TemplateURL>
@@ -20,7 +23,7 @@
   <DateInstalled/>
   <DonateText/>
   <DonateLink/>
-  <Requires>A Tailscale account (free), and Emby or Jellyfin.</Requires>
+  <Requires>Emby or Jellyfin. Joining a group needs only a friend's invite code. Starting a group needs a new Google account and a free Tailscale account made for the group; the page walks you through it.</Requires>
   <Config Name="Your name" Target="MEDIAPEER_NAME" Default="" Mode="" Description="The name your friends see, like Sam. Your Tailscale machine is called mediapeer-(this name)." Type="Variable" Display="always" Required="true" Mask="false"/>
   <Config Name="Admin page port" Target="8789" Default="8789" Mode="tcp" Description="MediaPeer's page, where you set it up. Open it from your home network." Type="Port" Display="always" Required="true" Mask="false">8789</Config>
   <Config Name="Player port" Target="8788" Default="8788" Mode="tcp" Description="Your media server plays your friends' titles through this port. Keep it 8788, or set Play address under Show more settings." Type="Port" Display="always" Required="true" Mask="false">8788</Config>

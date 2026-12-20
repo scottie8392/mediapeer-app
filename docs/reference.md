@@ -20,7 +20,7 @@ The image is `ghcr.io/scottie8392/mediapeer`. Each version has three kinds of ta
 |---|---|---|
 | `<version>`, such as `0.5.0-beta.8` | Never | That version. Pin it to stay on it, or to go back to it. |
 | `beta` | With each release | The newest version, the day it is released. |
-| `latest` | When a version is made stable | The stable channel, and the default of the Unraid template and `docker-compose.yml`. A version without a `-`, such as `0.6.0`, is stable as it is released. A beta becomes stable after it has run on the maintainer's server and then a friend's. Making it stable points `latest` at the very image `<version>` is, with the same digest: nothing is built again. |
+| `latest` | With each release, before 1.0 | The default of the Unraid template and `docker-compose.yml`. Before 1.0, every version is a beta and `latest` is the newest, the same image as `beta`. From 1.0, `latest` is the stable channel: a version without a `-` is stable as it is released, and a beta becomes stable by pointing `latest` at the very image `<version>` is, with the same digest, after it has run on real servers. |
 
 From the version after 0.5.0-beta.8, MediaPeer keeps a list of friends. Its first start makes your friend the first one, with the same name, address and tokens, and their catalog file theirs, before it answers anything. Each time the friends change, it also writes the first friend where beta 8 looks, so beta 8, pinned again, is still connected with them, and with nobody once every friend is removed. Beta 8 reads that friend's library again at its first sync, and takes out the titles only later friends gave.
 

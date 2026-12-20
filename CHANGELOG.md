@@ -6,6 +6,13 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.12] - 2026-12-19
+
+### Changed
+
+- One update channel while MediaPeer is in beta: `latest`, what the install gives you, is always the newest version, the same image as `beta`. Nobody needs to switch to `beta` to test. A stable channel comes with 1.0. README, "Update channels".
+- The Unraid template describes groups: join with a friend's invite code, or start a group. Joining needs no Tailscale account. It names the license and the README and is marked beta, ready for Unraid's Community Apps, with `ca_profile.xml` at the root.
+
 ## [0.5.0-beta.11] - 2026-12-19
 
 ### Added
@@ -183,7 +190,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.11...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.12...HEAD
+[0.5.0-beta.12]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.11...v0.5.0-beta.12
 [0.5.0-beta.11]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.10...v0.5.0-beta.11
 [0.5.0-beta.10]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.9...v0.5.0-beta.10
 [0.5.0-beta.9]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.8...v0.5.0-beta.9

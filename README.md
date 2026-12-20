@@ -202,14 +202,9 @@ On the **Docker** tab, press **Check for Updates**. When MediaPeer shows **updat
 
 ### Update channels
 
-The **Repository** field in MediaPeer's Docker form says which versions you get. To change it, click the MediaPeer icon on the **Docker** tab, choose **Edit**, change **Repository**, and press **Apply**.
+MediaPeer is in beta and everyone using it is testing it, so there is one channel for now: `ghcr.io/scottie8392/mediapeer:latest`, what the install gives you, is always the newest version. `beta` is the same image. A separate stable channel comes with version 1.0.
 
-| Channel | Repository | What you get |
-|---|---|---|
-| **Stable** (what the install gives you) | `ghcr.io/scottie8392/mediapeer:latest` | A new version once it has run for a while on the maintainers' own servers. |
-| **Beta** | `ghcr.io/scottie8392/mediapeer:beta` | Each new version on the day it comes out, before it is stable. |
-
-To go back to the version before, if a new one gives you trouble, type that version in place of `latest`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.8`, and press **Apply**. Your login, settings, pairing, and the titles in your libraries stay. Go back one version at a time: each version is tested to open what the next one leaves. MediaPeer then stays on that version. To get updates again, put back `latest` or `beta`.
+To go back to the version before, if a new one gives you trouble: click the MediaPeer icon on the **Docker** tab, choose **Edit**, type that version in place of `latest` in **Repository**, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.11`, and press **Apply**. Your login, settings, friends and the titles in your libraries stay. Go back one version at a time: each version is tested to open what the next one leaves. MediaPeer then stays on that version. To get updates again, put back `latest`.
 
 ## Troubleshooting
 

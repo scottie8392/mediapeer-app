@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<Maintainer>
+  <Profile>MediaPeer lets a group of friends see each other's Emby and Jellyfin titles in their own library, over its own Tailscale network. Questions and bug reports: GitHub Issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/scottie8392/mediapeer-app/main/unraid/icon.png</Icon>
+  <WebPage>https://github.com/scottie8392/mediapeer-app</WebPage>
+  <Forum>https://github.com/scottie8392/mediapeer-app/issues</Forum>
+</Maintainer>

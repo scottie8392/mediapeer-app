@@ -20,7 +20,7 @@ export type TrashFormat = { trash_id: string; name: string; trash_scores?: Recor
 const BAR: { file: string; apps: App[]; why: string }[] = [
   { file: 'x265-hd', apps: ['radarr', 'sonarr'], why: 'Re-encoded in x265 at HD' },
   { file: 'lq', apps: ['radarr', 'sonarr'], why: 'From a low-quality release group' },
-  { file: 'lq-release-title', apps: ['radarr', 'sonarr'], why: 'From a low-quality release group' },
+  { file: 'lq-release-title', apps: ['radarr', 'sonarr'], why: 'A poor-quality release name' },
   { file: 'br-disk', apps: ['radarr', 'sonarr'], why: 'A raw disc copy that does not play' },
   { file: '3d', apps: ['radarr'], why: 'A 3D copy' },
 ];
@@ -118,11 +118,30 @@ const isHevc = (codec: string | undefined) => codec === 'hevc' || codec === 'h26
 // HDR or Dolby Vision as a release name says it.
 const HDR_NAME = /\b(hdr(10)?(\+|plus)?|dv|dovi|dolby[ ._-]?vision|hlg)\b/i;
 
-// The TRaSH format of the block (trashMatch.ts) a file on disk matches as Radarr or Sonarr read it: by its name only,
-// x265 (HD) included for HDR, as the apps have no exception for it. For the count of files a block would replace.
-export function trashFormatOf(app: App, release: string, resolution: number | undefined): string | undefined {
-  const parsed = { title: release, group: releaseGroup(release), resolution: resolutionOf({ release }) ?? resolution };
-  return RULES[app].find((rule) => matches(rule.tests, parsed))?.name;
+const X265 = 'x265 (HD)';
+// The bar's TRaSH format for a copy: the first of LQ, LQ (Release Title), BR-DISK and 3D its name matches, else x265
+// (HD) when it is an x265 re-encode at HD without HDR or Dolby Vision (by its name, or measured when the name does
+// not say), and not anime; else none. The one rule for the bar (verdict) and for the Quality check's count of files
+// (trashRun.ts), so the count says only what the bar holds back.
+export function barFormat(app: App, q: Quality, { anime = false }: { anime?: boolean } = {}): string | undefined {
+  const resolution = resolutionOf(q);
+  let x265 = false;
+  if (q.release) {
+    const parsed = { title: q.release, group: releaseGroup(q.release), resolution };
+    // HDR the server measured counts as HDR the name did not say.
+    const hdr = q.hdr === true || HDR_NAME.test(q.release);
+    // TRaSH's x265 (HD) takes any x265 below 2160p; the bar holds only HD to it (720p and 1080p), so an SD x265 copy
+    // whose resolution is known passes, as an old SD copy does.
+    const sd = resolution !== undefined && resolution < 720;
+    for (const rule of RULES[app]) {
+      if ((hdr || anime || sd) && rule.name === X265) continue;
+      if (!matches(rule.tests, parsed)) continue;
+      if (rule.name === X265) x265 = true;
+      else return rule.name;
+    }
+  }
+  if (!anime && isHevc(q.codec) && q.hdr === false && resolution !== undefined && resolution < 2160 && resolution >= 720) x265 = true;
+  return x265 ? X265 : undefined;
 }
 
 // lower: an x265 re-encode at HD of a title released before RECENT_FROM, or the best available: shared, tagged
@@ -134,6 +153,8 @@ export type Verdict = { pass: true; lower?: true } | { pass: false; rule: string
 // shared, tagged.
 export const RECENT_FROM = 2016;
 export const WAITING = 'A better copy should exist. Waiting for it.';
+// The reason for a recent x265 copy of a title its Radarr or Sonarr doesn't monitor: their search passes it over.
+export const unwatched = (app: App) => `${app === 'radarr' ? 'Radarr' : 'Sonarr'} isn't monitoring it, so it won't look for a better copy.`;
 
 // The year a copy's title came out: from the date the server knows (a movie's release, an episode's air date), else
 // a movie's year, or for an episode its show's; undefined when nothing says.
@@ -147,29 +168,20 @@ function releasedIn(item: { kind: Item['kind']; quality?: Quality; year?: number
 // when the file still has it; the measured codec, HDR and size stand in for a name that does not say. anime: the
 // title is anime or animation, where TRaSH takes x265 as good (its anime profiles do not block it). LQ, LQ (Release
 // Title), BR-DISK and 3D always fail. An x265 re-encode at HD fails only for a title released in RECENT_FROM or later,
-// and only until the owner's Radarr or Sonarr has searched for a better copy and found none: searchedAt, when their
-// own cutoff-unmet search last completed (trashRun.ts). A file added before then is still the same file after it, so
-// it is the best available, and shared tagged Lower quality.
+// and only until the owner's Radarr or Sonarr has searched for a better copy of it and found none: searchedAt, when
+// their last search that named this title completed (trashRun.ts). A file added before then is still the same file
+// after it, so it is the best available, and shared tagged Lower quality. unmonitored: Radarr or Sonarr says it doesn't monitor
+// the title, so their search never looked for it: never the best available; held back with that reason.
 export function verdict(
   item: Pick<Item, 'kind' | 'sizeBytes'> & { quality?: Quality; year?: number; series?: { year?: number }; dateAdded?: string },
-  { anime = false, searchedAt }: { anime?: boolean; searchedAt?: number } = {},
+  { anime = false, searchedAt, unmonitored = false }: { anime?: boolean; searchedAt?: number; unmonitored?: boolean } = {},
 ): Verdict {
   const q = item.quality ?? {};
   const resolution = resolutionOf(q);
   const app: App = item.kind === 'movie' ? 'radarr' : 'sonarr';
-  let x265 = false;
-  if (q.release) {
-    const parsed = { title: q.release, group: releaseGroup(q.release), resolution };
-    const hdr = q.hdr === true || HDR_NAME.test(q.release);
-    for (const rule of RULES[app]) {
-      // HDR the server measured counts as HDR the name did not say.
-      if ((hdr || anime) && rule.name.startsWith('x265')) continue;
-      if (!matches(rule.tests, parsed)) continue;
-      if (rule.name.startsWith('x265')) x265 = true;
-      else return { pass: false, rule: rule.name, why: rule.why };
-    }
-  }
-  if (!anime && isHevc(q.codec) && q.hdr === false && resolution !== undefined && resolution < 2160 && resolution >= 720) x265 = true;
+  const format = barFormat(app, q, { anime });
+  if (format && format !== X265) return { pass: false, rule: format, why: RULES[app].find((r) => r.name === format)!.why };
+  const x265 = format === X265;
   const kbps = videoKbps(item);
   const floor = resolution === undefined ? undefined : FLOOR_KBPS[resolution];
   if (kbps !== undefined && floor && kbps < (isHevc(q.codec) ? floor.hevc : floor.other)) {
@@ -179,6 +191,7 @@ export function verdict(
   const released = releasedIn(item);
   const recent = released !== undefined && released >= RECENT_FROM;
   const added = item.dateAdded ? Date.parse(item.dateAdded) : NaN;
+  if (recent && unmonitored) return { pass: false, rule: 'x265 (HD)', why: unwatched(app) };
   const bestAvailable = searchedAt !== undefined && Number.isFinite(added) && added <= searchedAt;
   return recent && !bestAvailable ? { pass: false, rule: 'x265 (HD)', why: WAITING } : { pass: true, lower: true };
 }
@@ -215,14 +228,17 @@ export function compareCopies(a: Item, b: Item): number {
 export type BelowBar = { key: string; title: string; rule: string; why: string; sharedAnyway?: true };
 
 // The catalog your friends see: every copy that passes the bar, and those you share anyway, marked so. hidden: the
-// copies below the bar, the ones shared anyway among them. searched: when your Radarr (movie) and Sonarr (episode)
-// last completed their cutoff-unmet search.
-export function applyBar(catalog: Catalog, sharedAnyway: ReadonlySet<string>, searched: { movie?: number; episode?: number } = {}): { shared: Catalog; hidden: BelowBar[] } {
+// copies below the bar, the ones shared anyway among them. searched: looked, each title's key your Radarr or Sonarr
+// last completed a search for, and when; unmonitored, the keys of the titles they don't monitor (trashRun.ts).
+export function applyBar(catalog: Catalog, sharedAnyway: ReadonlySet<string>, searched: { looked?: Readonly<Record<string, number>>; unmonitored?: readonly string[] } = {}): { shared: Catalog; hidden: BelowBar[] } {
   const hidden: BelowBar[] = [];
   const animeShows = new Set((catalog.shows ?? []).filter((s) => isAnime(s.genres)).flatMap(showKeys));
+  const unwatchedKeys = new Set(searched.unmonitored ?? []);
   const keep = <T extends Item>(item: T): T[] => {
     const anime = item.kind === 'movie' ? isAnime(item.genres) : showKeys(item.series).some((k) => animeShows.has(k));
-    const v = verdict(item, { anime, searchedAt: searched[item.kind] });
+    const unmonitored = [...itemKeys(item), ...(item.kind === 'episode' ? showKeys(item.series) : [])].some((k) => unwatchedKeys.has(k));
+    const searchedAt = itemKeys(item).map((k) => searched.looked?.[k]).find((at) => at !== undefined);
+    const v = verdict(item, { anime, searchedAt, unmonitored });
     if (v.pass) return [v.lower ? { ...item, lowerQuality: true as const } : item];
     const keys = itemKeys(item);
     const anyway = keys.some((k) => sharedAnyway.has(k));

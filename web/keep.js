@@ -40,7 +40,7 @@ const noFolder = '<p class="mut">No folder for saved copies is set, so nothing i
 // One part: its name and "Set up later in Settings"; once put off, one line that brings it back. required: no
 // putting off (the Quality check while Radarr or Sonarr is short of the TRaSH minimum).
 function part(s, id, title, body, { required = false } = {}) {
-  if (required) return `<section class="card part" aria-label="${title}"><div class="row"><b class="grow">${title}</b><span class="mut">Needed to share</span></div>${body}</section>`;
+  if (required) return `<section class="card part" aria-label="${title}"><div class="row"><b class="grow">${title}</b><span class="mut">Needed to join a group</span></div>${body}</section>`;
   const later = s.wiz.later.has(id);
   const button = `<button type="button" class="btn slim" data-a="later" data-part="${id}">${later ? 'Set up now' : 'Set up later in Settings'}</button>`;
   return `<section class="card part${later ? ' later' : ''}" aria-label="${title}"><div class="row"><b class="grow">${title}</b>${later ? '<span class="mut">Later, in Settings</span>' : ''}${button}</div>${later ? '' : body}</section>`;

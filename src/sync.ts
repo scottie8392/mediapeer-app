@@ -365,7 +365,7 @@ async function careStep(store: Store, pointers: PointerConfig | undefined, saves
     const care = released.care;
     const settling = store.carries.all();
     const titles = protect(recorded, new Map([...care].filter(([key]) => !settling.some((c) => c.itemKey === key))), settings);
-    store.put({ protectedTitles: titles });
+    store.put({ protectedTitles: titles, playedEpisodes: [...care].flatMap(([key, c]) => (c.played && key.startsWith('episode:') ? [key] : [])) });
     const keep = saves && placed ? await keepStep(store, saves, care, settling, placed, ask) : undefined;
     // A removal finished just before MediaPeer stopped is forgotten here: the server scans its folder now.
     await rescan(store, pointers).catch(() => undefined);

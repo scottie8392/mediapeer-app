@@ -20,6 +20,12 @@ export type FakeArr = {
   profiles: any[];
   formats: any[];
   writes(): { method: string; path: string; body?: any }[];
+  // Runs before each request is answered: may wait (a slow answer), change what the app holds (an edit made in Radarr
+  // meanwhile), or return a status to answer with instead (an app failing part-way).
+  intercept?: (req: { method: string; path: string }) => void | number | Promise<void | number>;
+  // Runs after a request is done: true drops the answer, so the change is made but its caller never hears (a lost
+  // answer, or one that timed out).
+  drop?: (req: { method: string; path: string }) => boolean;
   close(): Promise<void>;
 };
 
@@ -64,8 +70,14 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://arr');
       const body = data ? JSON.parse(data) : undefined;
-      requests.push({ method: req.method ?? '', path: url.pathname, body });
-      const send = (status: number, payload?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload));
+      const send = (status: number, payload?: unknown) => (fake.drop?.({ method: req.method ?? '', path: url.pathname }) ? res.destroy() : res.writeHead(status, { 'content-type': 'application/json' }).end(payload === undefined ? '' : JSON.stringify(payload)));
+      void Promise.resolve(fake.intercept?.({ method: req.method ?? '', path: url.pathname })).then((status) => {
+        if (status) return send(status, { message: 'failed on purpose' });
+        requests.push({ method: req.method ?? '', path: url.pathname, body });
+        answer(url, body, send);
+      });
+    });
+    const answer = (url: URL, body: any, send: (status: number, payload?: unknown) => unknown) => {
       if (`${req.method} ${url.pathname}` === 'GET /ping') return send(200, { status: 'OK' });
       if (req.headers['x-api-key'] !== key) return send(401);
       const q = (name: string) => url.searchParams.get(name);
@@ -180,7 +192,7 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
         }));
       }
       if (route === 'POST /api/v3/command') {
-        const command = { ...body, id: next++, status: 'completed' };
+        const command = { ...body, id: next++, status: 'completed', queued: new Date().toISOString() };
         commands.push(command);
         if (body.name === 'ManualImport') {
           for (const f of body.files) {
@@ -205,10 +217,10 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
         return send(201, { ...command, status: 'queued' });
       }
       return send(404);
-    });
+    };
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return {
+  const fake: FakeArr = {
     kind,
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     key,
@@ -225,4 +237,5 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
       return new Promise((resolve) => server.close(() => resolve()));
     },
   };
+  return fake;
 }

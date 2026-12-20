@@ -12,6 +12,7 @@ import type { FakeMediaServer } from '../fakes/mediaServer.ts';
 import { startFakeTailscaleApi } from '../fakes/tailscaleApi.ts';
 import type { ApiBackend } from '../fakes/tailscaleApi.ts';
 import { jobText } from '../../web/jobs.js';
+import { shownOf } from '../../src/trashMatch.ts';
 
 // The five-second rule (CONTRIBUTING.md, "Release gates"): every button a person presses on MediaPeer's page, from the
 // first login to joining or starting a group, answers within 5 s with the next screen or a clear done state. Work that
@@ -183,7 +184,15 @@ describe('every press answers within 5 s, and long work shows its progress', { s
       return res;
     }
 
-    return { name, port, call, view, press, log: () => log, tailscale: async () => (await call('GET', '/api/tailscale')).body };
+    // A press the page answers with reads only (Walk through setup again): the reads it makes, timed together.
+    async function look(flow: string, label: string, paths: string[]): Promise<Answer[]> {
+      const at = Date.now();
+      const answers = await Promise.all(paths.map((path) => call('GET', path)));
+      rows.push({ flow, press: `${name}: ${label}`, ms: Date.now() - at, status: Math.max(...answers.map((a) => a.status)) });
+      return answers;
+    }
+
+    return { name, port, call, view, press, look, log: () => log, tailscale: async () => (await call('GET', '/api/tailscale')).body };
   }
 
   before(async () => {
@@ -269,7 +278,7 @@ describe('every press answers within 5 s, and long work shows its progress', { s
     const trashOf = async () => (await alex.view()).quality.trash;
     await alex.press('quality', 'TRaSH: Check now', '/api/trash/check', {}, { later: 'trash' });
     assert.ok((await trashOf()).check.gaps.length > 0, 'a fresh Radarr does not meet the TRaSH minimum');
-    await alex.press('quality', 'TRaSH: Fix it', '/api/trash/apply', {}, { later: 'trash' });
+    await alex.press('quality', 'TRaSH: Fix it', '/api/trash/apply', { shown: shownOf((await trashOf()).check) }, { later: 'trash' });
     const applied = await trashOf();
     assert.deepEqual(applied.check.gaps.filter((g: any) => g.which === 'radarr'), [], JSON.stringify(applied.check));
     assert.ok(applied.changed.length > 0);
@@ -281,8 +290,8 @@ describe('every press answers within 5 s, and long work shows its progress', { s
     // A group: with Radarr short of the TRaSH minimum, Alex can't start one until Fix it. Then Alex starts it, Sam
     // takes the offer, Riley joins by invite, then leaves.
     const refused = await alex.call('POST', '/api/group/start', { token: api.apiToken });
-    assert.deepEqual([refused.status, refused.body.error], [409, 'Finish the Quality check first: press Fix it, then join.']);
-    await alex.press('quality', 'TRaSH: Fix it (before the group)', '/api/trash/apply', {}, { later: 'trash' });
+    assert.deepEqual([refused.status, refused.body.error], [409, 'Finish the Quality check first: open the Quality tab and press Fix it, then join.']);
+    await alex.press('quality', 'TRaSH: Fix it (before the group)', '/api/trash/apply', { shown: shownOf((await trashOf()).check) }, { later: 'trash' });
     const inGroup = (v: any) => v.group !== null;
     // The start page checks the token as it is pasted (no press): a bad one, a Tailscale that does not answer, the good one.
     const email = 'alexs.mediapeer.group@example.com';
@@ -303,6 +312,15 @@ describe('every press answers within 5 s, and long work shows its progress', { s
     await riley.press('group', 'Join the group (invite)', '/api/group/join', { code: invite, consent: true }, { later: 'group', done: inGroup });
     await riley.press('group', 'Sync now (in the group)', '/api/sync', {}, { later: 'sync' });
     await riley.press('group', 'Leave the group', '/api/group/leave', {}, { later: 'group', done: (v) => v.group === null });
+
+    // Walk through setup again (Settings, or #setup): the page reads the view and the libraries, and changes nothing.
+    // Its beta box's Undo the Quality fix is Remove everything MediaPeer added; Clear the saved group login asks
+    // MediaPeer nothing (the login is on the page until Start the group).
+    const [walked] = await alex.look('setup again', 'Walk through setup again', ['/api/view', '/api/libraries']);
+    assert.equal(walked!.body.beta, true, 'a beta version offers the testing box');
+    assert.ok(walked!.body.quality.trash.changed.length > 0, 'the Quality fix is there to undo');
+    await alex.press('setup again', 'Undo the Quality fix', '/api/trash/remove-all', {}, { later: 'trash' });
+    assert.deepEqual((await alex.view()).quality.trash.changed, []);
 
     // The table, then the rule.
     const table = ['| Flow | Press | Answered | HTTP | Job ran | Job still at most | Job steps |', '|---|---|---|---|---|---|---|'];

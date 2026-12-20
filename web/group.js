@@ -1,6 +1,6 @@
 // A group (docs/groups.md): the first choice of setup (join one, or start one), the start page, the join screen with
 // its consent, an invite a friend offered, the members on Sharing, and the Group account card on Settings.
-import { fixStep, fixUp } from './quality.js';
+import { fixFirst, fixStep, fixUp } from './quality.js';
 import { progressBlock, running } from './jobs.js';
 import { andList, busyBtn, check, day, esc, fmt, formError } from './ui.js';
 
@@ -32,9 +32,10 @@ export function lineText(l) {
 // --- Setup's first choice ---
 
 // Join first and by default: most people are invited. Start is for the one person whose friends have no group yet.
-export function groupChoice(s) {
-  // With Radarr or Sonarr connected, the TRaSH minimum comes first (quality.js).
-  if (fixUp(s)) return `<h1>Quality check</h1>${fixIntro(s)}${fixStep(s)}`;
+// With Radarr or Sonarr connected, the TRaSH minimum comes first (quality.js): in first-run setup, which has no tabs,
+// right here (inline); elsewhere, a pointer to the Quality tab.
+export function groupChoice(s, { inline = false } = {}) {
+  if (fixUp(s)) return inline ? `<h1>Quality check</h1>${fixIntro(s)}${fixStep(s)}` : `<h1>Join your friends</h1>${fixFirst()}`;
   const g = s.group;
   const v = s.view;
   const offer = offersOf(v)[0];
@@ -48,7 +49,7 @@ export function groupChoice(s) {
 }
 
 // Above screen 1 only: why the Quality check stands before the group.
-const fixIntro = (s) => (s.trashFixed || running(s.view, 'trash') ? '' : '<p class="sub">Everyone in a group shares good copies. One fix first.</p>');
+const fixIntro = (s) => (s.trashFixed || running(s.view, 'trash') ? '' : '<p class="sub">Everyone in a group shares higher-quality copies. MediaPeer needs one fix first.</p>');
 
 // --- Joining ---
 
@@ -86,7 +87,7 @@ function offerBox(s, o) {
 export function offersCard(s) {
   const o = offersOf(s.view)[0];
   if (!o || groupOf(s.view)) return '';
-  return `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${fixUp(s) ? `${fixIntro(s)}${fixStep(s)}` : offerBox(s, o)}</div>`;
+  return `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${fixUp(s) ? fixFirst() : offerBox(s, o)}</div>`;
 }
 
 // --- Starting ---

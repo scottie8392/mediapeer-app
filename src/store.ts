@@ -31,6 +31,9 @@ export type State = {
   protectSettings: ProtectSettings;
   saveSettings: SaveSettings;
   protectedTitles: ProtectedTitle[];
+  // The episodes of shows being watched that a counted user had played at the last care read (sync.ts judge), by item
+  // key: watching keeps no copy of them, and Kept safe says why.
+  playedEpisodes?: string[];
   login: Login | null;
   sessions: Session[];
   access: Access;

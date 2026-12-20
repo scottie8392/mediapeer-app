@@ -299,6 +299,9 @@ test("a kept show's other episodes say what each is: streaming from which friend
   const writing = { state: 'writing' as const, movieLibraryId: 'm', tvLibraryId: 't', onlyKeys: ['episode:tvdb:78490:1:1'] };
   assert.deepEqual(buildView(source({ dryRun: pointers, own: mine, protectedTitles, saves, writeMode: writing })).otherEpisodes['show:tvdb:78490']!.map((e) => `${e.season}:${e.episode} ${e.state}`), ['1:1 streams', '1:3 missing', '1:4 missing', '1:5 missing', '1:6 yours'], 'with a test limit on writing, only the listed pointers stream');
   assert.deepEqual(buildView(source({ protectedTitles })).otherEpisodes, { 'show:tvdb:78490': [] }, 'no plan yet: nothing can be called missing');
+  const played = buildView(source({ friends: [SAM, RILEY], dryRun: pointers, own: mine, protectedTitles, saves, played: ['episode:tvdb:78490:1:4'] })).otherEpisodes['show:tvdb:78490']!;
+  assert.deepEqual(played.find((e) => e.episode === 4), { state: 'streams', from: [SAM.id], played: true, season: 1, episode: 4 }, 'a played episode of a show being watched streams, and says it was played');
+  assert.equal(played.filter((e) => 'played' in e).length, 1);
 });
 
 test('Recently removed: newest first, with the friends each streams from now; one kept again has no row, and a kept show lists its own with why', () => {

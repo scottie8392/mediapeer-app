@@ -99,7 +99,7 @@ const COPY_WORD = { saved: 'saved', 'handed-over': 'saved', copying: 'copying', 
 const WHY_WORD = { watched: 'watched', unplayed: 'removed after 30 days', 'stream-instead': 'streaming instead', unhearted: 'un-hearted' };
 const OTHER_WORD = { streams: 'streaming', yours: 'in your library', missing: 'missing' };
 const WORDS = [...new Set([...Object.values(COPY_WORD), ...Object.values(WHY_WORD), ...Object.values(OTHER_WORD)])];
-const wordOf = (e) => (e.row ? COPY_WORD[e.row.copy.state] : e.state === 'removed' ? WHY_WORD[e.why] : OTHER_WORD[e.state]);
+const wordOf = (e) => (e.row ? COPY_WORD[e.row.copy.state] : e.state === 'removed' ? WHY_WORD[e.why] : e.played ? 'watched' : OTHER_WORD[e.state]);
 const ALL = { 'not copied': 'none copied yet', 'copy failed': 'every copy failed' };
 const seasonName = (n) => (n === 0 ? 'Specials' : `Season ${n}`);
 
@@ -132,7 +132,8 @@ const WHY_LINE = { watched: 'Watched', unplayed: 'Removed after 30 days without 
 const removedLine = (v, r) => `${WHY_LINE[r.why]}${r.from.length ? `, streams from ${friendsNamed(v, r.from)}` : ''} · ${day(r.removedAt)}`;
 const OTHER_LINE = {
   removed: removedLine,
-  streams: (v, e) => `Streams from ${friendsNamed(v, e.from)}`,
+  // A played episode of a show being watched is never copied (docs/screens.md): the row says why.
+  streams: (v, e) => (e.played ? `Watched · streams from ${friendsNamed(v, e.from)}` : `Streams from ${friendsNamed(v, e.from)}`),
   yours: () => 'In your library',
   missing: (v, e) =>
     e.fill?.state === 'asked'

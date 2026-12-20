@@ -180,7 +180,7 @@ function usedOn(iso, now) {
 // needs MediaPeer's own Tailscale; a MediaPeer without it connects with one friend by a code, as in beta 8, and so can
 // any MediaPeer outside a group from Sharing.
 function pairStep(s) {
-  return s.view.tailscale.state === 'off' ? codeStep(s) : groupChoice(s);
+  return s.view.tailscale.state === 'off' ? codeStep(s) : groupChoice(s, { inline: true });
 }
 
 // The connect step of beta 8, by a code: with its own Tailscale, MediaPeer signs in first.

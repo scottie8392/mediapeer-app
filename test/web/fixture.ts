@@ -15,6 +15,7 @@ import type { FriendLink } from '../../src/link.ts';
 import { detailsText, FEEDBACK_REPO, scrub } from '../../src/feedback.ts';
 import type { Job, JobKind, Progress } from '../../src/jobs.ts';
 import { copyRun } from '../../src/view.ts';
+import { blockFor, gapsOf } from '../../src/trashMatch.ts';
 import type { OtherEpisode } from '../../src/episodes.ts';
 import type { GroupView, OfferView } from '../../src/groupRun.ts';
 import type { MemberId } from '../../src/domain.ts';
@@ -156,6 +157,7 @@ function base(): View {
     copyRun: null,
     asks: [],
     jobs: {},
+    endedJobs: [],
     syncing: null,
   };
 }
@@ -473,36 +475,51 @@ const VIEWS: Record<string, () => View> = {
     },
   }),
   'quality-none': () => ({ ...VIEWS.full!(), quality: { hidden: [], fromFriends: [] } }),
-  // The TRaSH minimum: a member set up away from TRaSH (a minimum of -1500, BR-DISK let through at -500), with gaps
-  // in Radarr and Sonarr, and the files a block would replace counted.
+  // The TRaSH minimum, in the shape of a real member's Radarr and Sonarr (2026-12-20): a minimum of -1500, upgrades on,
+  // BR-DISK let through at -500 on purpose, and x265 (HD) not set (0) in two profiles of each. Fix it changes only
+  // that score; the files a block would replace counted.
   'trash-gaps': () => {
     const v = VIEWS['quality-hidden']!();
-    const gap = (which: 'radarr' | 'sonarr', profileId: number, profile: string, kind: 'format' | 'upgrades' | 'minimum', words: string, format?: string) => ({ key: `${which}:${profileId}:${kind}:${format ?? ''}`, which, profileId, profile, kind, words, ...(format && { format, was: 0 }) });
+    const x265 = (which: 'radarr' | 'sonarr', profileId: number, profile: string) => ({ key: `${which}:${profileId}:format:x265 (HD)`, which, profileId, profile, kind: 'format' as const, format: 'x265 (HD)', was: 0, score: -1000, words: `x265 re-encodes at HD aren't held back for a better copy in ${profile} (${which === 'radarr' ? 'Radarr' : 'Sonarr'})` });
+    const brdisk = (which: 'radarr' | 'sonarr', profileId: number, profile: string) => ({ key: `${which}:${profileId}:format:BR-DISK`, which, profileId, profile, format: 'BR-DISK', score: -500, words: `Your ${profile} profile allows raw disc copies on purpose (scored -500)`, block: false });
     const classic = 'WEB-1080p + Remux (classic/rare)';
     const check = {
       at: at(0),
       apps: [
-        { which: 'radarr' as const, profiles: [{ id: 4, name: 'HD-1080p', changed: false }, { id: 5, name: classic, changed: false }] },
-        { which: 'sonarr' as const, profiles: [{ id: 1, name: 'WEB-1080p', changed: false }] },
+        { which: 'radarr' as const, profiles: [{ id: 9, name: 'Remux + WEB 1080p', changed: false }, { id: 10, name: 'Remux + WEB 2160p', changed: false }, { id: 11, name: 'HD Bluray + WEB', changed: false }] },
+        { which: 'sonarr' as const, profiles: [{ id: 14, name: 'WEB-1080p', changed: false }, { id: 17, name: classic, changed: false }] },
       ],
-      gaps: [
-        { ...gap('radarr', 4, 'HD-1080p', 'format', "x265 re-encodes at HD aren't held back for a better copy in HD-1080p (Radarr)", 'x265 (HD)'), score: -1000 },
-        { ...gap('radarr', 4, 'HD-1080p', 'format', "Copies from poor-quality groups aren't blocked in HD-1080p (Radarr)", 'LQ'), score: -10000 },
-        { ...gap('radarr', 5, classic, 'format', `3D copies aren't blocked in ${classic} (Radarr)`, '3D'), score: -10000 },
-        gap('radarr', 5, classic, 'upgrades', `Copies in ${classic} (Radarr) aren't swapped for a better one: upgrades are off`),
-        { ...gap('sonarr', 1, 'WEB-1080p', 'format', "x265 re-encodes at HD aren't blocked in WEB-1080p (Sonarr)", 'x265 (HD)'), score: -10000 },
-      ],
-      own: [{ key: `radarr:5:format:BR-DISK`, which: 'radarr' as const, profileId: 5, profile: classic, format: 'BR-DISK', score: -500, words: `Your ${classic} profile allows raw disc copies on purpose (scored -500)`, block: false }],
-      back: false,
-      files: { at: at(0), radarr: { movies: 81 }, sonarr: { episodes: 884, shows: 55 } },
+      gaps: [x265('radarr', 9, 'Remux + WEB 1080p'), x265('radarr', 10, 'Remux + WEB 2160p'), x265('sonarr', 14, 'WEB-1080p'), x265('sonarr', 17, classic)],
+      own: [brdisk('radarr', 9, 'Remux + WEB 1080p'), brdisk('sonarr', 17, classic)],
+      back: [] as ('radarr' | 'sonarr')[],
+      files: { at: at(0), gaps: '', radarr: { movies: 81, monitored: 81 }, sonarr: { episodes: 884, shows: 55, monitored: 884 } },
     };
-    return { ...v, quality: { ...v.quality!, trash: { arrs: ['radarr', 'sonarr'] as ('radarr' | 'sonarr')[], check, changed: [], searches: {} } } };
+    return { ...v, quality: { ...v.quality!, trash: { arrs: ['radarr', 'sonarr'] as ('radarr' | 'sonarr')[], check, changed: [], made: [] as ('radarr' | 'sonarr')[], searches: {}, note: null, fixed: null, elsewhere: [] as { which: 'radarr' | 'sonarr'; was: string }[], anime: [] as string[] } } };
+  },
+  // A member set up strict, with upgrades off: Radarr's HD-1080p refuses anything scored below zero, and Sonarr has none
+  // of TRaSH's formats yet. Fix it refuses re-encodes there entirely and says so; upgrades stay off, said once.
+  'trash-strict': () => {
+    const v = VIEWS['trash-gaps']!();
+    const strict = (which: 'radarr' | 'sonarr', id: number, name: string) => ({ id, name, upgradeAllowed: false, minFormatScore: 0, cutoffFormatScore: 0, formatItems: [] });
+    const radarr = gapsOf('radarr', [strict('radarr', 4, 'HD-1080p')], blockFor('radarr').map((b, i) => ({ id: 501 + i, name: b.format.name })));
+    const sonarr = gapsOf('sonarr', [strict('sonarr', 1, 'WEB-1080p')], []);
+    const check = {
+      ...v.quality!.trash!.check!,
+      apps: [
+        { which: 'radarr' as const, profiles: [{ id: 4, name: 'HD-1080p', changed: false }] },
+        { which: 'sonarr' as const, profiles: [{ id: 1, name: 'WEB-1080p', changed: false }], missing: blockFor('sonarr').map((b) => b.format.name) },
+      ],
+      gaps: [...radarr.gaps, ...sonarr.gaps],
+      own: [...radarr.own, ...sonarr.own],
+      notes: [...radarr.notes, ...sonarr.notes],
+    };
+    return { ...v, quality: { ...v.quality!, trash: { ...v.quality!.trash!, check } } };
   },
   // After Fix it: every profile meets it; the titles held back wait for a better copy.
   'trash-done': () => {
     const v = VIEWS['trash-gaps']!();
     const check = { ...v.quality!.trash!.check!, gaps: [], apps: v.quality!.trash!.check!.apps.map((a) => ({ ...a, profiles: a.profiles.map((p) => ({ ...p, changed: true })) })) };
-    return { ...v, quality: { ...v.quality!, trash: { ...v.quality!.trash!, check, changed: ['radarr:4', 'radarr:5', 'sonarr:1'], searches: { radarr: { id: 77, startedAt: at(2), status: 'completed', endedAt: at(1) }, sonarr: { id: 78, startedAt: at(2), status: 'started' } } } } };
+    return { ...v, quality: { ...v.quality!, trash: { ...v.quality!.trash!, check, changed: ['radarr:9', 'radarr:10', 'sonarr:14', 'sonarr:17'], searches: { radarr: { id: 77, startedAt: at(2), status: 'completed', endedAt: at(1), titles: 81 }, sonarr: { id: 78, startedAt: at(2), status: 'started', titles: 884 } } } } };
   },
   // The same, with no title held back: the findings and the press on one screen.
   'trash-gaps-only': () => {
@@ -513,15 +530,26 @@ const VIEWS: Record<string, () => View> = {
   'trash-back': () => {
     const v = VIEWS['trash-done']!();
     const t = v.quality!.trash!;
-    return { ...v, quality: { ...v.quality!, trash: { ...t, check: { ...t.check!, back: true, gaps: VIEWS['trash-gaps']!().quality!.trash!.check!.gaps.slice(0, 1) } } } };
+    return { ...v, quality: { ...v.quality!, trash: { ...t, check: { ...t.check!, back: ['radarr'] as ('radarr' | 'sonarr')[], gaps: VIEWS['trash-gaps']!().quality!.trash!.check!.gaps.slice(0, 1) } } } };
   },
   // Setup's last step with its Quality check.
   'trash-setup': () => ({ ...VIEWS.friends!(), quality: VIEWS['trash-gaps']!().quality }),
   // Joining a group with Radarr and Sonarr short of the TRaSH minimum: the Quality check comes first. fixing: the
   // press's progress; fixed: the same once done (the page shows screen 2 until Continue).
   'trash-join': () => ({ ...VIEWS['group-setup']!(), quality: { ...VIEWS['trash-gaps']!().quality!, hidden: [] } }),
-  'trash-fixing': () => ({ ...VIEWS['trash-join']!(), jobs: { trash: { id: 8, kind: 'trash', state: 'running', startedAt: at(0), elapsedMs: 4_000, progress: { step: 'blocking', done: 2, total: 3 } } } }),
-  'trash-fixed': () => ({ ...VIEWS['group-setup']!(), quality: { ...VIEWS['trash-done']!().quality!, hidden: [] } }),
+  'trash-fixing': () => ({ ...VIEWS['trash-join']!(), jobs: { trash: { id: 8, kind: 'trash', state: 'running', startedAt: at(0), elapsedMs: 4_000, progress: { step: 'blocking', which: 'radarr', done: 1, total: 2 }, press: 'apply', writes: ['radarr', 'sonarr'] } } }),
+  'trash-fixed': () => {
+    const q = VIEWS['trash-done']!().quality!;
+    const fixed = { at: at(1), ok: ['radarr', 'sonarr'] as ('radarr' | 'sonarr')[], did: { radarr: { made: 0, changed: 2 }, sonarr: { made: 0, changed: 2 } }, failed: [] };
+    return { ...VIEWS['group-setup']!(), quality: { ...q, hidden: [], trash: { ...q.trash!, fixed } } };
+  },
+  // Walk through setup again (#setup): connected with Alex by code, not in a group yet, with Tailscale; short of the
+  // TRaSH minimum (start), or meeting it (met).
+  'replay-start': () => ({ ...VIEWS['trash-gaps']!(), tailscale: TS_RUNNING, beta: true }),
+  'replay-met': () => ({ ...VIEWS['trash-done']!(), tailscale: TS_RUNNING, beta: true }),
+  // Kept safe: Burning River being watched, its first episode played before MediaPeer could copy it, so it streams
+  // (docs/screens.md, a show being watched keeps an episode not yet played, never a played one).
+  'kept-watched': () => ({ ...VIEWS.episodes!(), otherEpisodes: { ...EVERY_OTHER, [RIVER]: [{ ...streams(1, [1])[0]!, played: true as const }, missing(RIVER, 2, 5), asOther(RIVER_REMOVED[1]!), ...streams(3, upTo(8))] } }),
   // A friend's titles left out for their quality, on the Library page: one shown from Riley instead.
   'quality-from-friend': () => ({
     ...VIEWS['friends-asks']!(),

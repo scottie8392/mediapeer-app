@@ -7,6 +7,8 @@ import { placePicks } from './settings.js';
 import { running } from './jobs.js';
 import { phaseOf, pickedLibraries, READY, stepIn } from './setup.js';
 import { posterLoader } from './posters.js';
+import { replayMove } from './replay.js';
+import { shownOf } from './quality.js';
 import { ARR_NAMES, friendName, nameOf, posterImg, posterMark, serverLabel } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -202,7 +204,7 @@ function load() {
     loading.add('trash-check');
     api('api/trash/check', {}, true).catch(() => failed.add('trash-check')).finally(() => refresh());
   }
-  if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings'))) once('libraries', 'api/libraries');
+  if ((phase === 'add' && s.wiz.step >= 5) || (phase === 'app' && (s.route === 'sharing' || s.route === 'settings' || s.route === 'setup'))) once('libraries', 'api/libraries');
   if (phase === 'app' && s.route === 'settings') once('users', 'api/users');
   if (phase === 'app' && s.route === 'settings' && s.view.friends.length) once('duplicates', 'api/duplicates');
   if (phase === 'app' && s.route === 'library') once('library', 'api/library');
@@ -266,7 +268,8 @@ function friendsJoined(before) {
 // A job that ended since the last read: its failure is shown, and the page moves on as the work's own call used to.
 // Jobs that ended before this page opened are old news.
 function jobsEnded(first) {
-  for (const job of Object.values(s.view.jobs ?? {})) {
+  // Every job that ended, also one whose place in jobs another press's job took since.
+  for (const job of [...(s.view.endedJobs ?? []), ...Object.values(s.view.jobs ?? {})]) {
     if (job.state === 'running' || s.seenJobs.has(job.id)) continue;
     s.seenJobs.add(job.id);
     if (first) continue;
@@ -555,6 +558,12 @@ const groupActions = {
   'group-offer-decline': (el) => groupCall('group-decline', () => api('api/group/offers/decline', { from: el.dataset.from })),
   // The link opens in a new tab by itself; the step ticks when the person comes back to this page.
   'group-check': () => checkToken(startKey(s.group)),
+  // Walk through setup again's testing box (replay.js): the start page's Gmail address and password, from empty.
+  'group-clear': () => ((s.replayAsk = null), Object.assign(s.group, { email: '', password: '', check: null, error: null })),
+  'replay-ask': (el) => (s.replayAsk = el.dataset.what || null),
+  'replay-next': () => replayMove(s, s.replay + 1),
+  'replay-back': () => replayMove(s, s.replay - 1),
+  'replay-go': (el) => replayMove(s, el.dataset.step),
   'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: groupEmail(s.group), password: s.group.password }, 'Your group is ready. MediaPeer forgot the access token: you can delete it in Tailscale.'),
   'group-invite': () => groupCall('group-invite', async () => (s.group.invite = await api('api/group/invite', {}))),
   'group-invite-close': () => (s.group.invite = null),
@@ -610,16 +619,26 @@ const actions = {
     }),
   // The TRaSH minimum (quality.js): each press starts the trash job, followed in the view, or saves a choice.
   'trash-check': () => trashJob('trash-check', 'api/trash/check', {}),
-  'trash-apply': () => ((s.trashFixed = true), trashJob('trash-apply', 'api/trash/apply', {})),
+  // Fix it: its Done screen shows only for this press; a press MediaPeer refused shows none.
+  'trash-apply': () => {
+    s.trashFixed = true;
+    return run('trash-apply', async () => {
+      try {
+        await api('api/trash/apply', { shown: shownOf(s.view.quality.trash.check) }, true);
+      } catch (e) {
+        s.trashFixed = false;
+        throw e;
+      }
+      await refresh();
+    });
+  },
   'trash-undo': (el) => trashJob(`trash-undo:${el.dataset.which}:${el.dataset.id}`, 'api/trash/undo', { which: el.dataset.which, id: Number(el.dataset.id) }),
-  'trash-remove-all': () => trashJob('trash-remove-all', 'api/trash/remove-all', {}),
+  'trash-search': (el) => trashJob(`trash-search:${el.dataset.which}`, 'api/trash/search', { which: el.dataset.which }),
+  'trash-move': (el) => trashJob(`trash-move:${el.dataset.which}`, 'api/trash/move', { which: el.dataset.which }),
+  'trash-remove-all': () => ((s.replayAsk = null), trashJob('trash-remove-all', 'api/trash/remove-all', {})),
   // Screen 2 of the fix: Continue goes back to where the member was (joining, Home, setup).
   'trash-fixed-ok': () => (s.trashFixed = false),
-  'trash-own': (el) =>
-    run(`trash-own:${el.dataset.key}:${el.dataset.block}`, async () => {
-      await api('api/trash/own', { key: el.dataset.key, block: el.dataset.block === 'true' });
-      await refresh();
-    }),
+  'trash-own': (el) => trashJob(`trash-own:${el.dataset.key}:${el.dataset.block}`, 'api/trash/own', { key: el.dataset.key, block: el.dataset.block === 'true' }),
   next: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) + 1),
   back: () => (s.wiz.step = stepIn(phaseOf(s.view), s.wiz.step) - 1),
   pick: (el) => {
@@ -1113,6 +1132,8 @@ $('release').addEventListener('close', () => {
 window.addEventListener('hashchange', () => {
   if (!s.view) return;
   s.route = routeOf(s.view, location.hash);
+  // Walk through setup again starts at its first step each time it is opened.
+  if (s.route === 'setup') [s.replay, s.replayAsk] = [0, null];
   s.error = null;
   failed.clear();
   s.confirmUnhook = false;

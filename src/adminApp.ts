@@ -8,7 +8,7 @@ import type { ServerLogin } from './adminParse.ts';
 import { arrConfig, getBackFrom } from './arr.ts';
 import { arrRoutes } from './arrRoutes.ts';
 import { qualityRoutes } from './qualityRoutes.ts';
-import { removeAllTrash, trashBlocksJoining, trashView } from './trashRun.ts';
+import { checkTrash, removeAllTrash, trashBlocksJoining, trashView, trashWrites } from './trashRun.ts';
 import { notShared } from './quality.ts';
 import { answerAsk } from './asks.ts';
 import { gate, startThrottle, viaTailscale } from './auth.ts';
@@ -17,13 +17,13 @@ import { authRoutes } from './authRoutes.ts';
 import { isRecord, KIND_NAME, parseFriendId } from './domain.ts';
 import type { Ask, Friend, MemberId } from './domain.ts';
 import { duplicates } from './duplicates.ts';
-import { FEEDBACK_REPO, feedbackDetails } from './feedback.ts';
+import { FEEDBACK_REPO, feedbackDetails, IN_BETA } from './feedback.ts';
 import { fillGap } from './fills.ts';
 import { removeFriend, removalOf } from './friends.ts';
 import * as groups from './groupRun.ts';
 import { hook, move, NotReady, unhook } from './hookup.ts';
 import { startJobs } from './jobs.ts';
-import type { JobKind, Report } from './jobs.ts';
+import type { Job, JobKind, Report } from './jobs.ts';
 import { BadRequest, listen, NotFound, send } from './http.ts';
 import type { Config, Handler, Loop, Reply, Streamer } from './http.ts';
 import { authenticate, careClient, findServers, mediapeerApiKey, readOnlyClient, SERVER_URLS, setupClient } from './mediaserver.ts';
@@ -55,8 +55,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
   // Long work runs as a job (jobs.ts). With "Prefer: respond-async", as the page sends it, the call answers 202 with
   // the job at once and the page follows it in GET /api/view; without, it answers when the work ends, as before.
   const jobs = startJobs();
-  const longWork = async <T>(prefer: string | undefined, kind: JobKind, work: (report: Report) => Promise<T>, answer: (value: T) => unknown): Promise<Reply> => {
-    const { job, result } = jobs.start(kind, work);
+  const longWork = async <T>(prefer: string | undefined, kind: JobKind, work: (report: Report) => Promise<T>, answer: (value: T) => unknown, as?: string, writes?: Job['writes']): Promise<Reply> => {
+    const { job, result } = jobs.start(kind, work, as, writes);
     if (/(^|[\s,;])respond-async\b/i.test(prefer ?? '')) return { status: 202, json: { job }, headers: { 'preference-applied': 'respond-async' } };
     return { status: 200, json: answer(await result) };
   };
@@ -65,11 +65,23 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
     if (!friend) throw new NotFound('No friend with that id. GET /api/friends lists them.');
     return friend;
   };
+  // Undo everything when the member leaves the group or takes MediaPeer out: a trash job of its own, writing to the
+  // apps it names, so Home says MediaPeer is changing their settings while it runs.
+  const undoAllTrash = (): Promise<void> => {
+    const writes = trashWrites(store);
+    return writes.length ? jobs.start('trash', (report) => removeAllTrash(store, report), 'remove-all', writes).result : removeAllTrash(store);
+  };
   let removing: Friend | undefined;
   const groupDeps = { store, config, loop };
-  // Starting or joining a group waits for the TRaSH minimum when Radarr or Sonarr is connected.
-  const mustMeetTrash = async () => {
-    if (await trashBlocksJoining(store)) throw new NotReady('Finish the Quality check first: press Fix it, then join.');
+  // Starting or joining a group waits for the TRaSH minimum when Radarr or Sonarr is connected, by the stored check, so
+  // the press answers at once. With no check yet, one starts as the trash job, which the Quality tab follows.
+  const mustMeetTrash = () => {
+    const blocks = trashBlocksJoining(store);
+    if (blocks) throw new NotReady('Finish the Quality check first: open the Quality tab and press Fix it, then join.');
+    if (blocks === undefined) {
+      jobs.start('trash', (report) => checkTrash(store, report, { files: true }), 'check');
+      throw new NotReady('MediaPeer is checking your Radarr and Sonarr for the Quality check first. Open the Quality tab to follow it, then join.');
+    }
   };
   // An invite pasted ({code}), or the one a friend connected by code offered ({from: <friend id>}).
   const inviteOf = (body: unknown): string => {
@@ -255,8 +267,11 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const pointers = folders.need('pointers');
       return longWork(prefer, 'unhook', (report) => loop.serial(async () => {
         const unhooked = await unhook(store, pointers, report);
-        // Taking MediaPeer out puts Radarr and Sonarr back too; an app that does not answer keeps its record for Undo.
-        await removeAllTrash(store).catch(() => undefined);
+        // Taking MediaPeer out puts Radarr and Sonarr back too; an app that does not answer keeps its record for Undo,
+        // and the job's error says so.
+        await undoAllTrash().catch((err: Error) => {
+          throw new Error(`MediaPeer is out of your libraries, but it couldn't undo its Quality changes. ${err.message} Then press Undo everything on the Quality tab.`);
+        });
         return unhooked;
       }), (unhooked) => unhooked);
     },
@@ -351,6 +366,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         own: store.get('ownCatalog'),
         removed: store.removed.all(),
         fills: store.fills.all(),
+        played: store.get('playedEpisodes') ?? [],
         saves: store.saves.all(),
         asks: store.asks.all(),
         folders: folders.status(),
@@ -360,12 +376,13 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         access: store.get('access'),
         tailscale: await tailscaleView(),
         jobs: jobs.latest(),
+        endedJobs: jobs.ended(),
         syncing: loop.progress() ?? null,
         copies: loop.copies(),
       });
       const ts = await tailscaleState();
       const { group, offers } = groups.groupView(store, ts, (id) => friendOnline(lastSync, id));
-      return { status: 200, json: { ...view, group, groupOffers: offers, quality: { hidden: store.get('belowBar') ?? null, fromFriends: notShared(friends.map((f) => ({ ...f, catalog: store.friendCatalog(f.id) })), dryRun), trash: trashView(store) } } };
+      return { status: 200, json: { ...view, beta: IN_BETA, group, groupOffers: offers, quality: { hidden: store.get('belowBar') ?? null, fromFriends: notShared(friends.map((f) => ({ ...f, catalog: store.friendCatalog(f.id) })), dryRun), trash: trashView(store) } } };
     },
 
     'GET /api/library': async () => ({
@@ -400,7 +417,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       if (typeof token !== 'string' || (email !== undefined && typeof email !== 'string') || (password !== undefined && typeof password !== 'string')) {
         throw new BadRequest('Send {"token": "tskey-api-...", "email"?: "...", "password"?: "..."}.');
       }
-      await mustMeetTrash();
+      mustMeetTrash();
       const secret = await groups.setUp(groupDeps, token, email?.trim() || undefined);
       return longWork(prefer, 'group', (report) => groups.start(groupDeps, { secret, email, password }, report), (r) => r);
     },
@@ -422,7 +439,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       if (!isRecord(body) || body.consent !== true) throw new BadRequest('Send {"consent": true} with the invite: joining shares your ticked libraries with every member.');
       // An invite that cannot be used here is told at once; what follows runs behind the group the page shows.
       groups.preview(store, code);
-      await mustMeetTrash();
+      mustMeetTrash();
       return longWork(prefer, 'group', (report) => groups.join(groupDeps, code, report), (r) => r);
     },
 
@@ -437,7 +454,9 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const opts = { ...(typeof handTo === 'string' && { handTo: handTo as MemberId }), withoutAdmin: withoutAdmin === true };
       return longWork(prefer, 'group', async (report) => {
         const sync = await groups.leave(groupDeps, opts, report);
-        await removeAllTrash(store).catch(() => undefined);
+        await undoAllTrash().catch((err: Error) => {
+          throw new Error(`You left the group, but MediaPeer couldn't undo its Quality changes. ${err.message} Then press Undo everything on the Quality tab.`);
+        });
         return sync;
       }, (sync) => ({ left: true, sync }));
     },

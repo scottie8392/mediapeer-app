@@ -17,6 +17,7 @@ import { createPeerApp } from './peerApp.ts';
 import { callFriendsThrough } from './peerClient.ts';
 import type { SaveConfig } from './saver.ts';
 import { openStore } from './store.ts';
+import { pinTrash } from './trashRun.ts';
 import { machineName, startTailscale } from './tailscale.ts';
 import type { Tailscale } from './tailscale.ts';
 
@@ -157,6 +158,9 @@ export async function serve(): Promise<void> {
   const startLogin = await loginFromEnv(env);
   const dataDir = env.MEDIAPEER_DATA ?? './data';
   const store = openStore(dataDir);
+  // A store from before 0.5.0-beta.16 keeps its records for the Radarr and Sonarr connected now, before anything (an
+  // address from the environment) can change them.
+  pinTrash(store);
   const folders = mediaFolders(store, source);
   store.put({ arr: seedArr(store.get('arr'), arr) });
   if (startLogin && !store.get('login')) store.put({ login: await makeLogin(startLogin.user, startLogin.password), sessions: [] });

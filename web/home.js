@@ -4,7 +4,7 @@ import { groupCard, groupNews } from './group.js';
 import { progressBlock, running } from './jobs.js';
 import { isSaved, keptGroups, keptRow, runLine, showLine } from './kept.js';
 import { friendCheck, linkRow } from './link.js';
-import { qualityCard } from './quality.js';
+import { qualityLine } from './quality.js';
 import { tailscaleRow, twoWayShare, unreachableHelp } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
 
@@ -37,7 +37,7 @@ export function home(s) {
         : `${f} removed ${asks.length === 1 ? 'a title' : `${asks.length} titles`} you cared about. Answer below.`
       : `${cap(whoseHtml(v))} titles are in your ${sv}. Nothing to do.`;
   return `<div class="scr"><div class="head"><h1>Home</h1>${friendPill(v)}</div><p class="sub">${sub}</p>
-  ${groupNews(s)}${asks.length ? asksCard(s, asks) : ''}${qualityCard(s, { home: true })}
+  ${groupNews(s)}${asks.length ? asksCard(s, asks) : ''}${qualityLine(s)}
   <div class="grid">
    <div class="card stat"><span class="mut">In your ${sv} from ${f}</span><b>${fmt(t.movies)}</b><span class="mut">movies · ${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')}</span></div>
    <div class="card stat"><span class="mut">Kept safe</span><b>${fmt(v.kept.length)}</b><span class="mut">hearted, being watched or saved</span></div>

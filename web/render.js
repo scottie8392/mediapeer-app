@@ -5,6 +5,8 @@ import { foldersChecking } from './folders.js';
 import { home } from './home.js';
 import { anyRunning } from './jobs.js';
 import { kept } from './kept.js';
+import { qualityPage } from './quality.js';
+import { replay } from './replay.js';
 import { library } from './library.js';
 import { settings, sharing } from './settings.js';
 import { authScreen, countsIn, inSetup, phaseOf, wizard } from './setup.js';
@@ -38,6 +40,10 @@ export function initialState() {
     open: new Set(),
     // The Quality check's Fix it was pressed: its second screen shows until Continue (quality.js).
     trashFixed: false,
+    // Walk through setup again (#setup, replay.js): the step on screen.
+    replay: 0,
+    // Its testing box's confirm on screen: 'login' or 'quality' (replay.js), or null.
+    replayAsk: null,
     confirmUnhook: false,
     welcome: false,
     busy: null,
@@ -68,13 +74,15 @@ export const blankCred = (user = '') => ({ user, password: '', again: '', curren
 
 export function navFor(view) {
   const library = several(view) ? ['library', "Friends' library", 'Library'] : ['library', `${whose(view)} library`, whose(view)];
-  const all = [['home', 'Home', 'Home'], library, ['kept', 'Kept safe', 'Kept'], ['sharing', 'Sharing', 'Sharing'], ['settings', 'Settings', 'Settings']];
-  return friendsOf(view).length && view.titles.writing ? all : all.filter(([id]) => ['home', 'sharing', 'settings'].includes(id));
+  const quality = view.quality ? [['quality', 'Quality', 'Quality']] : [];
+  const all = [['home', 'Home', 'Home'], library, ['kept', 'Kept safe', 'Kept'], ['sharing', 'Sharing', 'Sharing'], ...quality, ['settings', 'Settings', 'Settings']];
+  return friendsOf(view).length && view.titles.writing ? all : all.filter(([id]) => ['home', 'sharing', 'quality', 'settings'].includes(id));
 }
 
 export function routeOf(view, hash) {
   const id = String(hash ?? '').replace(/^#/, '');
-  return navFor(view).some(([r]) => r === id) ? id : 'home';
+  // #setup: Walk through setup again, from Settings or typed in; not in the nav.
+  return id === 'setup' || navFor(view).some(([r]) => r === id) ? id : 'home';
 }
 
 export function needsPoll(view) {
@@ -129,5 +137,5 @@ export function renderMain(s) {
   if (!s.view) return `<div class="scr"><p class="mut">Loading MediaPeer…</p></div>`;
   if (inSetup(s)) return wizard(s);
   // The sidebar, with its Send feedback, is hidden on a phone: there it sits at the end of each screen.
-  return `${{ home, library, kept, sharing, settings }[s.route](s)}<p class="fb-phone">${FEEDBACK_LINK}</p>`;
+  return `${{ home, library, kept, sharing, quality: qualityPage, settings, setup: replay }[s.route](s)}<p class="fb-phone">${FEEDBACK_LINK}</p>`;
 }

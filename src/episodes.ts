@@ -13,7 +13,8 @@ import { showKeyOf, showKeys } from './plan.ts';
 export type NotKept =
   | { state: 'removed'; why: RemovedWhy; removedAt: string; from: FriendId[] }
   | { state: 'yours' }
-  | { state: 'streams'; from: FriendId[] }
+  // played: a counted user played it, so a show being watched keeps no copy of it (docs/screens.md).
+  | { state: 'streams'; from: FriendId[]; played?: true }
   // itemKey: the key the episode would have, to ask Sonarr for it; fill: what Sonarr said when it was asked lately.
   | { state: 'missing'; itemKey: string; fill?: FillAnswer };
 // episodeEnd: the last episode a two-part file holds ("S01E01-E02").
@@ -77,7 +78,7 @@ export function streamsFrom(src: EpisodeSources): (itemKey: string) => FriendId[
 // Each show with a kept episode, by show key: its other episodes, by season and episode. Specials (season 0) are left
 // out, as MediaPeer never points at them. removed: the copies gone back to streaming lately, of any show. fills: what
 // Sonarr was asked lately about episodes missing, by item key.
-export function otherEpisodes(kept: readonly KeptEpisode[], src: EpisodeSources, removed: readonly RemovedEpisode[] = [], fills: readonly Fill[] = []): Record<string, OtherEpisode[]> {
+export function otherEpisodes(kept: readonly KeptEpisode[], src: EpisodeSources, removed: readonly RemovedEpisode[] = [], fills: readonly Fill[] = [], played: ReadonlySet<string> = new Set()): Record<string, OtherEpisode[]> {
   const shows = byShow(kept, (row) => [row.showKey]);
   if (shows.size === 0) return {};
   const planned = src.pointers;
@@ -88,19 +89,19 @@ export function otherEpisodes(kept: readonly KeptEpisode[], src: EpisodeSources,
   return Object.fromEntries(
     [...shows].map(([showKey, rows]) => [
       showKey,
-      othersOf(showKey, rows, (pointers.get(showKey) ?? []).filter((p) => !src.only || src.only.has(p.itemKey)), own.get(showKey) ?? [], removed.filter((r) => r.showKey === showKey), planned ? asked : undefined),
+      othersOf(showKey, rows, (pointers.get(showKey) ?? []).filter((p) => !src.only || src.only.has(p.itemKey)), own.get(showKey) ?? [], removed.filter((r) => r.showKey === showKey), planned ? asked : undefined, played),
     ]),
   );
 }
 
 // fills: what Sonarr was asked, by item key; undefined before the first plan says what streams, when nothing is missing.
-function othersOf(showKey: string, kept: KeptEpisode[], pointers: PointerPlan[], own: Episode[], removed: RemovedEpisode[], fills: Map<string, Fill> | undefined): OtherEpisode[] {
+function othersOf(showKey: string, kept: KeptEpisode[], pointers: PointerPlan[], own: Episode[], removed: RemovedEpisode[], fills: Map<string, Fill> | undefined, played: ReadonlySet<string>): OtherEpisode[] {
   const at = (season: number, episode: number) => `${season}:${episode}`;
   const found = new Map<string, OtherEpisode>();
   const span = (e: Pick<Episode, 'season' | 'episode' | 'episodeEnd'>) => ({ season: e.season, episode: e.episode, ...(e.episodeEnd !== undefined && e.episodeEnd > e.episode && { episodeEnd: e.episodeEnd }) });
   // Weakest first, so your own file takes the place of a pointer, and a copy just removed the place of both: the
   // catalog your server sent before the removal still lists the copy as yours until the next sync.
-  for (const p of pointers) if (p.item.kind === 'episode' && p.item.season > 0) found.set(at(p.item.season, p.item.episode), { state: 'streams', from: [...new Set(p.sources.map((s) => s.friend))], ...span(p.item) });
+  for (const p of pointers) if (p.item.kind === 'episode' && p.item.season > 0) found.set(at(p.item.season, p.item.episode), { state: 'streams', from: [...new Set(p.sources.map((s) => s.friend))], ...(played.has(p.itemKey) && { played: true as const }), ...span(p.item) });
   for (const e of own) if (e.season > 0) found.set(at(e.season, e.episode), { state: 'yours', ...span(e) });
   for (const r of removed) {
     if (r.season === 0) continue;

@@ -21,6 +21,10 @@ const VERSION = (() => {
   }
 })();
 
+// While MediaPeer is in beta, the page offers testers ways to start fresh (web/replay.js). At 1.0 this is false, and
+// the page drops them.
+export const IN_BETA = VERSION.includes('beta');
+
 // Everything the details block can say. Each field is a word, a number or a version number; only the problem
 // sentences carry text from outside, and they go through scrub first.
 export type Facts = {

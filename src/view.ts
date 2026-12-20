@@ -27,6 +27,8 @@ export type View = {
   // Added by GET /api/view.
   // fromFriends: what each friend's MediaPeer did not share for its quality, and whose copy you get instead.
   quality?: { hidden: BelowBar[] | null; fromFriends: FriendBelowBar[]; trash?: TrashView };
+  // MediaPeer is a beta (feedback.ts IN_BETA): the page offers testers ways to start fresh. Added by GET /api/view.
+  beta?: boolean;
   me: { name: string };
   server: { state: 'needs-server' } | { state: 'linked'; kind: ServerKind; url: string; sharedLibraryIds: string[] };
   // In the order they were connected. online is null until a sync has asked that friend; titles counts the titles
@@ -57,6 +59,8 @@ export type View = {
   asks: Ask[];
   // The latest job of each kind the page or the command started (jobs.ts), and where the full sync under way is.
   jobs: Partial<Record<JobKind, Job>>;
+  // The jobs that ended lately, so a failure is seen even when another press's job took its place in jobs.
+  endedJobs: Job[];
   syncing: Progress | null;
 };
 
@@ -137,7 +141,7 @@ export type LibShow = {
 type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
 // own: your server's catalog at the last sync. copies: what the saver is doing, from its memory. removed: the copies
 // gone back to streaming lately (store.removed). fills: what Sonarr was asked about missing episodes (store.fills).
-export type ViewSource = Stored & { name: string; own?: Catalog; removed?: Removed[]; fills?: Fill[]; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; syncing?: Progress | null; copies?: SaverReport };
+export type ViewSource = Stored & { name: string; own?: Catalog; removed?: Removed[]; fills?: Fill[]; played?: string[]; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; endedJobs?: Job[]; syncing?: Progress | null; copies?: SaverReport };
 
 export function buildView(src: ViewSource): View {
   const { setup, lastSync, writeMode, dryRun } = src;
@@ -174,11 +178,12 @@ export function buildView(src: ViewSource): View {
     access: src.access,
     tailscale: src.tailscale,
     kept,
-    otherEpisodes: otherEpisodes(episodesOf(kept), episodes, episodesOf(removed), src.fills),
+    otherEpisodes: otherEpisodes(episodesOf(kept), episodes, episodesOf(removed), src.fills, new Set(src.played)),
     removed,
     copyRun: copyRun(kept, copies.landed, typical),
     asks: src.asks.filter((a) => a.state === 'open' || a.state === 'failed').sort((a, b) => b.askedAt.localeCompare(a.askedAt)),
     jobs: src.jobs ?? {},
+    endedJobs: src.endedJobs ?? [],
     syncing: src.syncing ?? null,
   };
 }

@@ -781,7 +781,7 @@ describe('round 4: a login, Login and access, and Radarr/Sonarr set up from Sett
 
   test('Settings: Login and access says who is logged in, offers Change password and Log out, and the Tailscale switch is off by default', () => {
     const html = page(STATES.full!(), 'settings').html;
-    assert.deepEqual([...html.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]), ['Keep safe', 'Drive space', 'Where titles show', 'Login and access']);
+    assert.deepEqual([...html.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]), ['Keep safe', 'Setup', 'Drive space', 'Where titles show', 'Login and access']);
     const card = text(html.slice(html.indexOf('<h2>Login and access'))).trim();
     assert.equal(card, 'Login and access Logged in as Sam Change password Log out Only over Tailscale ? Send feedback', 'the phone-only Send feedback ends every screen');
     assert.doesNotMatch(/<input[^>]*id="set-tailscale"[^>]*>/.exec(html)![0], /checked/);
@@ -970,6 +970,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
       [
         'Send feedback Alex online Home Alex\'s Kept Sharing Settings Settings',
         `Keep safe Hearted · until un-hearted ? Watching · until watched ? ✓ Saved by you · for good ? Whose count ? Sam Admin Riley ${CHOICE}`,
+        "Setup MediaPeer walks you through the first-run steps again. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button. Walk through setup again",
         'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up › Fill gaps with Sonarr ?',
         "Where titles show Alex's movies in Movies Alex's shows in Shows Move Take titles out…",
         'Login and access Logged in as Sam Change password Log out Only over Tailscale ? Send feedback',

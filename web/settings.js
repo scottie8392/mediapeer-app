@@ -3,7 +3,7 @@ import { progressBlock, running } from './jobs.js';
 import { keepChoice, why } from './kept.js';
 import { connectAnother, friendsCard } from './friends.js';
 import { accountCard, groupCard } from './group.js';
-import { qualityCard, trashCard } from './quality.js';
+import { qualityNote, undoCard } from './quality.js';
 import { ownTailscale, tailscaleCard } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, canSave, cap, check, credField, diskPicture, esc, fmt, formError, friendName, LIB_TYPE, measured, nameOf, pill, plural, serverLabel, several, tooMany, waitLeft, whoseHtml } from './ui.js';
 
@@ -30,7 +30,7 @@ export function sharing(s) {
   return `<div class="scr"><h1>Sharing</h1><p class="sub">${several(v) ? 'Your friends, and what they can see from your server.' : `What ${esc(f)} can see from your server.`}</p><div class="cols"><div>
   ${groupCard(s)}${v.group ? (v.friends.some((f) => !f.member) ? friendsCard(s) : '') : friendsCard(s) + connectAnother(s)}${libraries}</div>
   <div>${v.group ? '' : tailscaleCard(s)}<div class="card"><b>On your ${sv}</b><div class="row"><span class="grow">One hidden user for MediaPeer: it can't change or delete anything</span>${pill('ok', 'OK')}</div>
-  <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div>${qualityCard(s)}</div></div></div>`;
+  <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div>${qualityNote(s)}</div></div></div>`;
 }
 
 // The libraries picked on Settings for the friend's titles; the ones they are in until a pick changes.
@@ -125,8 +125,10 @@ export function settings(s) {
   ${formError(s.accessError)}
   </div>`;
 
+  const replayCard = `<div class="card"><h2>Setup</h2><p class="mut">MediaPeer walks you through the first-run steps again. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button.</p><div class="btns"><a class="btn" href="#setup">Walk through setup again</a></div></div>`;
+
   return `<div class="scr"><h1>Settings</h1>
-  <div class="cols"><div>${keep}${trashCard(s)}</div><div>${room}${placeCard(s)}${accountCard(s)}${access}</div></div></div>`;
+  <div class="cols"><div>${keep}${undoCard(s)}${replayCard}</div><div>${room}${placeCard(s)}${accountCard(s)}${access}</div></div></div>`;
 }
 
 // The titles your group holds twice or more (GET /api/duplicates), at the end of Drive space once it has loaded, and

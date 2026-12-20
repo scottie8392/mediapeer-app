@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Episode, Movie, Quality } from '../../src/domain.ts';
 import type { Catalog } from '../../src/domain.ts';
-import { applyBar, RECENT_FROM, WAITING, trashFormatOf, compareCopies, releaseGroup, verdict } from '../../src/quality.ts';
+import { applyBar, RECENT_FROM, WAITING, barFormat, compareCopies, releaseGroup, verdict } from '../../src/quality.ts';
 
 // The quality bar (src/quality.ts): which copies fail TRaSH's unwanted formats or the bit rate floor, and which win.
 
@@ -68,9 +68,14 @@ test('TRaSH LQ groups and 3D fail, with a plain reason; an upscale passes, as cl
   assert.deepEqual(verdict(movie({ release: 'Film (2026) [1080p] [WEBRip] [YTS.MX]' })), { pass: false, rule: 'LQ', why: 'From a low-quality release group' });
   assert.equal(verdict(episode({ release: 'Doctor.Who.1963.S01E01.720p.HDTV.Upscaled.x264-GROUP', codec: 'h264', height: 720, videoKbps: 2_000 })).pass, true);
   assert.equal(verdict(movie({ release: 'Film.2026.1080p.HDR.WEB-DL.x265-GROUP' })).pass, true, 'HDR in the name passes the bar');
-  assert.equal(trashFormatOf('radarr', 'Film.2026.1080p.HDR.WEB-DL.x265-GROUP', 1080), 'x265 (HD)', 'but Radarr blocks it: the count of files says so');
-  assert.equal(trashFormatOf('radarr', DIGGER, undefined), 'x265 (HD)');
-  assert.equal(trashFormatOf('sonarr', 'Old.Show.S03E04.DVDRip.XviD-GROUP', 480), undefined);
+  assert.equal(barFormat('radarr', { release: 'Film.2026.1080p.HDR.WEB-DL.x265-GROUP' }), undefined, 'and the count of reduced-quality copies leaves it out too');
+  assert.equal(barFormat('radarr', { release: 'Film (2026)', codec: 'hevc', hdr: true, height: 1080 }), undefined, 'HDR measured, not named');
+  assert.equal(barFormat('radarr', { release: DIGGER }), 'x265 (HD)');
+  assert.equal(barFormat('sonarr', { release: 'Old.Show.S03E04.DVDRip.XviD-GROUP', height: 480 }), undefined);
+  assert.equal(barFormat('radarr', { release: 'New.Movie.2022.DVDRip.x265-GRP', height: 480 }), undefined, 'an SD x265 copy passes: x265 (HD) is held to 720p and 1080p');
+  assert.equal(barFormat('radarr', { release: 'New.Movie.2022.480p.WEBRip.x265-GRP' }), undefined, 'SD by its name');
+  assert.equal(verdict(movie({ release: 'New.Movie.2022.DVDRip.x265-GRP', codec: 'hevc', hdr: false, width: 720, height: 480 })).pass, true);
+  assert.equal(barFormat('radarr', { release: 'New.Movie.2022.WEBRip.x265-GRP' }), 'x265 (HD)', 'resolution not known: TRaSH\'s rule as it is');
   assert.equal(verdict(movie({ release: 'Film.2026.1080p.3D.HSBS.BluRay.x264-GROUP' })).pass, false);
   assert.equal(verdict(episode({ release: 'Show.S01E01.720p.HDTV.x265-MeGusta' })).pass, false);
 });
@@ -218,6 +223,24 @@ test("the same rule for every member: an obscure old x265 film is shared, tagged
   assert.equal(verdict(digger, { searchedAt: Date.parse('2026-10-01T00:00:00Z') }).pass, false, 'a search before the file came does not count');
   assert.deepEqual(verdict(digger, { searchedAt: Date.parse('2026-12-18T00:00:00Z') }), { pass: true, lower: true }, 'the same file after the search: best available, tagged');
   const catalog: Catalog = { server: { kind: 'emby', name: 's', version: '4' }, takenAt: '2026-12-19T00:00:00.000Z', movies: [digger], episodes: [] };
-  assert.equal(applyBar(catalog, new Set(), { movie: Date.parse('2026-12-19T00:00:00Z') }).shared.movies[0]!.lowerQuality, true);
-  assert.equal(applyBar(catalog, new Set(), { episode: Date.parse('2026-12-19T00:00:00Z') }).shared.movies.length, 0, "Sonarr's search says nothing about movies");
+  assert.equal(applyBar(catalog, new Set(), { looked: { 'movie:tmdb:1': Date.parse('2026-12-19T00:00:00Z') } }).shared.movies[0]!.lowerQuality, true, 'a search that named it');
+  assert.equal(applyBar(catalog, new Set(), { looked: { 'movie:tmdb:2': Date.parse('2026-12-19T00:00:00Z') } }).shared.movies.length, 0, 'a search of other titles says nothing about this one');
+  assert.equal(applyBar(catalog, new Set(), { looked: { 'episode:tvdb:1:1:1': Date.parse('2026-12-19T00:00:00Z') } }).shared.movies.length, 0, "Sonarr's search says nothing about movies");
+});
+
+test("S8: a recent x265 copy of a title Radarr or Sonarr doesn't monitor is never the best available: held back, and the reason says why", () => {
+  const digger = movie({ release: DIGGER, codec: 'hevc', hdr: false, height: 1080 }, undefined, { dateAdded: '2026-11-01T00:00:00.000Z' });
+  const show = { ...episode({ release: 'Paper.Engine.S01E02.1080p.WEBRip.x265-PAPERCREW', codec: 'hevc', hdr: false, height: 1080, released: '2019-01-01' }), dateAdded: '2026-11-01T00:00:00.000Z' };
+  const old = movie({ release: 'Obscure.Film.1984.1080p.BluRay.x265-GROUP', codec: 'hevc', hdr: false, height: 1080 }, undefined, { year: 1984, itemId: 'o', ids: { tmdb: '2' } });
+  const catalog: Catalog = { server: { kind: 'emby', name: 's', version: '4' }, takenAt: '2026-12-19T00:00:00.000Z', movies: [digger, old], episodes: [show] };
+  const at = Date.parse('2026-12-19T00:00:00Z');
+  const searched = { looked: { 'movie:tmdb:1': at, 'episode:tvdb:1:1:1': at } };
+  assert.equal(applyBar(catalog, new Set(), searched).shared.movies[0]!.lowerQuality, true, 'monitored: best available after the search');
+  const { shared, hidden } = applyBar(catalog, new Set(), { ...searched, unmonitored: ['movie:tmdb:1', 'show:tvdb:1', 'movie:tmdb:2'] });
+  assert.deepEqual(hidden.map((h) => [h.title, h.why]), [
+    ['Film (2026)', "Radarr isn't monitoring it, so it won't look for a better copy."],
+    ['Show S01E01', "Sonarr isn't monitoring it, so it won't look for a better copy."],
+  ]);
+  assert.deepEqual(shared.movies.map((m) => [m.itemId, m.lowerQuality]), [['o', true]], 'an old title is shared, tagged, monitored or not');
+  assert.equal(applyBar(catalog, new Set(), { ...searched, unmonitored: ['episode:tvdb:1:1:1'] }).hidden[0]?.why, "Sonarr isn't monitoring it, so it won't look for a better copy.", 'one episode not monitored');
 });

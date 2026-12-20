@@ -1,7 +1,7 @@
 // Long work the page follows (src/jobs.ts): Add, Move, Take titles out, Sync now and Remove a friend each answer at
 // once, and the view says where the work is. Each screen shows the job of its button in place of the button, so it is
 // never pressed twice.
-import { clockText, esc, fmt, nameOf, serverLabel, whoseHtml } from './ui.js';
+import { ARR_NAMES, clockText, esc, fmt, nameOf, serverLabel, whoseHtml } from './ui.js';
 
 export const running = (view, kind) => (view?.jobs?.[kind]?.state === 'running' ? view.jobs[kind] : null);
 export const anyRunning = (view) => Object.values(view?.jobs ?? {}).some((job) => job.state === 'running');
@@ -13,6 +13,7 @@ export function jobText(s, kind, progress) {
   const gone = s.removing ? `${esc(nameOf(s.removing))}'s` : "the friend's";
   const sv = serverLabel(s);
   const { step, done, total } = progress;
+  const app = progress.which && ARR_NAMES[progress.which];
   const counted = (words) => `${words}: ${fmt(done ?? 0)} of ${fmt(total ?? 0)}`;
   // Joining: the inviter the invite names, reached try after try; else the members, told of a change.
   const inviter = s.view?.group?.arriving?.kind === 'join' ? `${esc(s.view.group.arriving.by)}'s MediaPeer` : null;
@@ -57,14 +58,15 @@ export function jobText(s, kind, progress) {
       waiting: 'Waiting for MediaPeer to finish what it is doing…',
       reaching: `Reaching your friend's MediaPeer through Tailscale${done ? ` · try ${fmt(done + 1)}` : ''}…`,
     },
+    // The app each step is at, named; the step's own words say what it does there.
     trash: {
       waiting: 'Waiting for MediaPeer to finish what it is doing…',
-      checking: 'Reading your Radarr and Sonarr profiles…',
-      reading: total ? counted('Counting the files in your shows') : 'Counting the files of your movies…',
-      formats: counted("Adding TRaSH's Unwanted formats"),
-      blocking: counted('Blocking below-TRaSH copies in your profiles'),
-      undoing: total ? counted('Putting your profiles back') : 'Putting your profiles back…',
-      searching: 'Asking Radarr and Sonarr to search for better copies…',
+      checking: `Checking your ${app ?? 'Radarr and Sonarr'}…`,
+      reading: total ? counted('Counting the reduced-quality copies in your shows') : 'Counting the reduced-quality copies in your movies…',
+      formats: counted(`Adding TRaSH formats to ${app ?? 'Radarr and Sonarr'}`),
+      blocking: counted(`Changing format scores in your ${app ?? 'Radarr and Sonarr'} profiles`),
+      undoing: total ? counted(`Undoing MediaPeer's changes in your ${app ?? 'Radarr and Sonarr'} profiles`) : `Undoing MediaPeer's changes in your ${app ?? 'Radarr and Sonarr'}…`,
+      searching: `Asking ${app ?? 'Radarr and Sonarr'} to search for better copies…`,
     },
     remove: {
       waiting: 'Waiting for the sync under way…',

@@ -6,6 +6,50 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.16] - 2026-12-20
+
+### Added
+
+- A **Quality** tab. The Quality check, the titles MediaPeer hides from your friends (with Share anyway) and Undo are all there. Home shows one short line, "Quality check needed before you join a group", only while the check is needed. When you try to join or start a group first, MediaPeer sends you to the Quality tab.
+- **Walk through setup again**, in Settings (or open the page at `#setup`). MediaPeer shows every setup step in order, including Join or Start a group and the Quality check. A step you finished has a green check and shows what you chose. MediaPeer changes nothing unless you press a step's own button, so you can walk it any time. Start a group there is the real one. Leaving it takes you back to Home.
+- While MediaPeer is in beta, the first screen of Walk through setup again has a Testing box to start fresh: **Clear the saved group login** (the Gmail address and password typed on Start a group, before the group exists) and **Undo the Quality fix**. Each asks once and touches nothing else: not your friends, your group, your saved copies or Tailscale.
+
+### Changed
+
+- The Quality check uses plain words. It says how many of your movies and episodes are reduced-quality copies, then what Fix it does: it tells Radarr and Sonarr to choose higher-quality copies first, and reduced-quality ones only when nothing better exists, and asks them to search for better copies of the ones you have now. The profile-by-profile score changes, and your own choices for raw disc copies (kept as you set them, with Block), are under **See exact changes**.
+- Fix it now changes only the scores of TRaSH's formats in your profiles, and only scores that were not set or that you chose Block for. It never changes upgrades, the lowest allowed score, the cutoff or anything else. Raw disc copies are blocked only if you choose Block.
+- The Quality check says exactly what Fix it will do for your own settings. Step 2 now reads "Asks Radarr and Sonarr to search for better copies of those 81 movies and 884 episodes", with your own numbers, and the screen says that when Radarr and Sonarr find one they replace the old file, as they always do; MediaPeer itself deletes nothing. A profile that would refuse re-encodes entirely, custom formats being added, upgrades that are off, and a profile that accepts anything each get one plain line, only when they apply. See exact changes lists every score it changes.
+- Pressing Fix it again with nothing to change no longer starts another search.
+- Undo now puts back only the scores MediaPeer set, and only where they are still as MediaPeer left them. Anything you changed in Radarr or Sonarr since stays yours. This applies to Undo, Undo everything, Leave group, Take MediaPeer out and the testing box's Undo the Quality fix. If an earlier version's Fix it also turned upgrades on or raised a score limit, Undo puts that back too.
+- MediaPeer won't undo or delete anything on a different Radarr or Sonarr than the one it changed, and says so. If Radarr or Sonarr is no longer connected, Undo tells you to connect it again instead of failing silently. If you deleted a profile in Radarr since, Undo tells you once and moves on.
+- If Radarr or Sonarr stops answering part-way through Fix it, the other one is still done, and the message says what changed and what didn't. Leave group and Take MediaPeer out now tell you when they couldn't undo the Quality changes.
+- Fix it, Undo and Undo everything run one at a time in the order you press them, and each profile is read again just before it changes, so an edit you make in Radarr meanwhile stays.
+- Fix it changes exactly what the Quality check showed, and nothing else. If Radarr or Sonarr changed since the page showed it, Fix it changes nothing, checks again and asks you to look once more. An app that didn't answer the check, or had nothing to change, is never touched.
+- An app that doesn't answer the check is shown as not checked ("MediaPeer couldn't check Sonarr: Sonarr didn't answer."), never as done. A refused key reads "Radarr refused MediaPeer's key (401)". The Done screen names only the apps where every change worked, and says each failure plainly.
+- If Fix it stops part-way, the message counts the formats it added and the profiles it changed out of those that needed it. Undo everything stays until every format MediaPeer added is gone.
+- Undo after updating from 0.5.0-beta.14 or beta.15 now puts back everything those versions changed, including raw disc copies set to -10000 at Fix it, and removes the formats they added. A value you changed since stays yours.
+- If Radarr or Sonarr moved to a new address, **This is the same Radarr at a new address** lets Undo work there, after MediaPeer finds every profile and custom format just as it last saw them at the old address. If anything doesn't match, it says what and changes nothing.
+- If the search for better copies fails, can't be followed, or doesn't start, the Quality tab says so and offers **Search again**. MediaPeer no longer counts a search as finished just because Radarr didn't answer once.
+- "Some scores MediaPeer set were changed since" (Notifiarr or Recyclarr, if they manage these formats) no longer shows when you chose Block yourself.
+- A profile whose lowest allowed score is -1 now gets a re-encode score of -1, so its gap closes. Before, it stayed open and joining stayed blocked.
+- The count of reduced-quality copies uses the same rule as the quality bar, so x265 copies with HDR or Dolby Vision are no longer counted. The screen names movies or shows only for what it counted, and says Radarr or Sonarr replaces old files only where upgrades are on.
+- Home says MediaPeer is changing your Radarr or Sonarr settings only while Fix it or Undo runs, and names only the apps it is changing. A check says "checking". Members already in a group are told they stay in.
+- Keep, Block, and Start or Join a group answer at once instead of waiting for Radarr and Sonarr.
+- "Waiting for a better copy" shows only where a search can bring one. Copies from poor-quality release names have their own words.
+- Fix it and Undo are stricter about what they touch. A profile change may only change the scores of TRaSH's formats MediaPeer manages, and a new format must be exactly TRaSH's. If Radarr or Sonarr took a change but its answer was lost, MediaPeer reads it again and counts and records what was made, so Undo can take it back.
+- Undo after updating from beta 14 or 15 takes back only what those versions wrote by their own rules: a score you had set yourself before (such as LQ at -500) is never undone, and a profile with nothing of theirs left shows no Undo row.
+- MediaPeer's changes never follow Radarr or Sonarr to a new address on their own. **This is the same Radarr at a new address** now checks every profile and every custom format, including what each format matches, so two fresh installs set up differently are never taken as the same one. Fix it leaves an app alone while MediaPeer can't tell whether it is the one it changed before.
+- The count of reduced-quality copies no longer counts anime that the quality bar shares, and is counted again when your settings change while it runs. See exact changes says when a profile also holds anime.
+- A recent x265 title that Radarr or Sonarr doesn't monitor stays held back, with "Radarr isn't monitoring it, so it won't look for a better copy." Their search never looks for it. The Lower quality line names only the apps whose search finished.
+- The Done screen after Fix it shows only that press's result, and an app that only got TRaSH formats reads "Added 4 TRaSH formats to Sonarr" instead of claiming it now chooses better copies. Sharing no longer says no copies were found before your titles were checked.
+- A Quality press made while another runs no longer hides the first one's progress or failure. Leaving the group and taking MediaPeer out show "MediaPeer is changing your Radarr settings now" on Home while they undo the Quality fix.
+- Fix it now asks Radarr and Sonarr to search for better copies of exactly the reduced-quality movies and episodes it counted that they monitor, instead of their "search all cutoff unmet". That search picks titles by quality alone, so it never looked for most x265 copies whose quality already met your cutoff (on one real Sonarr, 789 of 875). An app with nothing to search is not asked, and is not named in step 2. If you press Fix it before the count is done, Fix it waits for the count first and shows its progress.
+- A title held back while it waits for a better copy is shared as Lower quality only after a search that named it has finished. A search started by an earlier version named no titles: the Quality tab says so and offers **Search again**, which searches the reduced-quality copies in the profiles MediaPeer changed.
+- An SD x265 copy, such as a DVD rip re-encoded in x265, now passes the quality bar and is no longer counted. Only x265 at 720p or 1080p is held back.
+- See exact changes says when a profile that refuses anything scored below zero also holds anime: x265 anime copies will be refused there.
+- If Radarr's answer to a profile change is lost and MediaPeer can't read the profile again, Fix it says "MediaPeer can't tell whether Radarr took the change" instead of saying it changed nothing. Undo can still take the change back, and the next check finds out what Radarr took.
+- Kept safe: an episode of a show being watched that was already played says **Watched · streams from Alex**, and its season counts it as watched. MediaPeer never copies a played episode of a show being watched, and the row now says why.
+
 ## [0.5.0-beta.15] - 2026-12-20
 
 ### Changed
@@ -214,7 +258,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.16...HEAD
+[0.5.0-beta.16]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...v0.5.0-beta.16
 [0.5.0-beta.15]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...v0.5.0-beta.15
 [0.5.0-beta.14]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.13...v0.5.0-beta.14
 [0.5.0-beta.13]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.12...v0.5.0-beta.13

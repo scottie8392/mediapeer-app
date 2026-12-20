@@ -4,9 +4,12 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Job } from '../../src/jobs.ts';
+import { startJobs } from '../../src/jobs.ts';
 import { asFriend, FRIEND_TOKEN, friendEpisode, friendMovie, startFakeFriend } from '../fakes/friend.ts';
 import { startMediaPeer } from '../fakes/mediaPeer.ts';
 import { LIBS, startFakeMediaServer } from '../fakes/mediaServer.ts';
+import { profile, startFakeArr } from '../fakes/arr.ts';
+import { shownOf } from '../../src/trashMatch.ts';
 
 // Long work as jobs (jobs.ts): with "Prefer: respond-async" the call answers 202 at once, GET /api/view says where
 // the work is, and asking again while it runs joins it.
@@ -111,4 +114,57 @@ test('a job that fails says why in the view; Sync now is a job the page can foll
   const failed = (await follow('add')).at(-1)!;
   assert.equal(failed.state, 'failed');
   assert.match(failed.error!, /emby|reach|fetch|connect/i);
+});
+
+test('a different press of the same kind is a job of its own, never joined to the one under way; the same press joins', async () => {
+  const jobs = startJobs();
+  let finish!: () => void;
+  const fix = jobs.start('trash', () => new Promise<string>((r) => (finish = () => r('fix'))), 'apply');
+  const again = jobs.start('trash', async () => 'second fix', 'apply');
+  assert.equal(again.job.id, fix.job.id, 'Fix it twice: one job');
+  const undo = jobs.start('trash', async () => 'undo', 'remove-all');
+  assert.notEqual(undo.job.id, fix.job.id, 'Undo everything during Fix it: its own job, not dropped');
+  assert.equal(await undo.result, 'undo');
+  finish();
+  assert.equal(await fix.result, 'fix');
+});
+
+test("a second press of the same kind hides neither the first job's progress nor its failure", async () => {
+  const jobs = startJobs();
+  let fail!: () => void;
+  const fix = jobs.start('trash', (report) => (report({ step: 'blocking', which: 'radarr', done: 1, total: 2 }), new Promise<string>((_, no) => (fail = () => no(new Error('Radarr: MediaPeer changed 1 of 2 profiles, then stopped.'))))), 'apply');
+  let finish!: () => void;
+  const undo = jobs.start('trash', () => new Promise<void>((r) => (finish = r)), 'remove-all');
+  await new Promise((r) => setImmediate(r));
+  assert.equal(jobs.latest().trash?.id, fix.job.id, 'the job working now is the one shown, with its progress');
+  assert.equal(jobs.latest().trash?.progress.step, 'blocking');
+  fail();
+  await fix.result.catch(() => undefined);
+  assert.equal(jobs.latest().trash?.id, undo.job.id);
+  assert.deepEqual(jobs.ended().map((j) => [j.id, j.state, j.error]), [[fix.job.id, 'failed', 'Radarr: MediaPeer changed 1 of 2 profiles, then stopped.']], 'its failure stays to be seen');
+  finish();
+  await undo.result;
+});
+
+test('Take MediaPeer out undoes the Quality fix as a trash job that writes, so Home says MediaPeer is changing those settings', async (t) => {
+  const { alex, follow } = await scenario(t);
+  const radarr = await startFakeArr('radarr', join(mkdtempSync(join(tmpdir(), 'mediapeer-out-')), 'r'), {}, {}, { profiles: [profile(4, 'HD-1080p', { minFormatScore: -1500, formatItems: [] })], formats: [] });
+  t.after(() => radarr.close());
+  alex.store.put({ arr: { radarr: { url: radarr.url, key: radarr.key } } });
+  await alex.call('POST', '/api/trash/check', {});
+  const check = (await alex.call('GET', '/api/view')).body.quality.trash.check;
+  assert.equal((await alex.call('POST', '/api/trash/apply', { shown: shownOf(check) })).status, 200);
+  assert.ok((await alex.call('GET', '/api/view')).body.quality.trash.changed.length > 0);
+  assert.equal((await alex.call('POST', '/api/write-mode', HOOK)).status, 200);
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  let undoing = false;
+  radarr.intercept = ({ method }) => (method === 'PUT' ? ((undoing = true), held) : undefined);
+  assert.equal((await alex.call('POST', '/api/unhook', {}, ASYNC)).status, 202);
+  while (!undoing) await new Promise((r) => setTimeout(r, 5));
+  const trash = (await alex.call('GET', '/api/view')).body.jobs.trash;
+  assert.deepEqual([trash.state, trash.press, trash.writes], ['running', 'remove-all', ['radarr']]);
+  release();
+  assert.equal((await follow('unhook')).at(-1)!.state, 'done');
+  assert.deepEqual((await alex.call('GET', '/api/view')).body.quality.trash.changed, []);
 });

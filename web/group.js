@@ -40,7 +40,7 @@ export function groupChoice(s, { inline = false } = {}) {
   const g = s.group;
   const v = s.view;
   const offer = offersOf(v)[0];
-  if (offer) return `<h1>${esc(offer.by)} invited you to a group</h1>${offerBox(s, offer)}`;
+  if (offer) return `<h1>${offerHead(offer)}</h1>${offerBox(s, offer)}`;
   const choice = (id, title, text) =>
     `<button type="button" class="card choice${g.mode === id ? ' on' : ''}" data-a="group-mode" data-mode="${id}" aria-pressed="${g.mode === id}"><b>${g.mode === id ? '● ' : '○ '}${title}</b><span class="mut">${text}</span></button>`;
   return `<h1>Join your friends</h1><p class="sub">MediaPeer friends share as a group. Everyone in it sees each other's movies and shows in their own library.</p>
@@ -76,8 +76,11 @@ function consentBox(s, p, join) {
   ${formError(s.group.error)}<div class="btns"><button class="btn" data-a="group-cancel">Cancel</button>${busyBtn(s, 'group-join', label, 'Joining…', join)}</div></div>`;
 }
 
-// An invite a friend connected before the group offered over the link you have today.
+// An invite a friend connected before the group offered over the link you have today. One whose key ran out can't be
+// joined: it says whom to ask, and Got it puts it away, which brings back Join a group for the new one.
+const offerHead = (o) => (o.expired ? `${esc(o.by)}'s invite has expired` : `${esc(o.by)} invited you to a group`);
 function offerBox(s, o) {
+  if (o.expired) return `<p class="sub">Ask ${esc(o.by)} for a new one, and paste it in MediaPeer when it comes.</p><div class="btns"><button type="button" class="btn pri" data-a="group-offer-decline" data-from="${esc(o.from)}">Got it</button></div>`;
   const working = job(s);
   if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
   const p = { group: o.group, members: o.members, outside: [] };
@@ -88,7 +91,7 @@ function offerBox(s, o) {
 export function offersCard(s) {
   const o = offersOf(s.view)[0];
   if (!o || groupOf(s.view)) return '';
-  return `<div class="card"><h2>${esc(o.by)} invited you to a group</h2>${fixUp(s) ? fixFirst() : offerBox(s, o)}</div>`;
+  return `<div class="card"><h2>${offerHead(o)}</h2>${fixUp(s) && !o.expired ? fixFirst() : offerBox(s, o)}</div>`;
 }
 
 // --- Starting ---
@@ -165,18 +168,35 @@ export function startPage(s) {
 
 // --- Inviting ---
 
-// The message to text with an invite: what it is, where to paste it, and the code last, since the join reads a pasted
-// message from MPG1- on (src/group.ts, decodeGroupCode).
-export const inviteMessage = (code) =>
-  `Join my MediaPeer group, so we see each other's movies and shows. In MediaPeer, open Sharing, press I have an invite (or Join a group), and paste this whole message. No such button? Update MediaPeer first. It works once, within a day.\n\n${code}`;
+// The invite page (docs/join.html), served by the public repository's GitHub Pages: the steps to join, for a friend
+// with MediaPeer or without it.
+export const INVITE_PAGE = 'https://scottie8392.github.io/mediapeer-app/join.html';
+
+// The page's link for one invite. Everything is after #, which a browser never sends to the page's host. until is the
+// expiry in Unix seconds. code is the code without its MPG1-: MediaPeer before 0.5.0-beta.17 reads a pasted message
+// from its first MPG1- on, so the message's one MPG1- is the code at its end.
+export const inviteLink = ({ code, from, expiresAt }) => {
+  const secs = Math.floor(Date.parse(expiresAt) / 1000);
+  return `${INVITE_PAGE}#${new URLSearchParams({ from, ...(secs > 0 && { until: String(secs) }), code: code.replace(/^MPG1-/i, '') })}`;
+};
+
+// The message to text with an invite: the page's link first, then where to paste it in MediaPeer, and the code last,
+// since the join reads a pasted message from its last MPG1- on (src/group.ts, decodeGroupCode).
+export const inviteMessage = (invite) =>
+  `${inviteLink(invite)}\n\nJoin my MediaPeer group, so we see each other's movies and shows. Open the link above for the steps. Already have MediaPeer? Open Sharing, press I have an invite (or Join a group), and paste this whole message. No such button? Update MediaPeer first. It works once, within a day.\n\n${invite.code}`;
 
 // An invite made to text (POST /api/group/invite): the ready message, Copy message, and the code alone for anyone who
 // wants it. inv.for: the friend connected by code it was made for.
 export function inviteBox(s, inv) {
   const f = inv.for && s.view.friends.find((x) => x.id === inv.for);
-  const message = inviteMessage(inv.code);
+  if (Date.parse(inv.expiresAt) <= s.now) {
+    const again = inv.for ? `data-a="group-invite-for" data-friend="${esc(inv.for)}"` : 'data-a="group-invite"';
+    return `<div class="card invite"><b>This invite has expired</b><span class="mut">Invites last a day. If ${f ? esc(nameOf(f)) : 'your friend'} didn't use it, make a new one to text.</span>
+  <div class="btns">${busyBtn(s, inv.for ? `group-invite:${inv.for}` : 'group-invite', 'Make a new invite', 'Making an invite…', again)}<button type="button" class="btn" data-a="group-invite-close">Done</button></div></div>`;
+  }
+  const message = inviteMessage({ code: inv.code, from: s.view.me.name, expiresAt: inv.expiresAt });
   const left = until(inv.expiresAt, s.now);
-  return `<div class="card invite"><b>Text this to ${f ? esc(nameOf(f)) : 'your friend'}</b><textarea class="inp" rows="6" readonly aria-label="The message to text">${esc(message)}</textarea>
+  return `<div class="card invite"><b>Text this to ${f ? esc(nameOf(f)) : 'your friend'}</b><textarea class="inp" rows="9" readonly aria-label="The message to text">${esc(message)}</textarea>
   <span class="mut">The invite works once${left ? ` and expires ${left}` : ''}. Anyone who has it can join, so text it only to ${f ? esc(nameOf(f)) : 'the friend you mean'}.</span>
   <div class="btns"><button type="button" class="btn pri" data-a="copy" data-text="${esc(message)}">Copy message</button><button type="button" class="btn" data-a="copy" data-text="${esc(inv.code)}">Copy code only</button><button type="button" class="btn" data-a="group-invite-close">Done</button></div></div>`;
 }

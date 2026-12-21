@@ -53,8 +53,13 @@ test('an invite that expired, or never reached them, says so and offers a new on
     s.view.friends[0].invited = { sent: 'code', expiresAt: '2026-12-12T17:00:00Z' };
   };
   const after = text(renderMain(page('group-founded-expired', 'sharing', made)));
-  assert.match(after, /Alex is invited to your group You made an invite for Alex\. Text it to them if you haven't yet\. It expires in 23 hours\. Invited, hasn't joined yet Remove… Text this to Alex Join my MediaPeer group/);
+  assert.match(after, /Alex is invited to your group You made an invite for Alex\. Text it to them if you haven't yet\. It expires in 23 hours\. Invited, hasn't joined yet Remove… Text this to Alex https:\/\/scottie8392\.github\.io\/mediapeer-app\/join\.html#from=home&#38;until=\d+&#38;code=xyz Join my MediaPeer group/);
   assert.match(after, /text it only to Alex\. Copy message Copy code only Done/);
+  // Left open past its expiry, the box says so and makes a new one for the same friend.
+  const stale = renderMain(page('group-founded-expired', 'sharing', (s) => (made(s), (s.now = Date.parse('2026-12-12T17:00:00Z')))));
+  assert.match(text(stale), /This invite has expired Invites last a day\. If Alex didn't use it, make a new one to text\. Make a new invite Done/);
+  assert.match(stale, /data-a="group-invite-for" data-friend="a1e0a1e0"[^>]*>Make a new invite/);
+  assert.doesNotMatch(stale, /Copy message/);
   // A press that failed says why under that friend's row.
   const failed = text(renderMain(page('group-founded-expired', 'home', (s) => Object.assign(s.group, { inviteFor: s.view.friends[0].id, error: 'Tailscale did not answer in time.' }))));
   assert.match(failed, /Make an invite for Alex Tailscale did not answer in time\./);

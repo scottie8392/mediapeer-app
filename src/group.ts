@@ -338,7 +338,9 @@ export function friendsWithGroup(friends: Friend[], group: Group | undefined): {
 // offers each friend connected today a code before it moves): then the joiner finds the inviter by id, on port.
 // secret: the one-time join secret. The names are for the consent screen, read before anything is joined. pairs: a
 // mark per friend connected by code the invite is for (pairMark), so such a friend joining is known as that friend.
-export type GroupCode = { key: string; url?: string; port: number; inviter: MemberId; inviterKey: string; secret: string; group: string; by: string; members: string[]; loginServer?: string; pairs?: string[] };
+// expiresAt: when the key and the secret stop working, so an expired invite is told at the paste, not at Join. A code
+// from before 0.5.0-beta.18 has none, and those versions ignore it.
+export type GroupCode = { key: string; url?: string; port: number; inviter: MemberId; inviterKey: string; secret: string; group: string; by: string; members: string[]; loginServer?: string; pairs?: string[]; expiresAt?: string };
 
 const CODE_PREFIX = 'MPG1-';
 
@@ -368,9 +370,11 @@ export function encodeGroupCode(code: GroupCode): string {
 export class GroupCodeError extends Error {}
 
 // The code alone, or a message that ends with it, as the page's ready-to-text message does: from its last MPG1- on.
+// Or the invite page's link alone (web/group.js, inviteLink), whose code= holds the code without its MPG1-.
 export function decodeGroupCode(text: string): GroupCode {
-  const at = [...text.matchAll(/MPG1-/gi)].at(-1)?.index ?? 0;
-  const body = text.slice(at).trim().replace(/\s+/g, '');
+  const at = [...text.matchAll(/MPG1-/gi)].at(-1)?.index;
+  const linked = at === undefined ? /[#&]code=([\w-]+)/.exec(text)?.[1] : undefined;
+  const body = linked ? CODE_PREFIX + linked : text.slice(at ?? 0).trim().replace(/\s+/g, '');
   if (!isGroupCode(body)) throw new GroupCodeError('That is not a group invite. A group invite starts with MPG1-.');
   let raw: unknown;
   try {
@@ -392,10 +396,14 @@ export function decodeGroupCode(text: string): GroupCode {
     Array.isArray(c.members) &&
     c.members.every((n) => str(n, 80)) &&
     (c.loginServer === undefined || (str(c.loginServer, 200) && URL.canParse(c.loginServer))) &&
-    (c.pairs === undefined || (Array.isArray(c.pairs) && c.pairs.length <= 50 && c.pairs.every((p) => typeof p === 'string' && PAIR_MARK.test(p))));
+    (c.pairs === undefined || (Array.isArray(c.pairs) && c.pairs.length <= 50 && c.pairs.every((p) => typeof p === 'string' && PAIR_MARK.test(p)))) &&
+    (c.expiresAt === undefined || (str(c.expiresAt, 40) && Number.isFinite(Date.parse(c.expiresAt))));
   if (!ok) throw new GroupCodeError('That invite is from a different MediaPeer version.');
   return c as GroupCode;
 }
+
+// Whether an invite has run out. A code with no expiresAt can't say: its inviter tells at Join.
+export const codeExpired = (code: GroupCode, now = Date.now()) => code.expiresAt !== undefined && Date.parse(code.expiresAt) <= now;
 
 // The join secret's hash, as the inviter keeps it, and whether a secret matches one.
 export const secretHash = (secret: string) => sha256(`join ${secret}`);

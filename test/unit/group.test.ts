@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { callingFriend } from '../../src/pairing.ts';
 import type { Friend, FriendId } from '../../src/domain.ts';
-import { openFrom, sealFor, decodeGroupCode, encodeGroupCode, pairMark, pairProof, samePairProof, friendIdOf, friendsWithGroup, GroupCodeError, memberOf, memberToken, mergeEvents, newIdentity, parseEvents, rosterOf, signEvent } from '../../src/group.ts';
+import { codeExpired, openFrom, sealFor, decodeGroupCode, encodeGroupCode, pairMark, pairProof, samePairProof, friendIdOf, friendsWithGroup, GroupCodeError, memberOf, memberToken, mergeEvents, newIdentity, parseEvents, rosterOf, signEvent } from '../../src/group.ts';
 import type { GroupEvent, Identity } from '../../src/group.ts';
 
 const at = (min: number) => new Date(Date.UTC(2026, 11, 19, 12, min));
@@ -110,9 +110,17 @@ test('an invite code carries what the consent screen and the join need, and a da
   // The page's ready-to-text message ends with the code: pasted whole, it reads as the code.
   assert.deepEqual(decodeGroupCode(`Join my MediaPeer group. In MediaPeer, press Join a group and paste the code below.\n\n${text}`), code);
   assert.deepEqual(decodeGroupCode(`Grüße! ${text}`), code, 'words that change length in capitals before it');
+  assert.deepEqual(decodeGroupCode(`https://example.com/join.html#from=Alex&code=${text.slice(5)}`), code, "the invite page's link, whose code has no MPG1-");
+  assert.throws(() => decodeGroupCode('https://example.com/join.html#from=Alex'), /not a group invite/);
   const pairs = ['0123456789abcdef0123456789abcdef'];
   assert.deepEqual(decodeGroupCode(encodeGroupCode({ ...code, pairs })).pairs, pairs);
   assert.throws(() => decodeGroupCode(encodeGroupCode({ ...code, pairs: ['not a tag'] })), /different MediaPeer version/);
+  // The expiry: none in a code from before 0.5.0-beta.18, which never counts as run out; a date, which does once past.
+  assert.equal(codeExpired(decodeGroupCode(text)), false);
+  const at = Date.parse('2026-12-21T17:00:00Z');
+  const until = decodeGroupCode(encodeGroupCode({ ...code, expiresAt: new Date(at).toISOString() }));
+  assert.deepEqual([codeExpired(until, at - 1), codeExpired(until, at)], [false, true]);
+  assert.throws(() => decodeGroupCode(encodeGroupCode({ ...code, expiresAt: 'tomorrow' })), /different MediaPeer version/);
 });
 
 test("an invite's pair mark holds only for that invite as made, and the joiner's proof only for that invite and member", () => {

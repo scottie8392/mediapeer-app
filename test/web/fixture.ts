@@ -316,7 +316,7 @@ const groupOf = (admin: boolean): GroupView => ({
   network: 'in',
   arriving: null,
 });
-const OFFER: OfferView = { from: ALEX.id, name: 'Alex', group: "Alex's group", by: 'Alex', members: ['Alex'], at: at(5) };
+const OFFER: OfferView = { from: ALEX.id, name: 'Alex', group: "Alex's group", by: 'Alex', members: ['Alex'], at: at(5), expired: false };
 const asMembers = (friends: FriendView[]) => friends.map((f) => ({ ...f, member: true }));
 // Sam started a group and nobody has joined yet. Alex, connected by code before it, is not in it: the last sync didn't
 // reach Alex in the group's network, which is no problem (src/view.ts, waiting). invited: what Alex was sent.

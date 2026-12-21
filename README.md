@@ -112,7 +112,7 @@ On the **Docker** tab, click the MediaPeer icon and choose **WebUI**. You can al
 
 The page asks **Join a group** (picked for you) or **Start a new group**.
 
-**Join a group.** Paste the invite code your friend texted you and press **Next**. The page says **Join Alex's group?**, who is in it, that everyone in it sees the titles in the libraries you ticked and you see theirs, and that you can leave at any time. Press **Join the group**. MediaPeer joins the group's network by itself: you sign in to nothing. Within a minute you should see **Checking the connection** with **"Alex's MediaPeer answered"**. Press **Continue**.
+**Join a group.** Paste the invite your friend texted you (the whole message, or the code that starts with `MPG1-`) and press **Next**. If the invite has expired, the page says so right away: ask your friend for a new one. The page says **Join Alex's group?**, who is in it, that everyone in it sees the titles in the libraries you ticked and you see theirs, and that you can leave at any time. Press **Join the group**. MediaPeer joins the group's network by itself: you sign in to nothing. Within a minute you should see **Checking the connection** with **"Alex's MediaPeer answered"**. Press **Continue**.
 
 **Start a new group.** Only if nobody you know has one: if a friend already uses MediaPeer, ask them for an invite instead. A group has its own Google account and its own Tailscale account, which belong to the group and not to you, so the group keeps working if you leave. Tailscale is free for up to 50 servers. The page walks you through it. You type each thing in the step where you make it, and a step gets its green check only once MediaPeer has confirmed it.
 
@@ -121,7 +121,7 @@ The page asks **Join a group** (picked for you) or **Start a new group**.
 3. **Make an access token.** Press **Open Tailscale keys**, then **Generate API access token…**. Tailscale asks for two things: type `MediaPeer` as the **Description** (the page has **Copy**) and `1` day as the **Expiration**. Press **Generate**, then **Copy**, and paste it in step 3. MediaPeer uses the token once, to make the group's own key, which doesn't expire, so there is nothing to renew. The page shows **Checking the token with Tailscale…**, then a check on steps 2 and 3 with the account it found, such as **it is alex.mediapeer.group@gmail.com, the group's Google account**. If it says why not, such as the account already having your own devices or being another Google account, do what it says.
 4. Press **Start the group**. It can be pressed once every step has its check.
 
-MediaPeer sets up the group's network with the token (its access rules and a limited key for adding and removing group machines), then forgets the token. The Google password stays on your server only. Each friend you were connected with by code gets an invite on their MediaPeer's Home. Until they join, their row on your Home and Sharing says **Alex is invited to your group**, that MediaPeer sent the invite, when it expires, and **Invited, hasn't joined yet**, whether their MediaPeer is online or not. If it expired or never reached them, the row has **Make an invite for Alex**: text them the message it makes. To invite anyone else, on **Sharing** press **Invite someone**, or on the group step of **Walk through setup again** press **Make an invite code**. **Copy message** copies a ready-to-text message that ends with the code; the friend pastes the whole message. It works once and lasts 24 hours.
+MediaPeer sets up the group's network with the token (its access rules and a limited key for adding and removing group machines), then forgets the token. The Google password stays on your server only. Each friend you were connected with by code gets an invite on their MediaPeer's Home. Until they join, their row on your Home and Sharing says **Alex is invited to your group**, that MediaPeer sent the invite, when it expires, and **Invited, hasn't joined yet**, whether their MediaPeer is online or not. If it expired or never reached them, the row has **Make an invite for Alex**: text them the message it makes. To invite anyone else, on **Sharing** press **Invite someone**, or on the group step of **Walk through setup again** press **Make an invite code**. **Copy message** copies a ready-to-text message. Its first line is a link to a page with your friend's steps: update or install MediaPeer, then join, each with what they should see. It ends with the code, and the friend can paste the whole message. It works once and lasts 24 hours.
 
 If the Tailscale account already has devices of its own, or access rules of its own, starting stops, changes nothing there, and says so: use a new account made for the group.
 
@@ -184,7 +184,7 @@ Your group shares only good copies, by the [TRaSH Guides](https://trash-guides.i
 
 ### Invite someone
 
-Any member, on **Sharing**, presses **Invite someone** and texts the message it makes (or only the code). The new member joins as in step 4 and reaches everyone in the group: nobody connects with anyone one by one. Everyone sees **Riley joined, invited by Sam** on **Sharing**, under **What happened**.
+Any member, on **Sharing**, presses **Invite someone** and texts the message it makes (or only the code). The message starts with a link to a page that walks the new member through installing or updating MediaPeer and joining. The new member joins as in step 4 and reaches everyone in the group: nobody connects with anyone one by one. Everyone sees **Riley joined, invited by Sam** on **Sharing**, under **What happened**.
 
 Each title shows once in your libraries, however many members have it, and plays from whichever of them has it, so if one deletes it or is offline, it still plays. Home says how many friends are online, such as **2 of 3 friends online**. Every member sees the same libraries of yours: the ones ticked under **What your friends can see** on **Sharing**.
 
@@ -210,7 +210,12 @@ On the **Docker** tab, press **Check for Updates**. When MediaPeer shows **updat
 
 ### Update channels
 
-MediaPeer is in beta and everyone using it is testing it, so there is one channel for now: `ghcr.io/scottie8392/mediapeer:latest`, what the install gives you, is always the newest version. `beta` is the same image. A separate stable channel comes with version 1.0.
+| Channel | Repository | What you get |
+|---|---|---|
+| **latest** (the install's default) | `ghcr.io/scottie8392/mediapeer:latest` | A version once it has passed a test on real servers. |
+| **beta** | `ghcr.io/scottie8392/mediapeer:beta` | Each new version the day it comes out, before it is tested on real servers. |
+
+To change channel: click the MediaPeer icon on the **Docker** tab, choose **Edit**, change the end of **Repository** to `latest` or `beta`, and press **Apply**.
 
 To go back to the version before, if a new one gives you trouble: click the MediaPeer icon on the **Docker** tab, choose **Edit**, type that version in place of `latest` in **Repository**, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.11`, and press **Apply**. Your login, settings, friends and the titles in your libraries stay. Go back one version at a time: each version is tested to open what the next one leaves. MediaPeer then stays on that version. To get updates again, put back `latest`.
 

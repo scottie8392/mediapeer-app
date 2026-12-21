@@ -6,6 +6,18 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.18] - 2026-12-21
+
+### Added
+
+- An invite's message starts with a link to a page that walks your friend through joining: it asks whether they have MediaPeer yet, then shows the steps to update or install it and join, each with a tick box and what they should see, and the code with **Copy code**. The inviter's name, the expiry and the code stay in the link after `#`, which a browser never sends to the page's host. The page is `docs/join.html`, served by GitHub Pages from `main`'s `/docs` folder. The whole message, or the link alone, still pastes into MediaPeer.
+
+### Changed
+
+- An expired invite is told as soon as it is pasted ("This invite has expired. Ask Alex for a new one."), not when you press **Join the group**. An invite on Home that ran out says so, with no Join button. Invites now carry their expiry; invites from earlier versions still work.
+- An invite left on screen past its expiry offers **Make a new invite** in place of the message.
+- Two update channels: a new version goes to `beta` the day it comes out, and becomes `latest`, the install's default, only after it has passed a test on real servers (README, "Update channels").
+
 ## [0.5.0-beta.17] - 2026-12-20
 
 ### Added
@@ -276,7 +288,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.17...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.18...HEAD
+[0.5.0-beta.18]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.17...v0.5.0-beta.18
 [0.5.0-beta.17]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.16...v0.5.0-beta.17
 [0.5.0-beta.16]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...v0.5.0-beta.16
 [0.5.0-beta.15]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...v0.5.0-beta.15

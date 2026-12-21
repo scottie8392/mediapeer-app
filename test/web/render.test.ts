@@ -2073,6 +2073,16 @@ describe('a group (docs/groups.md)', () => {
     assert.match(text(page(STATES['group-offer']!(), 'home').html), /Alex invited you to a group .* Join Alex's group\? .* Not now Join the group/);
   });
 
+  test('an offered invite that ran out says whom to ask, with nothing to join', () => {
+    const late = () => ({ ...STATES['group-offer']!(), groupOffers: [{ ...STATES['group-offer']!().groupOffers![0]!, expired: true }] });
+    for (const route of ['home', 'sharing']) {
+      const html = page(late(), route).html;
+      assert.match(text(html), /Alex's invite has expired Ask Alex for a new one, and paste it in MediaPeer when it comes\. Got it/, route);
+      assert.doesNotMatch(html, /group-offer-join/, route);
+      assert.match(html, /data-a="group-offer-decline" data-from="[^"]+">Got it/);
+    }
+  });
+
   test('the members, who invited whom, and what happened, for everyone', () => {
     const words = text(page(STATES.group!(), 'sharing').html);
     assert.match(words, /Alex group admin · started the group/);

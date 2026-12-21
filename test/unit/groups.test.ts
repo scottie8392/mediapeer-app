@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { DryRun } from '../../src/domain.ts';
-import { decodeGroupCode, memberOf, newIdentity, rosterOf, signText } from '../../src/group.ts';
+import { decodeGroupCode, encodeGroupCode, memberOf, newIdentity, rosterOf, signText } from '../../src/group.ts';
 import type { Identity } from '../../src/group.ts';
 import type { TailscaleState } from '../../src/tailscale.ts';
 import { eventually, startMediaPeer } from '../fakes/mediaPeer.ts';
@@ -84,6 +84,21 @@ test('a pair moves into a group with no pointer changed; a new member joins; adm
   assert.deepEqual(offers.map((o: any) => [o.name, o.group, o.members]), [['Alex', "Alex's group", ['Alex']]]);
   assert.equal((await sam.call('POST', '/api/group/start', { token: api.apiToken })).body.error, 'A friend has invited you to a group. Join it instead of starting a second one.');
 
+  // An offer says when its invite has run out, by the expiry the code carries, or for a code from before 0.5.0-beta.18,
+  // which has none, a day after it arrived; and its paste step says so at once, not at Join.
+  assert.deepEqual(offers.map((o: any) => o.expired), [false]);
+  const offered = sam.store.get('groupOffers');
+  const inCode = decodeGroupCode(offered[0]!.code);
+  const { expiresAt: _, ...older } = inCode;
+  const expiredWith = async (o: object) => (sam.store.put({ groupOffers: [{ ...offered[0]!, ...o }] }), (await view(sam)).groupOffers.map((x: any) => x.expired));
+  assert.deepEqual(await expiredWith({ code: encodeGroupCode(older), at: new Date(Date.now() - 23 * 3_600_000).toISOString() }), [false]);
+  assert.deepEqual(await expiredWith({ code: encodeGroupCode(older), at: new Date(Date.now() - 25 * 3_600_000).toISOString() }), [true]);
+  assert.deepEqual(await expiredWith({ code: encodeGroupCode({ ...inCode, expiresAt: new Date(Date.now() - 1000).toISOString() }) }), [true]);
+  const late = await sam.call('POST', '/api/group/preview', { from: offers[0].from });
+  assert.deepEqual([late.status, late.body.error], [400, 'This invite has expired. Ask Alex for a new one.']);
+  assert.equal((await sam.call('POST', '/api/group/join', { from: offers[0].from, consent: true })).body.error, 'This invite has expired. Ask Alex for a new one.', 'Join says the same, before anything moves');
+  sam.store.put({ groupOffers: offered });
+
   // Sam joins from the offer: no consent, no join.
   const from = offers[0].from;
   assert.equal((await sam.call('POST', '/api/group/join', { from })).status, 400);
@@ -100,6 +115,7 @@ test('a pair moves into a group with no pointer changed; a new member joins; adm
   // Riley, who never used Tailscale, joins by an invite from Alex.
   const invite = (await alex.call('POST', '/api/group/invite')).body;
   assert.match(invite.code, /^MPG1-/);
+  assert.equal(decodeGroupCode(invite.code).expiresAt, invite.expiresAt, 'the code carries its expiry');
   assert.deepEqual((await riley.call('POST', '/api/group/preview', { code: invite.code })).body.members, ['Alex', 'Sam']);
   assert.equal((await riley.call('POST', '/api/group/join', { code: invite.code, consent: true })).status, 200);
   // An invite works once: a stranger with the used code is turned away. A member asking again (its first answer lost on

@@ -2,9 +2,11 @@ import { randomBytes } from 'node:crypto';
 import { isRecord } from './domain.ts';
 import type { Friend, FriendId, GroupInvited, Invite, MemberId, SyncResult } from './domain.ts';
 import {
+  codeExpired,
   decodeGroupCode,
   encodeGroupCode,
   friendsWithGroup,
+  GroupCodeError,
   memberOf,
   mergeEvents,
   newIdentity,
@@ -226,6 +228,7 @@ async function tellAll(deps: Deps, group: Group): Promise<void> {
 // id, tokens and titles here, as one joining from an offer does.
 function makeInvite(group: Group, roster: Roster, me: Member | undefined, key: string, port: number, name: string, pairs: Friend[]): { code: string; invite: Invite } {
   const secret = newJoinSecret();
+  const expiresAt = new Date(Date.now() + CODE_TTL_MS).toISOString();
   const code: GroupCode = {
     key,
     ...(me?.address && { url: me.address }),
@@ -236,9 +239,10 @@ function makeInvite(group: Group, roster: Roster, me: Member | undefined, key: s
     group: roster.name,
     by: name,
     members: roster.members.map((m) => m.name),
+    expiresAt,
   };
   if (pairs.length > 0) code.pairs = pairs.map((f) => pairMark(f.inboundTokenHash, code));
-  return { code: encodeGroupCode(code), invite: { secretHash: secretHash(secret), expiresAt: new Date(Date.now() + CODE_TTL_MS).toISOString() } };
+  return { code: encodeGroupCode(code), invite: { secretHash: secretHash(secret), expiresAt } };
 }
 
 const byCode = (friends: Friend[]) => friends.filter((f) => !f.member);
@@ -270,6 +274,7 @@ function invited(store: Store, sent: Map<FriendId, GroupInvited>): void {
 // code who are not in that group, who cannot reach this MediaPeer once it moves.
 export function preview(store: Store, text: string) {
   const code = decodeGroupCode(text);
+  if (codeExpired(code)) throw new GroupCodeError(`This invite has expired. Ask ${code.by} for a new one.`);
   const group = store.get('group');
   const roster = group && rosterOf(group.events);
   const rejoin = Boolean(roster?.members.some((m) => m.id === code.inviter));
@@ -649,14 +654,17 @@ export type GroupView = {
   arriving: { kind: 'join' | 'start'; by: string } | null;
 };
 
-export type OfferView = { from: FriendId; name: string; group: string; by: string; members: string[]; at: string };
+// expired: the offer's key has run out. A code from before 0.5.0-beta.18 has no expiry; its offer was made as it was
+// sent, so it runs out a day after it arrived.
+export type OfferView = { from: FriendId; name: string; group: string; by: string; members: string[]; at: string; expired: boolean };
 
 export function groupView(store: Store, ts: TailscaleState, online: (id: FriendId) => boolean | null): { group: GroupView | null; offers: OfferView[] } {
   const offers = store.get('groupOffers').flatMap((o): OfferView[] => {
     const friend = store.get('friends').find((f) => f.id === o.from);
     try {
       const c = decodeGroupCode(o.code);
-      return friend ? [{ from: o.from, name: friend.name, group: c.group, by: c.by, members: c.members, at: o.at }] : [];
+      const expired = c.expiresAt ? codeExpired(c) : Date.parse(o.at) + CODE_TTL_MS <= Date.now();
+      return friend ? [{ from: o.from, name: friend.name, group: c.group, by: c.by, members: c.members, at: o.at, expired }] : [];
     } catch {
       return [];
     }

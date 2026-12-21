@@ -76,8 +76,8 @@ test("the founder's page says what each friend connected by code was sent, and o
   // to Alex, and Alex to Sam, with the same ids and tokens; nobody is there twice. Sam's MediaPeer proves it is Sam to
   // Alex with a proof made from its token (pairProof), not the token.
   const before = { alex: friend(alex, 'Sam'), sam: friend(sam, 'Alex') };
-  const code = (await alex!.call('POST', '/api/group/invite', { for: before.alex.id })).body.code;
-  const joined = await sam!.call('POST', '/api/group/join', { code: inviteMessage(code), consent: true });
+  const { code, expiresAt } = (await alex!.call('POST', '/api/group/invite', { for: before.alex.id })).body;
+  const joined = await sam!.call('POST', '/api/group/join', { code: inviteMessage({ code, from: 'Alex', expiresAt }), consent: true });
   assert.deepEqual(joined.body, { group: "Alex's group", members: ['Alex', 'Sam'] });
   const ids = (peer: typeof alex) => peer!.store.get('friends').map((f) => [f.name, f.id, f.outboundToken, Boolean(f.member)]);
   assert.deepEqual(ids(sam), [['Alex', before.sam.id, before.sam.outboundToken, true]], "Sam's friend Alex keeps id and tokens");

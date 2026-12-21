@@ -68,10 +68,10 @@ test('the group step: an invite to text, made with its own button, and each frie
   const code = 'MPG1-abc_DEF-123';
   const made = renderMain(at('group-alone', (s) => (s.group.invite = { code, expiresAt: '2026-12-12T17:00:00Z' })));
   const box = text(made);
-  assert.match(box, /Text this to your friend Join my MediaPeer group, so we see each other's movies and shows\. In MediaPeer, open Sharing, press I have an invite \(or Join a group\), and paste this whole message\. No such button\? Update MediaPeer first\. It works once, within a day\. MPG1-abc_DEF-123/);
+  assert.match(box, /Text this to your friend https:\/\/scottie8392\.github\.io\/mediapeer-app\/join\.html#from=home&#38;until=\d+&#38;code=abc_DEF-123 Join my MediaPeer group, so we see each other's movies and shows\. Open the link above for the steps\. Already have MediaPeer\? Open Sharing, press I have an invite \(or Join a group\), and paste this whole message\. No such button\? Update MediaPeer first\. It works once, within a day\. MPG1-abc_DEF-123 /);
   assert.match(box, /The invite works once and expires in 23 hours\. Anyone who has it can join, so text it only to the friend you mean\. Copy message Copy code only Done/);
   const message = made.match(/data-a="copy" data-text="([^"]*)">Copy message/)![1]!;
-  assert.ok(message.endsWith(code) && message.startsWith('Join my MediaPeer group'), 'Copy message copies the message, the code last');
+  assert.ok(message.endsWith(code) && message.startsWith('https://scottie8392.github.io/mediapeer-app/join.html#from=home'), 'Copy message copies the message: the invite page link first, the code last');
   assert.match(made, new RegExp(`data-a="copy" data-text="${code}">Copy code only`));
   assert.doesNotMatch(made, /data-a="group-invite"/, 'one invite at a time on screen');
   const keyless = text(renderMain(at('group-alone', (s) => (s.view.group.canInvite = false))));

@@ -1,5 +1,7 @@
 import { NO_TRASH } from './trashMatch.ts';
 import type { TrashState } from './trashMatch.ts';
+import type { BetterCopy } from './quality.ts';
+import type { Upgrading } from './upgrading.ts';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
@@ -9,9 +11,8 @@ import type { ArrSettings } from './arr.ts';
 import type { Access, Login, Session } from './auth.ts';
 import type { PointerChange } from './pointers.ts';
 import type { Group } from './group.ts';
-import type { BelowBar } from './quality.ts';
 import type { GroupLogin, GroupOffer } from './groupRun.ts';
-import type { Ask, Carry, Catalog, DryRun, Fill, FolderCheck, Friend, FriendId, Invite, PointerRecord, ProtectedTitle, ProtectSettings, Release, Removed, SaveRecord, SaveSettings, ScanDue, Setup, SyncResult, WriteMode } from './domain.ts';
+import type { Ask, Asked1080, Carry, Catalog, DryRun, Fill, FolderCheck, Friend, FriendId, Invite, PointerRecord, ProtectedTitle, ProtectSettings, Release, Removed, SaveRecord, SaveSettings, ScanDue, Setup, SyncResult, WriteMode } from './domain.ts';
 
 export type State = {
   setup: Setup;
@@ -44,10 +45,15 @@ export type State = {
   groupInvites: Invite[];
   groupOffers: GroupOffer[];
   groupLogin: GroupLogin | null;
-  // The quality bar (quality.ts): the titles you share although they are below it, by key; and the copies it hid
-  // from your friends at the last sync.
-  sharedAnyway: string[];
-  belowBar?: BelowBar[];
+  // The titles whose copy got better at a sync lately (quality.ts, betterCopies), for Home's Better copy now.
+  betterCopies?: BetterCopy[];
+  // Whether this member's Radarr and Sonarr keep upgrading, as last read (upgrading.ts); sent to the group with the
+  // catalog.
+  upgrading?: Upgrading;
+  // The titles being watched that only friends' 4K copies have, asked of your Radarr or Sonarr in 1080p (domain.ts).
+  asked1080?: Asked1080[];
+  // The rows "sharedAnyway" and "belowBar" of 0.5.0-beta.14 to beta.17's quality bar, which hid reduced copies, are
+  // left as they are and never read: going back to one of those versions finds the owner's choices there.
   // The TRaSH minimum in Radarr and Sonarr (trashMatch.ts): the last check, and what MediaPeer changed, to put back.
   trash: TrashState;
   // The host the admin page was first opened at by someone logged in (adminApp.ts): the play base's default.
@@ -62,7 +68,7 @@ const DEFAULTS: Partial<State> = {
   folders: { state: 'unchecked' },
   scanDue: {},
   protectSettings: { hearted: true, watching: true },
-  saveSettings: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false },
+  saveSettings: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false },
   protectedTitles: [],
   login: null,
   sessions: [],
@@ -72,7 +78,6 @@ const DEFAULTS: Partial<State> = {
   groupInvites: [],
   groupOffers: [],
   groupLogin: null,
-  sharedAnyway: [],
   trash: NO_TRASH,
 };
 

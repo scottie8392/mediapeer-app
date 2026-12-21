@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { openStore } from '../../src/store.ts';
-import { applyTrash, checkTrash, chooseOwn, moveTrash, removeAllTrash, searchAgain, searchedAt, trashBlocksJoining, trashTick, undoTrash } from '../../src/trashRun.ts';
+import { applyTrash, checkTrash, chooseOwn, moveTrash, removeAllTrash, searchAgain, trashBlocksJoining, trashTick, undoTrash } from '../../src/trashRun.ts';
 import { asArrFormat, BLOCK_SCORE, blockFor, checkTrashRequest, gapsOf, lastResort, shownOf, TrashRefused } from '../../src/trashMatch.ts';
 import type { Report } from '../../src/jobs.ts';
 import type { Store } from '../../src/store.ts';
@@ -147,17 +147,15 @@ test("upgrades off stay off, said not changed; each app's search for the titles 
   assert.equal(radarr.profiles[1].upgradeAllowed, false, 'MediaPeer never turns upgrades on');
   assert.deepEqual(radarr.writes().filter((w) => w.path === '/api/v3/command').map((w) => w.body), [{ name: 'MoviesSearch', movieIds: [11] }]);
   assert.deepEqual(sonarr.writes().filter((w) => w.path === '/api/v3/command').map((w) => w.body), [{ name: 'EpisodeSearch', episodeIds: [33, 34] }]);
-  assert.deepEqual(searchedAt(store), {}, 'not ended yet as far as MediaPeer knows');
+  assert.equal(store.get('trash').searches?.radarr?.endedAt, undefined, 'not ended yet as far as MediaPeer knows');
   await trashTick(store);
   await trashTick(store);
   assert.equal(searches(radarr, sonarr).length, 2, 'no search is sent again');
-  const done = searchedAt(store);
-  assert.deepEqual(Object.keys(done.looked ?? {}).sort(), ['episode:tvdb:81189:1:1', 'episode:tvdb:81189:1:2', 'movie:tmdb:7011'], 'each search ended, by its own command status, for the titles it named');
+  assert.deepEqual([store.get('trash').searches?.radarr?.keys, store.get('trash').searches?.sonarr?.keys], [['movie:tmdb:7011'], ['episode:tvdb:81189:1:1', 'episode:tvdb:81189:1:2']], 'each search ended, by its own command status, for the titles it named');
   assert.equal(store.get('trash').searches?.radarr?.status, 'completed');
   assert.equal(trashBlocksJoining(store), false, 'at the minimum, upgrades off and all: free to start or join a group');
   await undoTrash(store, 'radarr', 5, () => undefined);
   assert.equal(trashBlocksJoining(store), true, 'undone: the Quality check comes back (nobody is put out of a group)');
-  assert.deepEqual(Object.keys(searchedAt(store).looked ?? {}).sort(), ['episode:tvdb:81189:1:1', 'episode:tvdb:81189:1:2'], 'undone in Radarr: its movies are held to the age rule alone');
   await removeAllTrash(store);
   assert.deepEqual(radarr.profiles, off.profiles);
 });
@@ -434,13 +432,12 @@ test('Fix it after Undo everything counts again: an older count of the same gaps
   assert.deepEqual(radarr.commands.filter((c) => c.name === 'MoviesSearch').map((c) => c.movieIds), [[11]], 'Digger, searched by the first Fix it only: not monitored any more');
 });
 
-test('Search again of a search from before this version, which named no titles, counts the titles below the bar in the profiles MediaPeer changed', async () => {
+test('Search again of a search from before this version, which named no titles, counts the reduced-quality titles in the profiles MediaPeer changed', async () => {
   const { store, radarr } = await setup(MEMBER, { profiles: [] });
   await fix(store);
   radarr.commands.splice(0, radarr.commands.length);
   // As 0.5.0-beta.15 left it: its cutoff-unmet search, completed.
-  store.put({ trash: { ...store.get('trash'), searches: { radarr: { id: 5, startedAt: '2026-12-19T00:00:00Z', status: 'completed', endedAt: '2026-12-19T01:00:00Z' } }, looked: {} } });
-  assert.equal(searchedAt(store).looked, undefined, 'it named no title: none is best available from it');
+  store.put({ trash: { ...store.get('trash'), searches: { radarr: { id: 5, startedAt: '2026-12-19T00:00:00Z', status: 'completed', endedAt: '2026-12-19T01:00:00Z' } } } });
   await searchAgain(store, 'radarr', () => undefined);
   assert.deepEqual(radarr.commands.map((c) => [c.name, c.movieIds]), [['MoviesSearch', [11]]]);
   assert.deepEqual(store.get('trash').searches?.radarr?.ids, [11]);
@@ -594,7 +591,6 @@ test('5: a search MediaPeer could not ask about is asked again next tick, never 
   sonarr.commands.splice(0, sonarr.commands.length);
   assert.equal(store.get('trash').searches?.sonarr?.status, 'unknown');
   assert.ok(store.get('trash').searches?.sonarr?.endedAt);
-  assert.ok(!Object.keys(searchedAt(store).looked ?? {}).some((k) => k.startsWith('episode:')), 'nothing is best available from it');
   sonarr.intercept = undefined;
   await searchAgain(store, 'sonarr', () => undefined);
   assert.deepEqual(sonarr.commands.map((c) => [c.name, c.episodeIds]), [['EpisodeSearch', [33, 34]]], 'sent again, once, for the same titles');
@@ -709,7 +705,7 @@ test('R2: two default Radarrs with a Recyclarr-made LQ at the same id are not th
   assert.deepEqual(moved.formats.map((f) => f.name), ['LQ'], "the formats MediaPeer made there go; the member's LQ stays");
 });
 
-test("S1: an anime title's x265 copy is not counted, as the bar shares it (Sonarr's anime series type, or the genres); the profiles holding anime are kept", async () => {
+test("S1: an anime title's x265 copy is not counted, as it is not tagged (Sonarr's anime series type, or the genres); the profiles holding anime are kept", async () => {
   // Paper Engine as an anime series whose x265 copies come from a group TRaSH doesn't list as LQ.
   const anime = { ...SONARR, series: SONARR.series!.map((x) => (x.id === 22 ? { ...x, seriesType: 'anime' } : x)), episodeFiles: SONARR.episodeFiles!.map((f) => ({ ...f, sceneName: f.sceneName?.replace('MeGusta', 'PAPERCREW') })) };
   const movies = MOVIES.map((m) => (m.id === 11 ? { ...m, genres: ['Animation', 'Drama'] } : m));
@@ -717,14 +713,6 @@ test("S1: an anime title's x265 copy is not counted, as the bar shares it (Sonar
   const check = await checkTrash(store, () => undefined, { files: true });
   assert.deepEqual({ radarr: check.files?.radarr, sonarr: check.files?.sonarr }, { radarr: { movies: 0, monitored: 0 }, sonarr: { episodes: 0, shows: 0, monitored: 0 } });
   assert.deepEqual(store.get('trash').titles?.anime, { radarr: [4], sonarr: [1] });
-});
-
-test("S8: the titles Radarr and Sonarr don't monitor are kept, an x265 episode's own monitoring included", async () => {
-  const movies = MOVIES.map((m) => (m.id === 11 ? { ...m, monitored: false, imdbId: 'tt0000011' } : { ...m, monitored: true }));
-  const sonarr = { ...SONARR, episodeFiles: SONARR.episodeFiles!.map((f) => ({ ...f, sceneName: f.sceneName?.replace('MeGusta', 'PAPERCREW') })), series: SONARR.series!.map((x) => ({ ...x, monitored: x.id !== 21 })), episodes: SONARR.episodes!.map((e, i) => ({ ...e, seasonNumber: 1, episodeNumber: (i % 2) + 1, monitored: e.id !== 34 })) };
-  const { store } = await setup({ ...MEMBER, movies }, sonarr);
-  await checkTrash(store, () => undefined, { files: true });
-  assert.deepEqual(store.get('trash').titles?.unmonitored.sort(), ['episode:tvdb:81189:1:2', 'movie:imdb:tt0000011', 'movie:tmdb:7011', 'show:tvdb:76107']);
 });
 
 test('S6: an app where Fix it only adds formats is recorded as that, for Done: formats added, no profile changed, no search', async () => {

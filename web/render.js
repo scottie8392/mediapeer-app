@@ -15,7 +15,7 @@ import { blankGroup } from './group.js';
 import { esc, friendsOf, friendPill, MARK, several, whose } from './ui.js';
 import { posterLoader } from './posters.js';
 
-export const PAGE = 60;
+export const PAGE = 50;
 
 export function initialState() {
   return {
@@ -34,6 +34,8 @@ export function initialState() {
     wiz: { step: 0, finding: false, found: null, pick: 0, manual: false, kind: 'emby', url: '', user: '', password: '', setupLibraries: null, share: [], adopt: null, role: null, code: '', movieLibraryId: '', tvLibraryId: '', keeping: false, later: new Set(), arrFound: {} },
     filters: { kind: 'movies', q: '', genre: '', decade: '', kid: false, sort: 'new', from: '' },
     shown: PAGE,
+    // Each long list's search and how far it shows (ui.js, longList), by its key.
+    lists: {},
     picker: null,
     posters: posterLoader(),
     place: null,

@@ -178,7 +178,9 @@ export type Placed = Map<string, string>;
 // bit rate. known: what an earlier read of the same server found, by item id; it counts while the file has the same
 // name. lookUpAtMost: how many of the rest it may look up now. Later reads look up the others.
 export type Known = Pick<CopyFacts, 'sizeBytes' | 'quality'>;
-export type Facts = { known: ReadonlyMap<string, Known>; lookUpAtMost: number };
+// lookUpIn: the libraries whose items may be looked up, the ones shared on Sharing; absent, any. A library nobody
+// shares is never scanned: an owner's unshared YouTube library of 19,000 items took the lookups (2026-12-21).
+export type Facts = { known: ReadonlyMap<string, Known>; lookUpAtMost: number; lookUpIn?: readonly string[] };
 const NO_FACTS: Facts = { known: new Map(), lookUpAtMost: 0 };
 
 // The facts a catalog holds, by item id: what the next read of the same server starts from.
@@ -292,6 +294,9 @@ export type CareClient = {
   played(userId: string, ids: string[]): Promise<string[]>;
   // Of these items, when the user last played each one (the ones never played are left out).
   lastPlayed(userId: string, ids: string[]): Promise<Map<string, string>>;
+  // The files every player on the server is playing now, for any user: each item's, and the version of it played (Emby
+  // folds two items of one title into one). Measured 2026-12-21 on both servers (test/servers/playing-probe.ts).
+  playing(): Promise<Set<string>>;
 };
 
 const RECENT_PLAYS = 500;
@@ -331,6 +336,23 @@ export function careClient(conn: Connection): CareClient {
         for (const item of await query(userId, { Ids: ids.slice(i, i + IDS_PER_CALL).join(','), Fields: 'UserDataLastPlayedDate' })) if (item.lastPlayed) found.set(item.id, item.lastPlayed);
       }
       return found;
+    },
+    async playing() {
+      const ids = new Set<string>();
+      for (const session of list(await call('GET', '/Sessions')).filter(isRecord)) {
+        const item = isRecord(session.NowPlayingItem) ? str(session.NowPlayingItem.Id) : undefined;
+        if (!item) continue;
+        ids.add(item);
+        const source = isRecord(session.PlayState) ? str(session.PlayState.MediaSourceId) : undefined;
+        if (source) ids.add(source);
+      }
+      const paths = new Set<string>();
+      const all = [...ids];
+      for (let i = 0; i < all.length; i += IDS_PER_CALL) {
+        const page = await call('GET', '/Items', { Ids: all.slice(i, i + IDS_PER_CALL).join(','), Recursive: true, Fields: 'Path', EnableImages: false, EnableUserData: false });
+        for (const raw of isRecord(page) ? list(page.Items).filter(isRecord) : []) if (typeof raw.Path === 'string') paths.add(raw.Path);
+      }
+      return paths;
     },
   };
 }
@@ -470,7 +492,8 @@ function reader(conn: Connection, call: Call): ReadClient {
 
   const listCall = conn.serverKey ? transport(conn, 'readOnly', conn.serverKey) : call;
 
-  async function items(type: 'Movie' | 'Series' | 'Episode', parentIds: (string | undefined)[]): Promise<Record<string, unknown>[]> {
+  // from: each item's library, by its id, when read by library.
+  async function items(type: 'Movie' | 'Series' | 'Episode', parentIds: (string | undefined)[], from?: Map<string, string | undefined>, fields?: string): Promise<Record<string, unknown>[]> {
     const byId = new Map<string, Record<string, unknown>>();
     for (const parentId of parentIds) {
       for (let start = 0; ; start += PAGE_SIZE) {
@@ -478,7 +501,7 @@ function reader(conn: Connection, call: Call): ReadClient {
           ParentId: parentId,
           Recursive: true,
           IncludeItemTypes: type,
-          Fields: ITEM_FIELDS[conn.kind] + (type === 'Episode' ? '' : DETAIL_FIELDS),
+          Fields: fields ?? ITEM_FIELDS[conn.kind] + (type === 'Episode' ? '' : DETAIL_FIELDS),
           SortBy: 'SortName',
           SortOrder: 'Ascending',
           EnableImages: false,
@@ -489,7 +512,7 @@ function reader(conn: Connection, call: Call): ReadClient {
           UserId: conn.serverKey ? undefined : conn.userId,
         });
         const batch = isRecord(page) ? list(page.Items).filter(isRecord) : [];
-        for (const item of batch) if (typeof item.Id === 'string') byId.set(item.Id, item);
+        for (const item of batch) if (typeof item.Id === 'string') byId.set(item.Id, item), from?.set(item.Id, parentId);
         if (batch.length < PAGE_SIZE) break;
       }
     }
@@ -527,7 +550,7 @@ function reader(conn: Connection, call: Call): ReadClient {
   // What the items did not bring: the known facts of a file by the same name, then up to lookUpAtMost of the rest
   // looked up. A .strm, or a file with no extension, is never looked up: it has nothing to find, and would take the
   // place of one that has.
-  async function fillFacts(items: (Movie | Episode)[], { known, lookUpAtMost }: Facts): Promise<void> {
+  async function fillFacts(items: (Movie | Episode)[], { known, lookUpAtMost }: Facts, lookable: (itemId: string) => boolean): Promise<void> {
     const missing = new Map<string, Movie | Episode>();
     const lacks = (item: Movie | Episode) => (conn.kind === 'jellyfin' && item.sizeBytes === undefined) || item.quality?.codec === undefined;
     for (const item of items) {
@@ -536,7 +559,7 @@ function reader(conn: Connection, call: Call): ReadClient {
         item.sizeBytes ??= was.sizeBytes;
         if (was.quality?.codec !== undefined) item.quality = { ...item.quality, ...streamFacts(was.quality) };
       }
-      if (lacks(item) && item.container && missing.size < lookUpAtMost) missing.set(item.itemId, item);
+      if (lacks(item) && item.container && missing.size < lookUpAtMost && lookable(item.itemId)) missing.set(item.itemId, item);
     }
     await eachById([...missing.keys()], { Fields: 'MediaSources' }, (id, raw) => {
       const item = missing.get(id);
@@ -544,6 +567,16 @@ function reader(conn: Connection, call: Call): ReadClient {
       item.sizeBytes ??= sizeOf(raw);
       item.quality = { ...item.quality, ...streamsOf(raw) };
     });
+  }
+
+  // Whether an item is in one of these libraries: by the library it was read from, or, for a read not made by library
+  // (a user's token), by its id listed in them.
+  async function inLibraries(libraryIds: readonly string[], parents: (string | undefined)[], from: Map<string, string | undefined>): Promise<(itemId: string) => boolean> {
+    const wanted = new Set(libraryIds);
+    if (parents.every((p) => p !== undefined)) return (id) => wanted.has(from.get(id) ?? '');
+    const ids = new Set((await items('Movie', [...wanted], undefined, 'Path')).map((i) => i.Id as string));
+    for (const e of await items('Episode', [...wanted], undefined, 'Path')) ids.add(e.Id as string);
+    return (id) => ids.has(id);
   }
 
   async function read(onlyLibraryIds: string[] | undefined, skipUnder: string | undefined, placedUnder: string[], facts: Facts): Promise<{ catalog: Catalog; placed: Placed }> {
@@ -561,12 +594,13 @@ function reader(conn: Connection, call: Call): ReadClient {
         if (path && placedFolders.some((f) => path.startsWith(f))) placed.set(path, item.Id as string);
         return !(skip && path?.startsWith(skip));
       });
-    const movies = kept(await items('Movie', parents)).map(parseMovie);
+    const from = new Map<string, string | undefined>();
+    const movies = kept(await items('Movie', parents, from)).map(parseMovie);
     const series = new Map((await items('Series', parents)).map((s) => [s.Id as string, parseShow(s)]));
-    const rawEpisodes = kept(await items('Episode', parents));
+    const rawEpisodes = kept(await items('Episode', parents, from));
     await hiddenSeries(rawEpisodes, series);
     const episodes = rawEpisodes.flatMap((e) => parseEpisode(e, series) ?? []);
-    await fillFacts([...movies, ...episodes], facts);
+    await fillFacts([...movies, ...episodes], facts, facts.lookUpIn && facts.lookUpAtMost > 0 ? await inLibraries(facts.lookUpIn, parents, from) : () => true);
     // Only the shows of the episodes listed: a series of pointers alone stays out.
     const shows = [...new Set(rawEpisodes.map((e) => str(e.SeriesId)))].flatMap((id) => (id && series.get(id)) || []);
     return { catalog: { server, takenAt, movies, episodes, shows }, placed };

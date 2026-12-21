@@ -44,7 +44,10 @@ export class ArrError extends Error {
 
 // The one title a client works on: its id at TMDB or TVDB, the Radarr/Sonarr ids learned for it from their own
 // answers, and the folder it may import from. Writes outside it are refused before they are sent.
-export type ArrScope = { tmdbId?: number; tvdbId?: number; movieIds: number[]; seriesIds: number[]; episodeIds: number[]; importUnder: string };
+// ask1080: a 1080p ask (ask1080p) narrows it further: a title is added only with profileId, the member's own profile
+// that allows 1080p and no 4K (-1 until it is read), a movie with its search; only what this client added (added) is
+// marked wanted; a title already there is only searched for; nothing is imported.
+export type ArrScope = { tmdbId?: number; tvdbId?: number; movieIds: number[]; seriesIds: number[]; episodeIds: number[]; importUnder: string; ask1080?: { profileId: number; added: number[] } };
 
 const under = (path: unknown, folder: string) => {
   const base = folder.replace(/\/+$/, '');
@@ -57,22 +60,23 @@ const keys = (body: Record<string, unknown>, allowed: string[]) => Object.keys(b
 export function checkArrRequest(method: string, path: string, body: unknown, scope: ArrScope): void {
   if (method === 'GET') return;
   const b = isRecord(body) ? body : {};
+  const ask = scope.ask1080;
   const allowed = ((): boolean => {
     switch (`${method} ${path}`) {
       case 'POST /api/v3/movie':
-        return scope.tmdbId !== undefined && b.tmdbId === scope.tmdbId && isRecord(b.addOptions);
+        return scope.tmdbId !== undefined && b.tmdbId === scope.tmdbId && isRecord(b.addOptions) && (!ask || (b.qualityProfileId === ask.profileId && b.monitored === true && b.addOptions.searchForMovie === true));
       case 'POST /api/v3/series':
-        return scope.tvdbId !== undefined && b.tvdbId === scope.tvdbId && isRecord(b.addOptions);
+        return scope.tvdbId !== undefined && b.tvdbId === scope.tvdbId && isRecord(b.addOptions) && (!ask || b.qualityProfileId === ask.profileId);
       case 'PUT /api/v3/movie/editor':
-        return keys(b, ['movieIds', 'monitored']) && b.monitored === true && within(b.movieIds, scope.movieIds);
+        return !ask && keys(b, ['movieIds', 'monitored']) && b.monitored === true && within(b.movieIds, scope.movieIds);
       case 'PUT /api/v3/series/editor':
-        return keys(b, ['seriesIds', 'monitored']) && b.monitored === true && within(b.seriesIds, scope.seriesIds);
+        return keys(b, ['seriesIds', 'monitored']) && b.monitored === true && within(b.seriesIds, ask ? ask.added : scope.seriesIds);
       case 'PUT /api/v3/episode/monitor':
-        return keys(b, ['episodeIds', 'monitored']) && b.monitored === true && within(b.episodeIds, scope.episodeIds);
+        return (!ask || ask.added.length > 0) && keys(b, ['episodeIds', 'monitored']) && b.monitored === true && within(b.episodeIds, scope.episodeIds);
       case 'POST /api/v3/command':
         if (b.name === 'MoviesSearch') return keys(b, ['name', 'movieIds']) && within(b.movieIds, scope.movieIds);
         if (b.name === 'EpisodeSearch') return keys(b, ['name', 'episodeIds']) && within(b.episodeIds, scope.episodeIds);
-        if (b.name !== 'ManualImport' || b.importMode !== 'move' || !keys(b, ['name', 'importMode', 'files']) || !Array.isArray(b.files) || b.files.length === 0) return false;
+        if (ask || b.name !== 'ManualImport' || b.importMode !== 'move' || !keys(b, ['name', 'importMode', 'files']) || !Array.isArray(b.files) || b.files.length === 0) return false;
         return b.files.every(
           (f) =>
             isRecord(f) &&
@@ -109,10 +113,24 @@ function client(name: ArrName, server: ArrServer, scope: ArrScope): Call {
   };
 }
 
+type ProfileItem = { quality?: { name?: string; resolution?: number }; items?: ProfileItem[]; allowed?: boolean };
+// The qualities a profile lets in: each allowed one, and each one in an allowed group.
+const qualitiesIn = (items: ProfileItem[] = [], group = false): NonNullable<ProfileItem['quality']>[] =>
+  items.flatMap((i) => (i.items?.length ? (i.allowed ? qualitiesIn(i.items, true) : []) : i.quality && (i.allowed || (group && i.allowed !== false)) ? [i.quality] : []));
+const linesOf = (q: NonNullable<ProfileItem['quality']>, lines: number) => q.resolution === lines || new RegExp(`\\b${lines}p\\b`, 'i').test(q.name ?? '');
+// A profile that lets in 1080p and no 4K: what a 1080p ask adds a title with.
+export const is1080Profile = (p: { items?: ProfileItem[] }): boolean => {
+  const qualities = qualitiesIn(p.items);
+  return qualities.some((q) => linesOf(q, 1080)) && !qualities.some((q) => linesOf(q, 2160));
+};
+
 // The user's own choices for a new title: the quality profile and root folder most of their titles use, or the first.
-async function defaults(call: Call, name: ArrName, list: '/api/v3/movie' | '/api/v3/series'): Promise<{ qualityProfileId: number; rootFolderPath: string }> {
-  const [roots, profiles, titles] = [(await call('GET', '/api/v3/rootfolder')) as { path: string }[], (await call('GET', '/api/v3/qualityprofile')) as { id: number }[], (await call('GET', list)) as { qualityProfileId?: number; path?: string }[]];
+// For a 1080p ask, the profile is the one most of their titles use among those that let in 1080p and no 4K.
+async function defaults(call: Call, name: ArrName, list: '/api/v3/movie' | '/api/v3/series', ask?: ArrScope['ask1080']): Promise<{ qualityProfileId: number; rootFolderPath: string }> {
+  const [roots, all, titles] = [(await call('GET', '/api/v3/rootfolder')) as { path: string }[], (await call('GET', '/api/v3/qualityprofile')) as { id: number; items?: ProfileItem[] }[], (await call('GET', list)) as { qualityProfileId?: number; path?: string }[]];
+  const profiles = ask ? all.filter(is1080Profile) : all;
   if (roots.length === 0) throw new ArrError(`${name} has no root folder. Add one in ${name} first.`);
+  if (ask && all.length > 0 && profiles.length === 0) throw new ArrError(`${name} has no quality profile that gets 1080p and not 4K.`);
   if (profiles.length === 0) throw new ArrError(`${name} has no quality profile.`);
   const mostUsed = <T>(values: T[], fallback: T) => {
     const counts = new Map<T, number>();
@@ -120,10 +138,9 @@ async function defaults(call: Call, name: ArrName, list: '/api/v3/movie' | '/api
     return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? fallback;
   };
   const rootOf = (path: string | undefined) => roots.find((r) => path?.startsWith(`${r.path.replace(/\/+$/, '')}/`))?.path;
-  return {
-    qualityProfileId: mostUsed(titles.flatMap((t) => (profiles.some((p) => p.id === t.qualityProfileId) ? [t.qualityProfileId!] : [])), profiles[0]!.id),
-    rootFolderPath: mostUsed(titles.flatMap((t) => rootOf(t.path) ?? []), roots[0]!.path),
-  };
+  const qualityProfileId = mostUsed(titles.flatMap((t) => (profiles.some((p) => p.id === t.qualityProfileId) ? [t.qualityProfileId!] : [])), profiles[0]!.id);
+  if (ask) ask.profileId = qualityProfileId;
+  return { qualityProfileId, rootFolderPath: mostUsed(titles.flatMap((t) => rootOf(t.path) ?? []), roots[0]!.path) };
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -143,9 +160,10 @@ function parseKey(itemKey: string): Title & { type: string; id: string } {
   return { key: itemKey, type: type!, id: id!, ...(kind === 'episode' && { season: Number(season), episode: Number(episode) }) };
 }
 
-// One movie in Radarr, found by its TMDB id (an IMDb key is looked up first), added when missing.
-async function radarr(server: ArrServer, saveRootOnArr: string, itemKey: string) {
-  const scope: ArrScope = { movieIds: [], seriesIds: [], episodeIds: [], importUnder: saveRootOnArr };
+// One movie in Radarr, found by its TMDB id (an IMDb key is looked up first), added when missing. ask: a 1080p ask
+// (ArrScope, ask1080).
+async function radarr(server: ArrServer, saveRootOnArr: string, itemKey: string, ask = false) {
+  const scope: ArrScope = { movieIds: [], seriesIds: [], episodeIds: [], importUnder: saveRootOnArr, ...(ask && { ask1080: { profileId: -1, added: [] } }) };
   const call = client('Radarr', server, scope);
   const key = parseKey(itemKey);
   const lookup = key.type === 'tmdb' ? await call('GET', '/api/v3/movie/lookup/tmdb', { tmdbId: key.id }) : await call('GET', '/api/v3/movie/lookup/imdb', { imdbId: key.id });
@@ -161,9 +179,11 @@ async function radarr(server: ArrServer, saveRootOnArr: string, itemKey: string)
     title: String(lookup.title ?? itemKey),
     find,
     async add(search: boolean) {
-      const choice = await defaults(call, 'Radarr', '/api/v3/movie');
+      const choice = await defaults(call, 'Radarr', '/api/v3/movie', scope.ask1080);
       const body = { ...lookup, ...choice, monitored: true, minimumAvailability: lookup.minimumAvailability ?? 'released', addOptions: { searchForMovie: search } };
-      return learn(await call('POST', '/api/v3/movie', {}, body));
+      const movie = learn(await call('POST', '/api/v3/movie', {}, body));
+      scope.ask1080?.added.push(movie.id);
+      return movie;
     },
   };
 }
@@ -172,8 +192,8 @@ async function radarr(server: ArrServer, saveRootOnArr: string, itemKey: string)
 // with no episode wanted and no new ones either, so only the episodes MediaPeer hands over or asks for are wanted.
 // Sonarr 4.0 adds a series with monitor "none" as unmonitored, and can set that again while it reads the show in
 // (measured 2026-12-11), so the series is marked wanted once its first refresh is done.
-async function sonarr(server: ArrServer, saveRootOnArr: string, itemKey: string) {
-  const scope: ArrScope = { movieIds: [], seriesIds: [], episodeIds: [], importUnder: saveRootOnArr };
+async function sonarr(server: ArrServer, saveRootOnArr: string, itemKey: string, ask = false) {
+  const scope: ArrScope = { movieIds: [], seriesIds: [], episodeIds: [], importUnder: saveRootOnArr, ...(ask && { ask1080: { profileId: -1, added: [] } }) };
   const call = client('Sonarr', server, scope);
   const key = parseKey(itemKey);
   const [lookup] = (await call('GET', '/api/v3/series/lookup', { term: `${key.type}:${key.id}` })) as any[];
@@ -188,11 +208,12 @@ async function sonarr(server: ArrServer, saveRootOnArr: string, itemKey: string)
     title: `${lookup.title ?? itemKey} S${String(key.season).padStart(2, '0')}E${String(key.episode).padStart(2, '0')}`,
     find: async () => learn(((await call('GET', '/api/v3/series', { tvdbId: scope.tvdbId! })) as any[]).find((s) => s.tvdbId === scope.tvdbId)),
     async add() {
-      const choice = await defaults(call, 'Sonarr', '/api/v3/series');
+      const choice = await defaults(call, 'Sonarr', '/api/v3/series', scope.ask1080);
       const languages = await call('GET', '/api/v3/languageprofile').catch(() => []);
       const language = Array.isArray(languages) && languages[0]?.id !== undefined ? { languageProfileId: languages[0].id } : {};
       const addOptions = { monitor: 'none', searchForMissingEpisodes: false, searchForCutoffUnmetEpisodes: false };
       const series = learn(await call('POST', '/api/v3/series', {}, { ...lookup, ...choice, ...language, monitored: true, monitorNewItems: 'none', seasonFolder: true, addOptions }));
+      scope.ask1080?.added.push(series.id);
       for (const end = Date.now() + 60_000; Date.now() < end; await sleep(500)) {
         const busy = ((await call('GET', '/api/v3/command')) as { name: string; status: string }[]).some((c) => c.name === 'RefreshSeries' && ['queued', 'started'].includes(c.status));
         if (!busy) break;
@@ -301,6 +322,57 @@ export function getBackFrom(arr: ArrConfig | undefined): GetBack {
       return { ok: false, error: (err as Error).message };
     }
   };
+}
+
+// Asks a member's own Radarr or Sonarr for a title in 1080p (owner, 2026-12-21): one being watched that only
+// friends' 4K copies have, with Save 4K copies to my box off (ask1080.ts). itemKeys: one movie, or episodes of one show.
+// A movie not in Radarr is added with the member's own profile that gets 1080p and not 4K, searched for as it is added:
+// one write. A show not in Sonarr is added the same way (the way a hand-over adds one), then the episodes are marked
+// wanted and searched for. A title already there is only searched for, as its own Search button does: nothing else of
+// it changes; when its own profile lets in 4K, a search could fetch 4K, so nothing is asked and the answer says why.
+// The client refuses any other write before it is sent (checkArrRequest, ask1080).
+export async function ask1080p(arr: ArrConfig | undefined, itemKeys: string[]): Promise<{ ok: true; note: string } | { ok: false; error: string }> {
+  const first = itemKeys[0]!;
+  const server = serverFor(arr, first);
+  const name = arrFor(first);
+  if (!arr || !server) return { ok: false, error: `${name} is not set up.` };
+  try {
+    if (name === 'Radarr') {
+      const movie = await radarr(server, savesOnArr(arr, first), first, true);
+      const found = await movie.find();
+      if (!found) {
+        await movie.add(true);
+        return { ok: true, note: 'Radarr is getting it.' };
+      }
+      if (found.hasFile) return { ok: true, note: 'Radarr already has it.' };
+      if (!(await gets1080(movie.call, found.qualityProfileId))) return { ok: false, error: `Radarr has ${movie.title} on a quality profile that gets 4K. Change it to a 1080p profile in Radarr.` };
+      await movie.call('POST', '/api/v3/command', {}, { name: 'MoviesSearch', movieIds: [found.id] });
+      return { ok: true, note: 'Radarr is searching for it.' };
+    }
+    const show = await sonarr(server, savesOnArr(arr, first), first, true);
+    const found = await show.find();
+    if (found && !(await gets1080(show.call, found.qualityProfileId))) return { ok: false, error: `Sonarr has ${found.title ?? 'this show'} on a quality profile that gets 4K. Change it to a 1080p profile in Sonarr.` };
+    const series = found ?? (await show.add());
+    const seasons = new Map<number, number[]>();
+    for (const key of itemKeys) {
+      const { season, episode } = parseKey(key);
+      seasons.set(season!, [...(seasons.get(season!) ?? []), episode!]);
+    }
+    const episodes = [];
+    for (const [season, numbers] of seasons) episodes.push(...(await show.episodes(series.id, season, numbers)));
+    const wanted = episodes.filter((e) => !e.hasFile).map((e) => e.id);
+    if (wanted.length === 0) return { ok: true, note: 'Sonarr already has it.' };
+    if (!found) await show.call('PUT', '/api/v3/episode/monitor', {}, { episodeIds: wanted, monitored: true });
+    await show.call('POST', '/api/v3/command', {}, { name: 'EpisodeSearch', episodeIds: wanted });
+    return { ok: true, note: found ? 'Sonarr is searching for it.' : 'Sonarr is getting it.' };
+  } catch (err) {
+    return { ok: false, error: (err as Error).message };
+  }
+}
+
+async function gets1080(call: Call, profileId: unknown): Promise<boolean> {
+  const profile = ((await call('GET', '/api/v3/qualityprofile')) as { id: number; items?: ProfileItem[] }[]).find((p) => p.id === profileId);
+  return profile !== undefined && is1080Profile(profile);
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

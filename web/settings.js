@@ -4,7 +4,7 @@ import { tourButton } from './tour.js';
 import { keepChoice, why } from './kept.js';
 import { connectAnother, friendsCard } from './friends.js';
 import { accountCard, groupCard } from './group.js';
-import { qualityNote, undoCard } from './quality.js';
+import { qualityNote, undoCard, upgradingCard } from './quality.js';
 import { ownTailscale, tailscaleCard } from './tailscale.js';
 import { ARR_NAMES, arrOn, busyBtn, bytes, canSave, cap, check, credField, diskPicture, esc, fmt, formError, friendName, LIB_TYPE, measured, nameOf, pill, plural, serverLabel, several, tooMany, waitLeft, whoseHtml } from './ui.js';
 
@@ -31,7 +31,7 @@ export function sharing(s) {
   return `<div class="scr"><h1>Sharing</h1><p class="sub">${several(v) ? 'Your friends, and what they can see from your server.' : `What ${esc(f)} can see from your server.`}</p><div class="cols"><div>
   ${tourCard('group', groupCard(s))}${v.group ? (v.friends.some((f) => !f.member) ? friendsCard(s) : '') : friendsCard(s) + connectAnother(s)}${libraries}</div>
   <div>${v.group ? '' : tailscaleCard(s)}<div class="card"><b>On your ${sv}</b><div class="row"><span class="grow">One hidden user for MediaPeer: it can't change or delete anything</span>${pill('ok', 'OK')}</div>
-  <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div>${qualityNote(s)}</div></div></div>`;
+  <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div>${qualityNote(s)}${upgradingCard(s)}</div></div></div>`;
 }
 
 // The tour (tour.js) lights up a card by its data-tour: here, the first card of one drawn elsewhere.
@@ -118,6 +118,12 @@ export function settings(s) {
     '<b>Fill gaps with Sonarr</b>',
     check('set-fill', 'save.fillGaps', arrOn(v, 'sonarr') && save.fillGaps, { greyed: !arrOn(v, 'sonarr'), role: 'switch' }),
     why(s, 'fill', 'Fill gaps with Sonarr', 'When a show someone hearts or is watching is missing an episode that no server has, between two that one has, MediaPeer asks Sonarr to find it. Off: Kept safe offers Fill with Sonarr on each missing episode.'),
+  )}
+  ${row(
+    'set-4k',
+    '<b>Save 4K copies to my box</b>',
+    check('set-4k', 'save.save4k', save.save4k, { role: 'switch' }),
+    why(s, 'uhd', 'Save 4K copies to my box', "4K always streams. Off: MediaPeer saves a friend's 1080p copy instead, and when nobody has one, asks your Radarr or Sonarr for 1080p of a title you're watching. On: it saves 4K copies too, which take about four times the space."),
   )}
   ${heldTwice(s)}
   </div>`;

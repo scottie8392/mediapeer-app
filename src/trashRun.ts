@@ -151,7 +151,7 @@ function fileQuality(f: ArrFile): Quality {
   const codec = f.mediaInfo?.videoCodec;
   return { release, width: width || 0, height: height || 0, ...(codec && { codec: /x265|h\.?265|hevc/i.test(codec) ? 'hevc' : codec.toLowerCase() }), ...(range !== undefined && { hdr: range !== '' }) };
 }
-// Whether a file is a reduced-quality copy by the bar's own rule (barFormat, anime included) that its profile is held to
+// Whether a file is a reduced-quality copy by the tag's own rule (barFormat, anime included) that its profile is held to
 // (targets: which:profileId:format): Fix it would have it swapped.
 const below = (targets: ReadonlySet<string>, which: Which, profileId: number | undefined, f: ArrFile, anime: boolean) => {
   const format = barFormat(which, fileQuality(f), { anime });
@@ -169,17 +169,17 @@ type Movie = Ids & { id: number; qualityProfileId?: number; monitored?: boolean;
 type Series = Ids & { id: number; qualityProfileId?: number; monitored?: boolean; genres?: string[]; seriesType?: string; statistics?: { episodeFileCount?: number } };
 type Episode = { id: number; seasonNumber?: number; episodeNumber?: number; monitored?: boolean; episodeFileId?: number };
 
-// What one count is for: the files below the bar in the profiles of targets, in apps; key: the gaps it counts against
+// What one count is for: the files of reduced quality in the profiles of targets, in apps; key: the gaps it counts against
 // (gapsKey), which a check's count must match.
 type Count = { key: string; targets: ReadonlySet<string>; apps: Which[] };
 type Counted = { files: Files; titles: Titles; wanted: Partial<Record<Which, Wanted>> };
 // The files on disk the minimum would have swapped: movies in Radarr, episodes and their shows in Sonarr; an anime
-// title by the bar's anime rule. Of those, the titles Radarr or Sonarr monitors (an episode: it and its show), which
-// Fix it asks them to search (wanted). On the way, what Radarr and Sonarr say of the titles (Titles): which they don't
-// monitor, among them each episode of an x265 copy, and which profiles hold anime. An app that fails stops the count.
+// title by the tag's anime rule (quality.ts). Of those, the titles Radarr or Sonarr monitors (an episode: it and its
+// show), which Fix it asks them to search (wanted). On the way, which profiles hold anime (Titles). An app that fails
+// stops the count.
 async function countFiles(store: Store, { key, targets, apps }: Count, report: Report): Promise<Counted> {
   const files: Files = { at: new Date().toISOString(), gaps: key };
-  const titles: Titles = { at: files.at, unmonitored: [], anime: {} };
+  const titles: Titles = { at: files.at, anime: {} };
   const wanted: Partial<Record<Which, Wanted>> = {};
   for (const [which, server] of servers(store).filter(([w]) => apps.includes(w))) {
     const call = client(store, which, server);
@@ -193,7 +193,6 @@ async function countFiles(store: Store, { key, targets, apps }: Count, report: R
         for (const m of movies) {
           const isAnimeMovie = isAnime(m.genres);
           if (isAnimeMovie && m.qualityProfileId !== undefined) anime.add(m.qualityProfileId);
-          if (m.monitored === false) titles.unmonitored.push(...movieKeys(m));
           if (!m.movieFile || !below(targets, which, m.qualityProfileId, m.movieFile, isAnimeMovie)) continue;
           count += 1;
           if (m.monitored !== false) want.ids.push(m.id), want.keys.push(...movieKeys(m));
@@ -204,10 +203,7 @@ async function countFiles(store: Store, { key, targets, apps }: Count, report: R
         const series = all.filter((x) => (x.statistics?.episodeFileCount ?? 1) > 0);
         let episodes = 0;
         let shows = 0;
-        for (const x of all) {
-          if ((x.seriesType === 'anime' || isAnime(x.genres)) && x.qualityProfileId !== undefined) anime.add(x.qualityProfileId);
-          if (x.monitored === false) titles.unmonitored.push(...idsOf(x).map((k) => `show:${k}`));
-        }
+        for (const x of all) if ((x.seriesType === 'anime' || isAnime(x.genres)) && x.qualityProfileId !== undefined) anime.add(x.qualityProfileId);
         for (let i = 0; i < series.length; i += 8) {
           report({ step: 'reading', done: i, total: series.length });
           await Promise.all(
@@ -215,15 +211,12 @@ async function countFiles(store: Store, { key, targets, apps }: Count, report: R
               const isAnimeShow = x.seriesType === 'anime' || isAnime(x.genres);
               const found = (await call('GET', '/api/v3/episodefile', undefined, { seriesId: x.id })) as (ArrFile & { id: number })[];
               const bad = new Set(found.filter((f) => below(targets, which, x.qualityProfileId, f, isAnimeShow)).map((f) => f.id));
-              // An x265 copy the bar holds to a search: whether Sonarr monitors its episode, which the search needs.
-              const x265 = new Set(found.filter((f) => barFormat(which, fileQuality(f), { anime: isAnimeShow }) === 'x265 (HD)').map((f) => f.id));
-              if (!bad.size && (!x265.size || x.monitored === false)) return;
+              if (!bad.size) return;
               const eps = (await call('GET', '/api/v3/episode', undefined, { seriesId: x.id })) as Episode[];
               const counted = eps.filter((e) => bad.has(e.episodeFileId ?? 0));
               episodes += counted.length;
               if (counted.length) shows += 1;
               for (const e of counted) if (e.monitored !== false && x.monitored !== false) want.ids.push(e.id), want.keys.push(...episodeKeys(x, e));
-              for (const e of eps) if (e.monitored === false && x265.has(e.episodeFileId ?? 0)) titles.unmonitored.push(...episodeKeys(x, e));
             }),
           );
         }
@@ -252,7 +245,7 @@ function countOnce(store: Store, count: Count, report: Report): Promise<Counted>
     return counting.done;
   }
   if (counting) return counting.done.catch(() => undefined).then(() => countOnce(store, count, report));
-  const now: Counting = { key, hear: new Set<Report>([report]), done: Promise.resolve({ files: { at: '', gaps: count.key }, titles: { at: '', unmonitored: [], anime: {} }, wanted: {} }) };
+  const now: Counting = { key, hear: new Set<Report>([report]), done: Promise.resolve({ files: { at: '', gaps: count.key }, titles: { at: '', anime: {} }, wanted: {} }) };
   now.done = countFiles(store, count, (p) => {
     now.last = p;
     now.hear.forEach((r) => r(p));
@@ -323,7 +316,7 @@ export async function checkTrash(store: Store, report: Report = () => undefined,
 // for the member to look at and press again. An app the screen showed nothing for (met, or not answering) is never
 // touched. Then, per app: the formats missing are made; each profile is read again just before it is changed, and
 // recorded once Radarr or Sonarr took the change. Only format scores are written (docs/quality-plan.md). Then the app
-// searches for better copies of exactly the titles counted below the bar that it monitors, only when Fix it changed a
+// searches for better copies of exactly the titles counted as reduced that it monitors, only when Fix it changed a
 // score there; a count not ready at the press is waited for first, with its progress. One app failing does not stop
 // the other; the check runs again either way, and the error says exactly what changed and what did not.
 export function applyTrash(store: Store, shown: Shown, report: Report): Promise<TrashCheck> {
@@ -536,7 +529,7 @@ async function sendSearch(store: Store, which: Which, server: ArrServer, wanted:
 // Search again: the app's search for better copies sent once more, when its last one ended without completing
 // (failed, unknown, or never started), or was one from before 0.5.0-beta.16 (the app's cutoff-unmet search, which
 // passed over most reduced-quality copies), and MediaPeer's changes are there on the server connected now. That one
-// named no titles: the titles below the bar in the profiles MediaPeer changed are counted now.
+// named no titles: the titles of reduced quality in the profiles MediaPeer changed are counted now.
 export function searchAgain(store: Store, which: Which, report: Report): Promise<TrashCheck> {
   return inLane(store, async () => {
     const server = store.get('arr')[which];
@@ -554,7 +547,7 @@ export function searchAgain(store: Store, which: Which, report: Report): Promise
       });
       wanted = counted.wanted[which];
       if (!wanted?.ids.length) {
-        // Nothing below the bar there that the app monitors: nothing to search for.
+        // Nothing of reduced quality there that the app monitors: nothing to search for.
         const { [which]: _done, ...rest } = trashOf(store).searches ?? {};
         put(store, { searches: rest });
         return trashOf(store).check ?? readCheck(store, report);
@@ -707,22 +700,8 @@ export async function trashTick(store: Store, now = Date.now()): Promise<void> {
     }
     const status = command?.status ?? 'unknown';
     const ended = ENDED.includes(status) || !command ? (command?.ended ?? new Date(now).toISOString()) : undefined;
-    // A completed search looked for each title it named, from now on until another looks again.
-    const looked = status === 'completed' && ended && search.keys ? { looked: { ...trashOf(store).looked, [which]: { ...trashOf(store).looked?.[which], ...Object.fromEntries(search.keys.map((k) => [k, ended])) } } } : {};
-    put(store, { searches: { ...trashOf(store).searches, [which]: { ...search, status, ...(ended && { endedAt: ended }) } }, ...looked });
+    put(store, { searches: { ...trashOf(store).searches, [which]: { ...search, status, ...(ended && { endedAt: ended }) } } });
   }
-}
-
-// For the bar: looked, each title a completed search looked for (its key), and when that search ended; a recent x265
-// copy whose file was there before then is the best available (quality.ts). None from an app that does not meet the
-// minimum (never put in place, or undone since): its member is held to the age rule alone. unmonitored: the titles
-// Radarr and Sonarr don't monitor, which their search passes over.
-export function searchedAt(store: Store): { looked?: Record<string, number>; unmonitored?: string[] } {
-  const t = trashOf(store);
-  const short = new Set((t.check?.gaps ?? []).map((g) => g.which));
-  const looked: Record<string, number> = {};
-  for (const which of APPS) if (!short.has(which)) for (const [key, at] of Object.entries(t.looked?.[which] ?? {})) looked[key] = Date.parse(at);
-  return { ...(Object.keys(looked).length && { looked }), ...(t.titles?.unmonitored.length && { unmonitored: t.titles.unmonitored }) };
 }
 
 // What the page shows of the TRaSH minimum (GET /api/view, quality.trash). arrs: the apps connected. changed: the

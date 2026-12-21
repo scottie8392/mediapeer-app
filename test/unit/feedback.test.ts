@@ -123,7 +123,7 @@ const pointers: PointerPlan[] = [
   { relPath: movieRel, itemKey: MOVIE_KEY, playUrl: `${FRIEND_URL}/play/${movie.itemId}`, mtime: '2026-11-02T10:00:00.000Z', item: movie, sources: [] },
   { relPath: epRel, itemKey: EP_KEY, playUrl: `${FRIEND_URL}/play/${episode.itemId}`, mtime: '2026-11-03T10:00:00.000Z', item: episode, sources: [] },
 ];
-const dryRun: DryRun = { pointers, skipped: [{ item: { ...movie, title: 'Owned Duskwater Reel' }, reason: 'owned' }], counts: { movies: 1, episodes: 1, skipped: { owned: 1, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0, 'below-bar': 0 } } };
+const dryRun: DryRun = { pointers, skipped: [{ item: { ...movie, title: 'Owned Duskwater Reel' }, reason: 'owned' }], counts: { movies: 1, episodes: 1, skipped: { owned: 1, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0 } } };
 const SAM = asFriend({ name: FRIEND, url: FRIEND_URL, outboundToken: 'Zk3mQ9vT1xLp7RwY2cB8nH4dJ6sF0gA5eK3uI9oP1qW', inboundTokenHash: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
 // A second friend, whose name and server name are as private as the first's.
 const RILEY = asFriend({ id: '5a000002', name: 'Riley Quenby', url: 'http://100.71.3.44:8788', outboundToken: 'Qp8rT2vX5zB7nD1fH4jK6mL9sW3yA0cE5gI8uO2eR4t', inboundTokenHash: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9' });
@@ -165,7 +165,7 @@ const STATE: Partial<State> = {
   writeMode: { state: 'writing', movieLibraryId: LIB.movies, tvLibraryId: LIB.shows, onlyKeys: [MOVIE_KEY, EP_KEY] },
   scanDue: { [LIB.movies]: 'files-changed' },
   protectSettings: { hearted: true, watching: true, userIds: [USER_ID] },
-  saveSettings: { enabled: true, mode: 'save', limitBytes: 5e11, freeFloor: 0.1, handoff: true, fillGaps: false },
+  saveSettings: { enabled: true, mode: 'save', limitBytes: 5e11, freeFloor: 0.1, handoff: true, fillGaps: false, save4k: false },
   protectedTitles,
   login: { user: 'Sam', salt: '0a1b2c3d4e5f60718293a4b5c6d7e8f9', hash: 'ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100' },
   sessions: [{ id: '1122334455667788990011223344556677889900112233445566778899001122', expiresAt: '2027-01-10T00:00:00.000Z' }],

@@ -219,7 +219,7 @@ test('settings take Save or Ask mode and refuse anything else; a stored setting 
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { mode: 'later' } })).status, 400);
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { mode: 'ask' } })).body.save.mode, 'ask');
     t.alex.store.put({ saveSettings: { enabled: true, limitBytes: 20e9, freeFloor: 0.15 } as never });
-    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body.save, { enabled: true, mode: 'save', limitBytes: 20e9, freeFloor: 0.15, handoff: true, fillGaps: false });
+    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body.save, { enabled: true, mode: 'save', limitBytes: 20e9, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false });
   } finally {
     await t.close();
   }

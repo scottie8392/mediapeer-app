@@ -1,6 +1,5 @@
 // The friends' library: search, filters, sort, the poster grid and the season dialog. With several friends, a From
 // filter and each title's friends on its tile (GET /api/library: friends, and each title's from).
-import { notSharedLines } from './quality.js';
 import { andList, busyBtn, bytes, canSave, cap, diskPicture, esc, fmt, friendName, measured, nameOf, pill, plural, poster, serverLabel, several, whoseHtml } from './ui.js';
 
 const FAMILY = new Set(['G', 'PG', 'TV-Y', 'TV-Y7', 'TV-Y7-FV', 'TV-G', 'TV-PG']);
@@ -72,7 +71,7 @@ export function library(s) {
   const hi = s.welcome
     ? `<div class="okbox hi"><div class="head"><span class="grow"><h2>You're all set: these are now in your ${sv}</h2><span>${plural(v.titles.movies, 'movie')} and ${plural(v.titles.shows, 'show')} from ${f}, ready to play from your TV, phone or browser. Here's the newest. Have a look around.</span></span><button class="q" data-a="welcome-close" aria-label="Close">✕</button></div></div>`
     : '';
-  const head = `${hi}<h1>${cap(whoseHtml(v))} library</h1><p class="sub">What ${f} ${several(v) ? 'have' : 'has'} and you don't. It already plays in your ${sv}. Save one to keep your own copy.</p>${notSharedLines(s)}${roomCard(v)}`;
+  const head = `${hi}<h1>${cap(whoseHtml(v))} library</h1><p class="sub">What ${f} ${several(v) ? 'have' : 'has'} and you don't. It already plays in your ${sv}. Save one to keep your own copy.</p>${roomCard(v)}`;
   if (!s.library) return `<div class="scr">${head}<p class="mut">Loading ${fs} titles…</p></div>`;
   const lib = s.library;
   const fl = s.filters;
@@ -104,16 +103,16 @@ export function libraryResults(s) {
   const count = filtered ? `${plural(list.length, noun)} match, of ${fmt(total)}` : plural(total, noun);
   const shown = list.slice(0, s.shown);
   const tile = fl.kind === 'shows' ? showTile : movieTile;
-  const more = list.length > shown.length ? `<div class="more"><button class="btn" data-a="more">Show more (${fmt(list.length - shown.length)} left)</button></div>` : '';
+  const more = list.length > shown.length ? `<div class="more"><button class="btn" data-a="more">Show 50 more</button><span class="mut">${fmt(shown.length)} of ${fmt(list.length)}</span></div>` : '';
   return `<div class="resbar"><span class="mut" role="status">${count}</span>${filtered ? '<button class="btn slim" data-a="clear-filters">Clear filters</button>' : ''}</div>
   ${list.length ? `<div class="posters">${shown.map((t) => tile(s, t)).join('')}</div>${more}` : `<p class="mut">Nothing matches. Try clearing a filter.</p>`}`;
 }
 
 const COPY_BADGE = { none: 'Plays now', queued: 'Waiting to copy', copying: 'Copying', 'waiting-space': 'Waiting for space', failed: 'Copy failed', saved: '✓ Saved', 'handed-over': '✓ Saved' };
 
-// The tile's line: year, rating, genre, and Lower quality for an older x265 re-encode (docs/reference.md, "Quality bar").
+// The tile's line: year, rating, genre, and the tag of a reduced-quality copy (docs/reference.md, "Lower quality").
 function meta(t, extra) {
-  return [t.year, t.rating !== undefined ? `★ ${t.rating.toFixed(1)}` : '', t.genres?.[0] ? esc(t.genres[0]) : '', extra, t.lowerQuality ? 'Lower quality' : ''].filter(Boolean).join(' · ');
+  return [t.year, t.rating !== undefined ? `★ ${t.rating.toFixed(1)}` : '', t.genres?.[0] ? esc(t.genres[0]) : '', extra, t.lowerQuality ? 'Lower quality, upgrade on the way' : ''].filter(Boolean).join(' · ');
 }
 
 function art(s, key, title, badge) {

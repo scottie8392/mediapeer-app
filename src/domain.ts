@@ -1,3 +1,5 @@
+import type { Upgrading } from './upgrading.ts';
+
 export type ServerKind = 'emby' | 'jellyfin';
 export const KIND_NAME: Record<ServerKind, string> = { emby: 'Emby', jellyfin: 'Jellyfin' };
 
@@ -36,16 +38,16 @@ export function isRecord(v: unknown): v is Record<string, unknown> {
 // the age rating, such as "PG-13" or "TV-MA".
 export type Details = { genres?: string[]; rating?: number; officialRating?: string };
 
-// What a copy's file is, for the quality bar (quality.ts). release: the file's name without its extension, which
+// What a copy's file is, for its Lower quality tag (quality.ts). release: the file's name without its extension, which
 // often still is the release name, such as "Heat.1995.1080p.BluRay.x264-GROUP". width and height: the picture's, in
 // pixels. codec: the video's, as the server names it, such as hevc, h264 or av1. hdr: HDR or Dolby Vision.
 // videoKbps: the video's bit rate. minutes: the running time. released: the day the title came out (a movie's
 // release, an episode's air date), YYYY-MM-DD. Each is absent when the server did not say.
 export type Quality = { release?: string; width?: number; height?: number; codec?: string; hdr?: boolean; videoKbps?: number; minutes?: number; released?: string };
 
-// quality: what the file is (above). sharedAnyway: below the quality bar, and shared by its owner all the same.
-// lowerQuality: an older x265 re-encode the bar shares, tagged Lower quality (quality.ts).
-export type CopyFacts = { sizeBytes?: number; container?: string; quality?: Quality; sharedAnyway?: true; lowerQuality?: true };
+// quality: what the file is (above). lowerQuality: a copy of reduced quality, tagged "Lower quality, upgrade on the
+// way" (quality.ts).
+export type CopyFacts = { sizeBytes?: number; container?: string; quality?: Quality; lowerQuality?: true };
 
 export type Movie = Details & CopyFacts & {
   kind: 'movie';
@@ -78,23 +80,21 @@ export type Item = Movie | Episode;
 
 export type ServerInfo = { kind: ServerKind; name: string; version: string };
 
-// shows: the series of the episodes. Absent from a catalog read before step 4. belowBar: the titles the owner's
-// MediaPeer did not share for being below the quality bar (quality.ts), so friends see why they are missing.
+// shows: the series of the episodes. Absent from a catalog read before step 4. upgrading: whether the owner's Radarr
+// and Sonarr keep upgrading (upgrading.ts), absent before 0.5.0-beta.18 and before the first read.
 export type Catalog = {
   server: ServerInfo;
   takenAt: string;
   movies: Movie[];
   episodes: Episode[];
   shows?: Show[];
-  belowBar?: NotShared[];
+  upgrading?: Upgrading;
 };
 
-// A title left out of a catalog for its quality: one of its keys, its name ("Heat (1995)", "Monk (2002) S01E02") and why.
-export type NotShared = { key: string; title: string; why: string };
-
 // A friend that has a pointer's title, with the item key that friend's server knows it by: two servers can know one
-// movie by different ids, such as one by TMDb and one by IMDb only.
-export type Source = { friend: FriendId; key: string };
+// movie by different ids, such as one by TMDb and one by IMDb only. uhd: that friend's copy is 4K (2160p,
+// quality.ts isUhd), which streams but is saved only with save4k on.
+export type Source = { friend: FriendId; key: string; uhd?: true };
 
 // sources: every friend that has the title, in the order they were connected. item is the first one's.
 export type PointerPlan = { relPath: string; itemKey: string; playUrl: string; mtime: string; item: Item; sources: Source[] };
@@ -111,7 +111,7 @@ export type WriteMode = { state: 'dry-run' } | { state: 'writing'; movieLibraryI
 // the folders it was asked to look in, longest first.
 export type FolderCheck = { state: 'unchecked'; error?: string } | { state: 'found'; rootOnServer: string } | { state: 'not-seen'; libraryPaths: string[]; tried: string[] };
 
-export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'below-bar'] as const;
+export const SKIP_REASONS = ['owned', 'duplicate', 'disc-image', 'no-provider-id', 'special-season'] as const;
 export type SkipReason = (typeof SKIP_REASONS)[number];
 export type Skip = { item: Item; reason: SkipReason };
 
@@ -181,8 +181,9 @@ export type ProtectSettings = { hearted: boolean; watching: boolean; userIds?: s
 // copies nothing ahead. Either way a protected title that leaves with no copy of yours gets an Ask.
 // limitBytes null is Unlimited; the free-space floor (a share of the disk) holds either way.
 // handoff: a saved copy goes to Radarr or Sonarr, when that one is set up. fillGaps: MediaPeer asks Sonarr by itself
-// for an episode no server has, of a show someone hearts or is watching (docs/screens.md).
-export type SaveSettings = { enabled: boolean; mode: 'save' | 'ask'; limitBytes: number | null; freeFloor: number; handoff: boolean; fillGaps: boolean };
+// for an episode no server has, of a show someone hearts or is watching (docs/screens.md). save4k: "Save 4K copies to
+// my box" (owner, 2026-12-21), off unless turned on: off, MediaPeer never saves a 2160p file; 4K streams either way.
+export type SaveSettings = { enabled: boolean; mode: 'save' | 'ask'; limitBytes: number | null; freeFloor: number; handoff: boolean; fillGaps: boolean; save4k: boolean };
 
 // mtimeMs: the file's modified time when MediaPeer wrote it, to tell later that it is still that file. Absent on a
 // copy saved before 2026-12-12 until a sync finds its file at the recorded size.
@@ -232,6 +233,11 @@ export const REMOVED_DAYS = 30;
 export type FillAnswer = { askedAt: string } & ({ state: 'asked'; note: string } | { state: 'failed'; error: string });
 export type Fill = { itemKey: string } & FillAnswer;
 export const FILL_DAYS = 7;
+
+// A title someone is watching that only friends' 4K copies have, with save4k off (owner, 2026-12-21): MediaPeer asked
+// the member's own Radarr or Sonarr for it in 1080p (arr.ts, ask1080p), and Kept safe says "1080p on the way". Same
+// answer as a fill; it goes once the title is no longer such a title, or after FILL_DAYS, when it may be asked again.
+export type Asked1080 = { itemKey: string } & FillAnswer;
 
 // A copy let go with Stream instead (docs/screens.md): its title is not copied again for watching until someone
 // hearts it or plays it past position, the furthest any counted user had got (ticks), as it was then.

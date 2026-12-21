@@ -22,8 +22,12 @@ import { applyReleases, careOf, countedUsers, fingerprint, protect, readCare, re
 import type { Care, CareRead, Held } from './protector.ts';
 import type { CareClient } from './mediaserver.ts';
 import { insideRoot, removeLeftovers } from './pointers.ts';
-import { searchedAt, trashTick } from './trashRun.ts';
-import { applyBar } from './quality.ts';
+import { trashTick } from './trashRun.ts';
+import { upgradingTick } from './upgrading.ts';
+import { ask1080Step } from './ask1080.ts';
+import { betterCopies } from './quality.ts';
+import { playingNow } from './playing.ts';
+import type { Playing } from './playing.ts';
 import { pointerPathOf, queueSaves, retryDelay } from './saver.ts';
 import type { SaveConfig } from './saver.ts';
 import { anyFriendSays, askingFriends, keyFor } from './sources.ts';
@@ -88,7 +92,7 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
     try {
       const client = readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: setup.apiKey });
       const roots = [pointers?.rootOnServer, saves?.rootOnServer].filter((r): r is string => r !== undefined);
-      const read = await client.ownCatalog(pointers?.rootOnServer, roots, { known: factsIn(store.get('ownCatalog')), lookUpAtMost: FACT_LOOKUPS });
+      const read = await client.ownCatalog(pointers?.rootOnServer, roots, { known: factsIn(store.get('ownCatalog')), lookUpAtMost: FACT_LOOKUPS, lookUpIn: setup.sharedLibraryIds });
       return { own: { ok: true }, ...read };
     } catch (err) {
       return { own: { ok: false, error: (err as Error).message } };
@@ -111,10 +115,11 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const own = read.own;
   const placed = read.placed;
   if (read.catalog) ownCatalog = read.catalog;
-  if (read.catalog && placed) recordBelowBar(store, read.catalog, placed);
-  // The TRaSH minimum read again now and then, and a few titles searched for a better copy (trashRun.ts). A Radarr or
-  // Sonarr that does not answer never holds up the sync.
+  // The TRaSH minimum read again now and then, and a few titles searched for a better copy (trashRun.ts); whether
+  // Radarr and Sonarr keep upgrading, once a day (upgrading.ts). A Radarr or Sonarr that does not answer never holds up
+  // the sync.
   if (run === 'full') await trashTick(store).catch(() => undefined);
+  if (run === 'full') await upgradingTick(store).catch(() => undefined);
 
   await breathe();
   // The copies already on their way out go only on the friend's yes this sync, and only when nothing keeps them now:
@@ -122,7 +127,9 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const removing = store.saves.all().filter((r) => r.status.state === 'removing');
   const said = await ask(removing.map((r) => r.itemKey));
   const kept = removing.length > 0 && pointers && saves && placed ? await keptNow(store, pointers, saves, placed, removing) : undefined;
-  const going = (key: string) => said(key) === true && kept?.has(key) === false;
+  // Never under a player (playing.ts): a title being played keeps its items as they are until the player stops.
+  const busy = placed ? await playingNow(store, { pointers, saves }) : () => false;
+  const going = (key: string) => said(key) === true && kept?.has(key) === false && !busy(key);
   const yours = ownCatalog && placed && saves ? ownForPlan(store, ownCatalog, placed, saves, going) : ownCatalog;
   await breathe();
   // A friend whose catalog was never read gives nothing yet, and takes nothing away: until every friend's catalog has
@@ -132,6 +139,7 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const noneLeft = friends.length === 0 && store.get('dryRun') !== undefined;
   const plan = yours && (known.length > 0 || noneLeft) ? dryRun(yours, known, { playBase, recorded: store.pointers(), last: store.get('dryRun') }) : undefined;
   const unread = known.length < readings.length ? store.pointers().map((p) => p.relPath) : [];
+  if (plan) store.put({ betterCopies: betterCopies(store.get('dryRun'), plan, store.get('betterCopies') ?? [], new Date()) });
   // One at a time: a catalog that changed takes a few hundred milliseconds to write to an Unraid share.
   for (const values of [{ ownCatalog }, { dryRun: plan }]) {
     await breathe();
@@ -153,11 +161,12 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
     result.asked = await askStep(store, friendHas, yours, lastCatalogs, getBackFrom(arr));
     pruneRemoved(store);
   }
-  const carried = placed && yours ? await carryStep(store, pointers, plan?.pointers, yours, placed) : undefined;
+  const carried = placed && yours ? await carryStep(store, pointers, plan?.pointers, yours, placed, busy) : undefined;
   if (carried?.outcome) result.carry = carried.outcome;
-  const handoff = placed ? await handOverStep(store, saves, arr, placed) : undefined;
+  const handoff = placed ? await handOverStep(store, saves, arr, placed, busy) : undefined;
   if (handoff) result.handoff = handoff;
-  const keep = new Set([...(carried?.keep ?? []), ...unread]);
+  const playedPointers = store.pointers().filter((p) => busy(p.itemKey)).map((p) => p.relPath);
+  const keep = new Set([...(carried?.keep ?? []), ...unread, ...playedPointers]);
   const written = await pointerStep(store, pointers, plan?.pointers, keep, report);
   if (written) result.pointers = written;
   const offload = placed && yours ? await offloadStep(store, pointers, saves, placed, going, yours) : undefined;
@@ -166,6 +175,9 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   const cared = await careStep(store, pointers, saves, placed, ask);
   if (cared.protect) result.protect = cared.protect;
   if (cared.keep) result.keep = cared.keep;
+  // A title being watched that only friends' 4K copies have, with Save 4K copies off: asked of your Radarr or Sonarr in
+  // 1080p (ask1080.ts), each sync, so a watch is acted on within a minute.
+  await ask1080Step(store, arr).catch((err) => void console.error(`MediaPeer: 1080p ask: ${(err as Error).message}`));
   // After the protected titles are worked out again: the shows on Kept safe are the ones this sync found.
   if (run === 'full') {
     const fill = await fillStep(store, arr).catch((err) => void console.error(`MediaPeer: Fill with Sonarr: ${(err as Error).message}`));
@@ -176,15 +188,6 @@ export async function syncOnce(store: Store, playBase: string, { pointers, saves
   result.tookMs = Date.now() - started;
   if (run === 'full') store.put({ lastSync: result });
   return result;
-}
-
-// Your copies below the quality bar (quality.ts), for your page: the server's catalog is what the libraries you share
-// hold (the service user sees only them), less MediaPeer's own copies, which passed the bar where they came from.
-function recordBelowBar(store: Store, catalog: Catalog, placed: Placed): void {
-  const ours = new Set(placed.values());
-  const yours = { ...catalog, movies: catalog.movies.filter((m) => !ours.has(m.itemId)), episodes: catalog.episodes.filter((e) => !ours.has(e.itemId)) };
-  const { hidden } = applyBar(yours, new Set(store.get('sharedAnyway')), searchedAt(store));
-  if (JSON.stringify(hidden) !== JSON.stringify(store.get('belowBar'))) store.put({ belowBar: hidden });
 }
 
 // Each long step of a sync over a big library (reading a catalog, planning, recording) holds the event loop for up to
@@ -230,8 +233,9 @@ async function askStep(store: Store, friendHas: ((key: string) => boolean) | und
 // kept while hearted or until watched stay in MediaPeer's folder, so removing one never touches a file of theirs. A
 // copy goes once the server has scanned it in, so the heart and position from its pointer are on it by then (carryStep
 // runs first); just before the file moves they are kept again, for the item it becomes. A failed hand-over is tried
-// again later, with the saver's back-off; one whose title already has a file there is left where it is.
-async function handOverStep(store: Store, saves: SaveConfig | undefined, arr: ArrConfig | undefined, placed: Placed): Promise<HandoffOutcome | undefined> {
+// again later, with the saver's back-off; one whose title already has a file there is left where it is. One a player is
+// playing waits until it stops.
+async function handOverStep(store: Store, saves: SaveConfig | undefined, arr: ArrConfig | undefined, placed: Placed, busy: Playing): Promise<HandoffOutcome | undefined> {
   const setup = store.get('setup');
   if (!saves || !arr || !store.get('saveSettings').handoff || setup.state !== 'linked' || !setup.apiKey) return undefined;
   const conn = { kind: setup.kind, url: setup.url, token: setup.apiKey };
@@ -240,7 +244,7 @@ async function handOverStep(store: Store, saves: SaveConfig | undefined, arr: Ar
   const itemOf = (r: SaveRecord) => placed.get(`${folder(saves.rootOnServer)}/${r.relPath}`);
   const due = store.saves.all().filter((r): r is SaveRecord & { status: { state: 'saved' } } => {
     const s = r.status;
-    if (s.state !== 'saved' || copyKind(r) !== 'forever' || !serverFor(arr, r.itemKey) || s.handoff?.state === 'kept' || !itemOf(r)) return false;
+    if (s.state !== 'saved' || copyKind(r) !== 'forever' || !serverFor(arr, r.itemKey) || s.handoff?.state === 'kept' || !itemOf(r) || busy(r.itemKey)) return false;
     return !(s.handoff?.state === 'failed' && Date.parse(s.handoff.retryAt) > now) && existsSync(join(saves.root, r.relPath));
   });
   if (due.length === 0) return undefined;
@@ -471,8 +475,9 @@ async function pointerStep(store: Store, pointers: PointerConfig | undefined, pl
 
 // Before a pointer goes because you have the title now, each user's heart and position on it are kept and written onto
 // the item you have (Jellyfin 12.4 drops them with the pointer). Kept carries wait for an item that is not scanned in
-// yet. A pointer whose data could not be read stays until the next sync.
-async function carryStep(store: Store, pointers: PointerConfig | undefined, plans: PointerPlan[] | undefined, own: Catalog, placed: Placed): Promise<{ outcome?: CarryOutcome; keep?: Set<string> }> {
+// yet. A pointer whose data could not be read stays until the next sync, and so does one a player is playing: its data is
+// taken once the player stops, with what the player recorded at the end.
+async function carryStep(store: Store, pointers: PointerConfig | undefined, plans: PointerPlan[] | undefined, own: Catalog, placed: Placed, busy: Playing): Promise<{ outcome?: CarryOutcome; keep?: Set<string> }> {
   const setup = store.get('setup');
   if (store.get('writeMode').state !== 'writing' || !pointers || !plans || setup.state !== 'linked' || !setup.apiKey) return {};
   const conn = { kind: setup.kind, url: setup.url, token: setup.apiKey };
@@ -482,7 +487,7 @@ async function carryStep(store: Store, pointers: PointerConfig | undefined, plan
   const base = pointers.rootOnServer.replace(/\/+$/, '');
   const going = store.pointers().flatMap((p) => {
     const itemId = !wanted.has(p.relPath) && owned.has(p.itemKey) ? placed.get(`${base}/${p.relPath}`) : undefined;
-    return itemId ? [{ itemKey: p.itemKey, itemId, relPath: p.relPath }] : [];
+    return itemId && !busy(p.itemKey) ? [{ itemKey: p.itemKey, itemId, relPath: p.relPath }] : [];
   });
   let taken = 0;
   try {

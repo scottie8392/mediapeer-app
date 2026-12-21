@@ -9,7 +9,6 @@ import { arrConfig, getBackFrom } from './arr.ts';
 import { arrRoutes } from './arrRoutes.ts';
 import { qualityRoutes } from './qualityRoutes.ts';
 import { checkTrash, removeAllTrash, trashBlocksJoining, trashView, trashWrites } from './trashRun.ts';
-import { notShared } from './quality.ts';
 import { answerAsk } from './asks.ts';
 import { gate, startThrottle, viaTailscale } from './auth.ts';
 import type { Who } from './auth.ts';
@@ -304,7 +303,9 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       folders.need('saves');
       const target = parseSaveTarget(body);
       if ('itemKey' in target) {
-        const [record] = manualSave(store, [target.itemKey]).records;
+        const saved = manualSave(store, [target.itemKey]);
+        if (saved.uhd.length) return { status: 409, json: { error: 'Your friends have it only in 4K, so it streams. Turn on Save 4K copies to my box in Settings to save 4K copies.' } };
+        const [record] = saved.records;
         if (!record) return { status: 404, json: { error: 'No pointer has that item key.' } };
         loop.kickSaver();
         return { status: 200, json: record };
@@ -370,6 +371,8 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
         removed: store.removed.all(),
         fills: store.fills.all(),
         played: store.get('playedEpisodes') ?? [],
+        betterCopies: store.get('betterCopies'),
+        asked1080: store.get('asked1080'),
         saves: store.saves.all(),
         asks: store.asks.all(),
         folders: folders.status(),
@@ -385,7 +388,7 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       });
       const ts = await tailscaleState();
       const { group, offers } = groups.groupView(store, ts, (id) => friendOnline(lastSync, id));
-      return { status: 200, json: { ...view, beta: IN_BETA, group, groupOffers: offers, quality: { hidden: store.get('belowBar') ?? null, fromFriends: notShared(friends.map((f) => ({ ...f, catalog: store.friendCatalog(f.id) })), dryRun), trash: trashView(store) } } };
+      return { status: 200, json: { ...view, beta: IN_BETA, group, groupOffers: offers, quality: { trash: trashView(store), upgrading: { you: store.get('upgrading') ?? null, friends: friends.map((f) => ({ id: f.id, upgrading: store.friendCatalog(f.id)?.upgrading ?? null })) } } } };
     },
 
     'GET /api/library': async () => ({

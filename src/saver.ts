@@ -5,7 +5,7 @@ import type { Catalog, ProtectedTitle, SaveRecord, SaveSettings, SaveStatus } fr
 import { peerFetch } from './peerClient.ts';
 import { itemKeys, playPathOf } from './plan.ts';
 import { claimRoot, ensureFoldersSync, insideRoot, TOP_FOLDERS } from './pointers.ts';
-import { friendsFor, passOn } from './sources.ts';
+import { friendsFor, passOn, uhdOnly } from './sources.ts';
 import type { Ask } from './sources.ts';
 import { friendCatalogs } from './store.ts';
 import type { Store } from './store.ts';
@@ -13,7 +13,8 @@ import type { Store } from './store.ts';
 export type SaveConfig = { root: string; rootOnServer: string };
 export type Disk = { size: number; free: number };
 // saved() is told the relPath of each copy that lands, so the library that holds it gets scanned.
-export type SaverOptions = { saved(relPath: string): void; statfs?(path: string): Disk };
+// playing: whether a player is playing the title now (playing.ts); its copy waits, whole, to land until it stops.
+export type SaverOptions = { saved(relPath: string): void; statfs?(path: string): Disk; playing?(itemKey: string): Promise<boolean> };
 // What the saver is doing, from memory, so the page's view reads no file (docs/screens.md): the copy
 // under way, and the copies that landed since the queue was last empty, for the totals.
 export type SaverReport = { copying?: CopyProgress; landed: { itemKey: string; bytes: number }[] };
@@ -111,12 +112,16 @@ export function planQueue(records: SaveRecord[], titles: ProtectedTitle[], point
   return plan;
 }
 
+// With save4k off, a title only friends' 4K copies have is left out (sources.ts, uhdOnly): it streams, and one
+// waiting to be copied for a heart or a watch goes from the queue.
 export function queueSaves(store: Store, config: SaveConfig | undefined, titles: ProtectedTitle[], now = new Date()): { queued: number; dropped: number } {
   const settings = store.get('saveSettings');
   const enabled = config !== undefined && settings.enabled && settings.mode === 'save';
   const pointerKeys = new Set(store.pointers().map((p) => p.itemKey));
   const containerOf = containersOf(store);
-  const plan = planQueue(store.saves.all(), titles, pointerKeys, enabled, (t) => savePath(t.relPath, extensionFor(containerOf(t.itemKey))), now);
+  const plan4k = store.get('dryRun');
+  const savable = settings.save4k ? titles : titles.filter((t) => !uhdOnly(plan4k, t.itemKey));
+  const plan = planQueue(store.saves.all(), savable, pointerKeys, enabled, (t) => savePath(t.relPath, extensionFor(containerOf(t.itemKey))), now);
   for (const record of plan.drop) {
     if (config) removePart(config.root, record.relPath);
     store.saves.drop(record.itemKey);
@@ -127,15 +132,23 @@ export function queueSaves(store: Store, config: SaveConfig | undefined, titles:
 
 // Saves each title that has a pointer, as one you saved yourself, so kept for good; a failed copy is tried again, and
 // one going back to streaming stays. queued: the records this call put in the queue (new, or failed before), not
-// ones already waiting, copying or saved.
-export function manualSave(store: Store, keys: string[], now = new Date()): { records: SaveRecord[]; queued: number } {
+// ones already waiting, copying or saved. uhd: the titles left out because only friends' 4K copies have them, with
+// save4k off.
+export function manualSave(store: Store, keys: string[], now = new Date()): { records: SaveRecord[]; queued: number; uhd: string[] } {
   const pointers = new Map(store.pointers().map((p) => [p.itemKey, p]));
   const containerOf = containersOf(store);
   const records: SaveRecord[] = [];
+  const uhd: string[] = [];
+  const save4k = store.get('saveSettings').save4k;
+  const plan = store.get('dryRun');
   let queued = 0;
   for (const itemKey of keys) {
     const pointer = pointers.get(itemKey);
     if (!pointer) continue;
+    if (!save4k && uhdOnly(plan, itemKey) && !store.saves.get(itemKey)) {
+      uhd.push(itemKey);
+      continue;
+    }
     const had = store.saves.get(itemKey);
     if (!had || had.status.state === 'failed') queued++;
     const status = (s: SaveStatus): SaveStatus => (s.state === 'failed' ? { state: 'queued' } : s.state === 'removing' ? { state: 'saved', bytes: s.bytes, savedAt: s.savedAt, mtimeMs: s.mtimeMs } : s);
@@ -145,7 +158,7 @@ export function manualSave(store: Store, keys: string[], now = new Date()): { re
     store.saves.put(record);
     records.push(record);
   }
-  return { records, queued };
+  return { records, queued, uhd };
 }
 
 const containerIn = (catalog: Catalog | undefined, itemKey: string): string | undefined =>
@@ -175,6 +188,8 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
   let wake: NodeJS.Timeout | undefined;
   let copying: { itemKey: string; bytes: number; total?: number; speed: ReturnType<typeof speedometer> } | undefined;
   let landed: SaverReport['landed'] = [];
+  // Whole copies whose titles are being played: not picked again until the next round.
+  const held = new Set<string>();
 
   const kick = () => {
     if (stopped) return;
@@ -192,6 +207,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
 
   async function drain(): Promise<void> {
     clearTimeout(wake);
+    held.clear();
     for (let next = pick(); next && !stopped; next = pick()) await attempt(next);
     landed = [];
     const retries = store.saves.all().flatMap((r) => (r.status.state === 'failed' ? [Date.parse(r.status.retryAt)] : []));
@@ -208,7 +224,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
         return why === undefined;
       }
       if (s.state === 'failed') return Date.parse(s.retryAt) <= Date.now();
-      return s.state === 'copying' || s.state === 'queued';
+      return (s.state === 'copying' || s.state === 'queued') && !held.has(r.itemKey);
     });
     const rank = (r: SaveRecord) => (r.status.state === 'copying' ? 0 : r.by === 'manual' ? 1 : 2);
     return ready.sort((a, b) => rank(a) - rank(b) || a.createdAt.localeCompare(b.createdAt))[0];
@@ -266,7 +282,10 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
       removePart(config.root, record.relPath);
       return store.saves.drop(record.itemKey);
     }
-    const asks = friendsFor(store, record.itemKey);
+    // With save4k off, never a 4K copy (owner, 2026-12-21): the best copy below it, else none.
+    const all = friendsFor(store, record.itemKey);
+    const asks = store.get('saveSettings').save4k ? all : all.filter((a) => !a.uhd);
+    if (asks.length === 0 && all.length > 0) return fail(record, 'Only 4K copies of it are left, and Save 4K copies to my box is off in Settings.');
     if (asks.length === 0) return fail(record, store.get('friends').length === 0 ? 'Not paired with a friend.' : 'None of your friends has this title now.');
     const base = claimRoot(config.root);
     let relPath = record.relPath;
@@ -274,6 +293,7 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
     if (isSameFile(part, dest)) return finish(record.itemKey, relPath, dest, part, sizeOf(dest));
     if (exists(dest)) return fail(record, foreign(relPath));
     let have = resumeFrom(part, record.status);
+    if (record.status.state === 'copying' && have === record.status.total) return land(record, relPath, dest, part, have);
     // Claimed before the first wait: a sync never drops or requeues a record that is copying.
     setStatus(record.itemKey, { state: 'copying', bytes: have });
     copying = { itemKey: record.itemKey, bytes: have, speed: speedometer() };
@@ -336,17 +356,27 @@ export function startSaver(store: Store, config: SaveConfig, opts: SaverOptions)
         unlinkQuietly(part);
         return fail(record, `The copy came out at ${bytes} bytes; ${ask.friend.name}'s file is ${answer.total}. Starting over next time.`);
       }
-      if (exists(dest)) return fail(record, foreign(relPath));
-      try {
-        linkSync(part, dest);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === 'EEXIST') return fail(record, foreign(relPath));
-        renameSync(part, dest);
-      }
-      finish(record.itemKey, relPath, dest, part, bytes);
+      await land(record, relPath, dest, part, bytes);
     } finally {
       if (!res.bodyUsed) await res.body?.cancel().catch(() => undefined);
     }
+  }
+
+  // A whole copy goes into place, never over another file, and never while its title is being played (playing.ts): it
+  // waits, whole, for a round after the player stops.
+  async function land(record: SaveRecord, relPath: string, dest: string, part: string, bytes: number): Promise<void> {
+    if (exists(dest)) return fail(record, foreign(relPath));
+    if (await opts.playing?.(record.itemKey)) {
+      held.add(record.itemKey);
+      return setStatus(record.itemKey, { state: 'copying', bytes, total: bytes });
+    }
+    try {
+      linkSync(part, dest);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EEXIST') return fail(record, foreign(relPath));
+      renameSync(part, dest);
+    }
+    finish(record.itemKey, relPath, dest, part, bytes);
   }
 
   // The record says saved before the part file goes, so a stop between the two leaves a pair the next run recognizes.

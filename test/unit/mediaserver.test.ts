@@ -476,6 +476,52 @@ for (const kind of ['emby', 'jellyfin'] as const) {
   });
 }
 
+// Only the libraries shared on Sharing are scanned (Facts.lookUpIn): an owner's unshared YouTube library of 19,000 items
+// took the lookups (2026-12-21). Read by library (a server key), or as the user sees it (a user's token).
+for (const kind of ['emby', 'jellyfin'] as const) {
+  for (const by of ['server key', 'user token'] as const) {
+    test(`${kind}, read with a ${by}: only items in the shared libraries are looked up; one nobody shares is never scanned`, async () => {
+      const youtube = rawSeries(LIBS.shows, 'A YouTube channel', 2024, { Tvdb: '1' });
+      const videos = Array.from({ length: 30 }, (_, i) => rawEpisode(youtube, 1, i + 1, { Path: `/media/youtube/video ${i}.mp4`, Size: 1_000, Streams: H264 }));
+      const heat = rawMovie(LIBS.movies, 'Heat', 1995, { Tmdb: '949' }, { Size: 4_200_000_000, Streams: H264 });
+      const fake = await serverWith(kind, [youtube, ...videos, heat]);
+      try {
+        fake.users.push({ Id: 'c'.repeat(32), Name: 'mediapeer', password: 'pw', Policy: { IsHidden: true, EnableAllFolders: false, EnabledFolders: [LIBS.movies, LIBS.shows].map((l) => (kind === 'emby' ? l.guid : l.itemId)) } });
+        const service = await authenticate(fake, 'mediapeer', 'pw');
+        const client = readOnlyClient({ kind, url: fake.url, token: service.token, userId: service.userId, ...(by === 'server key' && { serverKey: fake.apiKey }) });
+        const read = (await client.ownCatalog(undefined, [], { known: new Map(), lookUpAtMost: 10, lookUpIn: [LIBS.movies.itemId] })).catalog;
+        assert.equal(read.episodes.length, 30, 'still read: owning a title counts in any library');
+        assert.deepEqual(lookedUp(fake), [heat.Id]);
+        assert.equal(read.movies[0]!.quality?.codec, 'h264');
+        assert.ok(read.episodes.every((e) => e.quality?.codec === undefined));
+        assert.deepEqual(fake.writes().filter((w) => w.path !== '/Users/AuthenticateByName'), []);
+      } finally {
+        await fake.close();
+      }
+    });
+  }
+}
+
+for (const kind of ['emby', 'jellyfin'] as const) {
+  test(`${kind}: a sync scans only the libraries ticked on Sharing`, async () => {
+    const youtube = rawSeries(LIBS.shows, 'A YouTube channel', 2024, { Tvdb: '1' });
+    const videos = Array.from({ length: 5 }, (_, i) => rawEpisode(youtube, 1, i + 1, { Path: `/media/youtube/video ${i}.mp4`, Size: 1_000, Streams: H264 }));
+    const heat = rawMovie(LIBS.movies, 'Heat', 1995, { Tmdb: '949' }, { Size: 4_200_000_000, Streams: H264 });
+    const own = await startFakeMediaServer({ kind, libraries: [LIBS.movies, LIBS.shows], items: [heat, youtube, ...videos] });
+    const peer = await startMediaPeer('Sam');
+    try {
+      const login = { kind, url: own.url, adminUser: own.admin.name, adminPassword: own.admin.password, sharedLibraryIds: [LIBS.movies.itemId] };
+      assert.equal((await peer.call('POST', '/api/setup/server', login)).status, 200);
+      const mark = own.requests.length;
+      await peer.call('POST', '/api/sync');
+      assert.deepEqual(lookedUp(own, mark), [heat.Id]);
+    } finally {
+      await peer.close();
+      await own.close();
+    }
+  });
+}
+
 // Quality facts (src/mediaserver.ts, Facts; src/quality.ts): the file's name, picture size and running time come with
 // the items; the codec, HDR and video bit rate are looked up in MediaSources, and kept while the file keeps its name.
 for (const kind of ['emby', 'jellyfin'] as const) {

@@ -138,6 +138,21 @@ for (const kind of ['emby', 'jellyfin'] as ServerKind[]) test(`${kind}: a saved 
   }
 });
 
+test('a saved copy a player is playing is handed over only once the player stops', async () => {
+  const t = await scenario([{ item: UP, file: { bytes: UP_FILE } }, { item: LOST, file: { bytes: bytes(3000, 2) } }]);
+  try {
+    const saved = await savedAndScanned(t);
+    t.own.playing.push({ itemId: saved.up.Id });
+    assert.deepEqual((await t.sync()).handoff, { handed: 1, kept: 0, failed: 0 }, 'the episode goes; the movie being played waits');
+    assert.ok(existsSync(join(t.saves.root, UP_PATH)));
+    t.own.playing.length = 0;
+    assert.deepEqual((await t.sync()).handoff, { handed: 1, kept: 0, failed: 0 });
+    assert.equal(existsSync(join(t.saves.root, UP_PATH)), false);
+  } finally {
+    await t.close();
+  }
+});
+
 test('Radarr and Sonarr set up from the page take part from the next sync, with no restart', async () => {
   const t = await scenario([{ item: UP, file: { bytes: UP_FILE } }, { item: LOST, file: { bytes: bytes(3000, 2) } }], { fromPage: true });
   try {
@@ -164,8 +179,9 @@ test('a title Radarr already has a file for keeps its file and the saved copy st
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { handoff: false } })).status, 200);
     await savedAndScanned(t);
     assert.equal((await t.sync()).handoff, undefined, 'turned off');
-    // Only the TRaSH minimum's check reads Radarr: its settings, and once its movies to count those below the bar (trashRun.ts).
-    assert.deepEqual(t.radarr!.requests.filter((r) => !/^\/api\/v3\/(qualityprofile|customformat|notification|movie)$/.test(r.path) || r.method !== 'GET'), []);
+    // Only the TRaSH minimum's check reads Radarr: its settings, and once its movies to count those of reduced quality
+    // (trashRun.ts); and whether it keeps upgrading, its indexers too (upgrading.ts).
+    assert.deepEqual(t.radarr!.requests.filter((r) => !/^\/api\/v3\/(qualityprofile|customformat|notification|movie|indexer|config\/indexer)$/.test(r.path) || r.method !== 'GET'), []);
     assert.equal((await t.alex.call('POST', '/api/settings', { save: { handoff: true } })).status, 200);
     await t.sync(); // turning it on starts a sync of its own; this one follows it
     assert.deepEqual(t.alex.store.get('lastSync')?.handoff, undefined, 'nothing left to hand over');

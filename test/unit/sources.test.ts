@@ -148,7 +148,7 @@ test("a show's poster is asked of each friend that has an episode, by the key th
   const plan: DryRun = {
     pointers: [pointer('episode:tvdb:73739:1:1', [{ friend: SAM, key: 'episode:tvdb:73739:1:1' }]), pointer('episode:tvdb:73739:1:2', [{ friend: RILEY, key: 'episode:tmdb:4607:1:2' }])],
     skipped: [],
-    counts: { movies: 0, episodes: 2, skipped: { owned: 0, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0, 'below-bar': 0 } },
+    counts: { movies: 0, episodes: 2, skipped: { owned: 0, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0 } },
   };
   const store = (lastSync?: Partial<SyncResult>) => ({ get: (key: string) => ({ friends, dryRun: plan, lastSync })[key] }) as unknown as Pick<Store, 'get'>;
   const asked = (s: Pick<Store, 'get'>, key: string) => friendsFor(s, key).map((a): [string, string] => [(a.friend as Friend).name, a.key]);

@@ -119,7 +119,7 @@ export const keptMovie = (itemKey: string, title: string, reasons: Reason[], cop
   release: releaseOf(kind, copy),
 });
 
-const SAVE: SaveSettings = { enabled: false, mode: 'save', limitBytes: 250 * GB, freeFloor: 0.15, handoff: true, fillGaps: false };
+const SAVE: SaveSettings = { enabled: false, mode: 'save', limitBytes: 250 * GB, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false };
 const DISK = { size: 158e12, free: 31.4e12 };
 
 // As the backend works it out: what copies can still take is the smaller of what the limit for copies and the space kept
@@ -154,6 +154,7 @@ function base(): View {
     kept: [],
     otherEpisodes: {},
     removed: [],
+    better: [],
     copyRun: null,
     asks: [],
     jobs: {},
@@ -220,6 +221,12 @@ const PAPER = keptMovie('movie:tmdb:100011', 'Paper Lantern (1999)', ['hearted']
 const VELVET = keptMovie('movie:tmdb:100012', 'Velvet Engine (2011)', ['hearted'], { state: 'none' });
 const copyingThird = (e: number): KeptRow['copy'] => (e <= 2 ? savedEp() : e === 3 ? { state: 'copying', bytes: 0.4 * GB, total: 1.1 * GB, bytesPerSec: 11.2e6 } : { state: 'queued' });
 const KEPT: KeptRow[] = [IRON_WAITING, ...watched(copyingThird), GOLDEN, PAPER, ...hearted, VELVET];
+// Titles only a friend has in 4K, with Save 4K copies off (src/ask1080.ts): one being watched, asked of Radarr in
+// 1080p; one hearted, which streams only.
+const FOUR_K: KeptRow[] = [
+  { ...keptMovie('movie:tmdb:100021', 'Dune Sea (2024)', ['watching'], { state: 'none' }), uhd: { state: 'asked', note: 'Radarr is getting it.' } },
+  { ...keptMovie('movie:tmdb:100022', 'High Noon Atlas (2023)', ['hearted'], { state: 'none' }), uhd: { state: 'streams' } },
+];
 // Copies gone back to streaming, minutesAgo, from Alex.
 const DAY = 24 * 60;
 const removedMovie = (itemKey: string, title: string, why: RemovedRow['why'], minutesAgo: number): RemovedRow => ({ itemKey, title, why, removedAt: at(minutesAgo), from: [ALEX.id] });
@@ -318,6 +325,9 @@ const groupOf = (admin: boolean): GroupView => ({
 });
 const OFFER: OfferView = { from: ALEX.id, name: 'Alex', group: "Alex's group", by: 'Alex', members: ['Alex'], at: at(5), expired: false };
 const asMembers = (friends: FriendView[]) => friends.map((f) => ({ ...f, member: true }));
+// A Radarr or Sonarr that keeps upgrading (src/upgrading.ts), with this many titles, all monitored.
+const upOn = (which: 'radarr' | 'sonarr', titles: number) => ({ which, upgradesOff: [], noCutoff: [], monitored: { titles, of: titles }, rssIndexers: 2, rssMinutes: 60 });
+const UPGRADING = { at: at(120), apps: [upOn('radarr', 1240), upOn('sonarr', 290)] };
 // Sam started a group and nobody has joined yet. Alex, connected by code before it, is not in it: the last sync didn't
 // reach Alex in the group's network, which is no problem (src/view.ts, waiting). invited: what Alex was sent.
 const founded = (invited?: GroupInvited): View => {
@@ -385,6 +395,12 @@ const VIEWS: Record<string, () => View> = {
     otherEpisodes: {},
     asks: ASKS,
   }),
+  // A Kept safe list of 120 movies: the first 50, a search box and Show 50 more (web/ui.js, longList).
+  'kept-long': () => {
+    const many = Array.from({ length: 120 }, (_, i) => keptMovie(`movie:tmdb:${200_000 + i}`, `Night Train ${i + 1} (2001)`, ['hearted'], { state: 'saved', bytes: 2 * GB, savedAt: at(100 + i) }));
+    return { ...VIEWS.full!(), kept: many, saving: saving({ ...SAVE, enabled: true }, many) };
+  },
+  'kept-4k': () => ({ ...VIEWS.full!(), kept: [...FOUR_K, ...KEPT], saving: saving({ ...SAVE, enabled: true }, KEPT), copyRun: copyRun(KEPT, LANDED, TYPICAL) }),
   copying: () => ({ ...VIEWS.full!(), kept: KEPT, saving: saving({ ...SAVE, enabled: true }, KEPT), copyRun: copyRun(KEPT, LANDED, TYPICAL) }),
   'copying-movie': () => {
     const kept = [IRON, ...KEPT_DONE];
@@ -469,25 +485,23 @@ const VIEWS: Record<string, () => View> = {
   'twice-no-sizes': () => VIEWS.friends!(),
   'twice-none': () => VIEWS.friends!(),
   // Setup's first choice (join, or start a group), then the start page; a friend connected by code offering their group.
-  // The quality bar (web/quality.js): three titles hidden, one shared anyway.
-  'quality-hidden': () => ({
-    ...VIEWS.full!(),
-    quality: {
-      hidden: [
-        { key: 'movie:tmdb:7001', title: 'Digger (2026)', rule: 'x265 (HD)', why: 'A better copy should exist. Waiting for it.' },
-        { key: 'movie:tmdb:7002', title: 'Quiet Harbor (2024)', rule: 'LQ', why: 'From a low-quality release group' },
-        { key: 'episode:tvdb:81189:1:2', title: 'Paper Engine (2019) S01E02', rule: 'Bit rate floor', why: 'Too compressed: 1.1 Mbps at 1080p', sharedAnyway: true },
-        { key: 'movie:tmdb:7003', title: 'Velvet Road (2021)', rule: 'BR-DISK', why: 'A raw disc copy that does not play' },
-      ],
-      fromFriends: [],
-    },
+  // Home's Better copy now (web/home.js): a movie you hearted, three episodes of a show you watch, and a movie you saved,
+  // all from copies that were tagged Lower quality.
+  better: () => ({
+    ...VIEWS.friends!(),
+    better: [
+      { itemKey: 'movie:tmdb:7001', title: 'Digger (2026)', from: ALEX.id, at: at(5) },
+      ...[1, 2, 3].map((e) => ({ itemKey: `episode:tvdb:81189:1:${e}`, title: 'Paper Engine (2019)', episode: `S01E0${e}`, from: RILEY.id, at: at(10) })),
+      { itemKey: 'movie:tmdb:7003', title: 'Velvet Road (2021)', from: ALEX.id, at: at(20), saved: true as const },
+    ],
   }),
-  'quality-none': () => ({ ...VIEWS.full!(), quality: { hidden: [], fromFriends: [] } }),
+  // The Quality tab with no Radarr or Sonarr connected.
+  'quality-none': () => ({ ...VIEWS.full!(), quality: {} }),
   // The TRaSH minimum, in the shape of a real member's Radarr and Sonarr (2026-12-20): a minimum of -1500, upgrades on,
   // BR-DISK let through at -500 on purpose, and x265 (HD) not set (0) in two profiles of each. Fix it changes only
   // that score; the files a block would replace counted.
   'trash-gaps': () => {
-    const v = VIEWS['quality-hidden']!();
+    const v = VIEWS['quality-none']!();
     const x265 = (which: 'radarr' | 'sonarr', profileId: number, profile: string) => ({ key: `${which}:${profileId}:format:x265 (HD)`, which, profileId, profile, kind: 'format' as const, format: 'x265 (HD)', was: 0, score: -1000, words: `x265 re-encodes at HD aren't held back for a better copy in ${profile} (${which === 'radarr' ? 'Radarr' : 'Sonarr'})` });
     const brdisk = (which: 'radarr' | 'sonarr', profileId: number, profile: string) => ({ key: `${which}:${profileId}:format:BR-DISK`, which, profileId, profile, format: 'BR-DISK', score: -500, words: `Your ${profile} profile allows raw disc copies on purpose (scored -500)`, block: false });
     const classic = 'WEB-1080p + Remux (classic/rare)';
@@ -529,10 +543,19 @@ const VIEWS: Record<string, () => View> = {
     const check = { ...v.quality!.trash!.check!, gaps: [], apps: v.quality!.trash!.check!.apps.map((a) => ({ ...a, profiles: a.profiles.map((p) => ({ ...p, changed: true })) })) };
     return { ...v, quality: { ...v.quality!, trash: { ...v.quality!.trash!, check, changed: ['radarr:9', 'radarr:10', 'sonarr:14', 'sonarr:17'], searches: { radarr: { id: 77, startedAt: at(2), status: 'completed', endedAt: at(1), titles: 81 }, sonarr: { id: 78, startedAt: at(2), status: 'started', titles: 884 } } } } };
   },
-  // The same, with no title held back: the findings and the press on one screen.
-  'trash-gaps-only': () => {
-    const v = VIEWS['trash-gaps']!();
-    return { ...v, quality: { ...v.quality!, hidden: [] } };
+  // Whether each member's Radarr and Sonarr keep upgrading (src/upgrading.ts), in a group: yours do; Alex's Radarr
+  // has upgrades off in one profile and RSS sync off; Riley's MediaPeer is older and doesn't say.
+  upgrading: () => {
+    const v = VIEWS.group!();
+    const [alex, riley] = v.friends;
+    const off = { at: at(300), apps: [{ ...upOn('radarr', 702), upgradesOff: ['HD-1080p'], rssMinutes: 0 }, upOn('sonarr', 161)] };
+    return { ...v, quality: { ...VIEWS['trash-done']!().quality!, upgrading: { you: UPGRADING, friends: [{ id: alex!.id, upgrading: off }, { id: riley!.id, upgrading: null }] } } };
+  },
+  // The Quality tab when your own Radarr monitors too few movies and has no indexer with RSS on.
+  'trash-upgrading-off': () => {
+    const v = VIEWS['trash-done']!();
+    const you = { at: at(60), apps: [{ ...upOn('radarr', 1240), monitored: { titles: 610, of: 1240 }, rssIndexers: 0 }, upOn('sonarr', 290)] };
+    return { ...v, quality: { ...v.quality!, upgrading: { you, friends: [] } } };
   },
   // Something changed a profile back after the block (a Notifiarr or Recyclarr sync).
   'trash-back': () => {
@@ -544,12 +567,12 @@ const VIEWS: Record<string, () => View> = {
   'trash-setup': () => ({ ...VIEWS.friends!(), quality: VIEWS['trash-gaps']!().quality }),
   // Joining a group with Radarr and Sonarr short of the TRaSH minimum: the Quality check comes first. fixing: the
   // press's progress; fixed: the same once done (the page shows screen 2 until Continue).
-  'trash-join': () => ({ ...VIEWS['group-setup']!(), quality: { ...VIEWS['trash-gaps']!().quality!, hidden: [] } }),
+  'trash-join': () => ({ ...VIEWS['group-setup']!(), quality: VIEWS['trash-gaps']!().quality }),
   'trash-fixing': () => ({ ...VIEWS['trash-join']!(), jobs: { trash: { id: 8, kind: 'trash', state: 'running', startedAt: at(0), elapsedMs: 4_000, progress: { step: 'blocking', which: 'radarr', done: 1, total: 2 }, press: 'apply', writes: ['radarr', 'sonarr'] } } }),
   'trash-fixed': () => {
     const q = VIEWS['trash-done']!().quality!;
     const fixed = { at: at(1), ok: ['radarr', 'sonarr'] as ('radarr' | 'sonarr')[], did: { radarr: { made: 0, changed: 2 }, sonarr: { made: 0, changed: 2 } }, failed: [] };
-    return { ...VIEWS['group-setup']!(), quality: { ...q, hidden: [], trash: { ...q.trash!, fixed } } };
+    return { ...VIEWS['group-setup']!(), quality: { ...q, trash: { ...q.trash!, fixed } } };
   },
   // Walk through setup again (#setup): connected with Alex by code, not in a group yet, with Tailscale; short of the
   // TRaSH minimum (start), or meeting it (met).
@@ -558,23 +581,6 @@ const VIEWS: Record<string, () => View> = {
   // Kept safe: Burning River being watched, its first episode played before MediaPeer could copy it, so it streams
   // (docs/screens.md, a show being watched keeps an episode not yet played, never a played one).
   'kept-watched': () => ({ ...VIEWS.episodes!(), otherEpisodes: { ...EVERY_OTHER, [RIVER]: [{ ...streams(1, [1])[0]!, played: true as const }, missing(RIVER, 2, 5), asOther(RIVER_REMOVED[1]!), ...streams(3, upTo(8))] } }),
-  // A friend's titles left out for their quality, on the Library page: one shown from Riley instead.
-  'quality-from-friend': () => ({
-    ...VIEWS['friends-asks']!(),
-    quality: {
-      hidden: [],
-      fromFriends: [
-        {
-          friend: ALEX.id,
-          name: ALEX.name,
-          titles: [
-            { key: 'movie:tmdb:7001', title: 'Digger (2026)', why: 'Re-encoded in x265 at HD', instead: RILEY.name },
-            { key: 'movie:tmdb:7004', title: 'Iron Tide (2023)', why: 'From a low-quality release group' },
-          ],
-        },
-      ],
-    },
-  }),
   'group-setup': () => ({ ...base(), server: linked(), tailscale: { state: 'needs-login' } }),
   'group-offer': () => ({ ...VIEWS['ts-full']!(), groupOffers: [OFFER] }),
   // In a group: a plain member, and a group admin; one whose machine is out of the group network.

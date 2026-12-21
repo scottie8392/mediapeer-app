@@ -10,7 +10,7 @@ import { posterLoader } from './posters.js';
 import { replayMove } from './replay.js';
 import { tourCaption, tourIndex, tourRoute, tourStops, tourTarget } from './tour.js';
 import { shownOf } from './quality.js';
-import { ARR_NAMES, friendName, nameOf, outsideGroup, posterImg, posterMark, serverLabel } from './ui.js';
+import { ARR_NAMES, friendName, LIST_PAGE, nameOf, outsideGroup, posterImg, posterMark, serverLabel } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const s = initialState();
@@ -688,13 +688,6 @@ const groupActions = {
 
 const actions = {
   ...groupActions,
-  'share-anyway': (el) =>
-    run(`share:${el.dataset.key}`, async () => {
-      const anyway = el.dataset.anyway === 'true';
-      await api('api/quality/share', { key: el.dataset.key, anyway });
-      toast(anyway ? 'Shared anyway. Your friends get it at their next sync.' : 'Hidden again from your friends at their next sync.');
-      await refresh();
-    }),
   // The TRaSH minimum (quality.js): each press starts the trash job, followed in the view, or saves a choice.
   'trash-check': () => trashJob('trash-check', 'api/trash/check', {}),
   // Fix it: its Done screen shows only for this press; a press MediaPeer refused shows none.
@@ -952,6 +945,10 @@ const actions = {
       await refresh();
     }),
   more: showMore,
+  'list-more': (el) => {
+    const l = s.lists[el.dataset.key] ?? { q: '', shown: LIST_PAGE };
+    s.lists[el.dataset.key] = { ...l, shown: l.shown + LIST_PAGE };
+  },
   kind: (el) => {
     const kind = el.dataset.kind;
     const sort = sortsFor(s.library, kind).some(([v]) => v === s.filters.sort) ? s.filters.sort : 'new';
@@ -1163,6 +1160,9 @@ document.addEventListener('input', (e) => {
   if (el.id === 'fb-text') {
     s.feedback.text = el.value;
     paintFeedbackFoot();
+  } else if (el.dataset.list !== undefined) {
+    s.lists[el.dataset.list] = { q: el.value, shown: LIST_PAGE };
+    render();
   } else if (el.id === 'f-q') {
     s.filters = { ...s.filters, q: el.value };
     s.shown = PAGE;

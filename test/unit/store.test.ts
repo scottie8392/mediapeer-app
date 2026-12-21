@@ -12,7 +12,7 @@ import { asFriend } from '../fakes/friend.ts';
 // else stays in the database.
 
 const catalog = (name: string, takenAt = '2026-12-12T00:00:00.000Z'): Catalog => ({ server: { kind: 'emby', name, version: '4.9' }, takenAt, movies: [], episodes: [] });
-const plan = (n: number): DryRun => ({ pointers: [], skipped: [], counts: { movies: n, episodes: 0, skipped: { owned: 0, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0, 'below-bar': 0 } } });
+const plan = (n: number): DryRun => ({ pointers: [], skipped: [], counts: { movies: n, episodes: 0, skipped: { owned: 0, duplicate: 0, 'disc-image': 0, 'no-provider-id': 0, 'special-season': 0 } } });
 const snapshots = (dir: string) => readdirSync(join(dir, 'snapshots')).sort();
 const SAM = asFriend({ name: 'Sam', url: 'http://100.64.0.2:8788', outboundToken: 'o'.repeat(43), inboundTokenHash: 'a'.repeat(64) });
 const RILEY = asFriend({ id: '5a000002', name: 'Riley', url: 'http://100.64.0.3:8788', outboundToken: 'r'.repeat(43), inboundTokenHash: 'b'.repeat(64) });

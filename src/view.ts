@@ -9,24 +9,26 @@ import type { OtherEpisode } from './episodes.ts';
 import type { FolderStatus } from './folders.ts';
 import { copyKind } from './keeper.ts';
 import { showKeyOf, showKeys } from './plan.ts';
+import { uhdOnly } from './sources.ts';
 import type { CopyProgress, Disk, SaverReport } from './saver.ts';
 import type { State } from './store.ts';
+import type { BetterCopy } from './quality.ts';
+import type { Upgrading } from './upgrading.ts';
 import type { TailscaleState } from './tailscale.ts';
 import { NOT_LINKED } from './sync.ts';
 
 // What the admin page shows, as GET /api/view and GET /api/library answer it (docs/screens.md).
 
 import type { GroupView, OfferView } from './groupRun.ts';
-import type { BelowBar, FriendBelowBar } from './quality.ts';
 
 export type View = {
   // The group this MediaPeer is in, and invites from friends connected by code (groupRun.ts): added by GET /api/view.
   group?: GroupView | null;
   groupOffers?: OfferView[];
-  // The quality bar (quality.ts): your copies it hides from your friends, as of the last sync; null before the first.
-  // Added by GET /api/view.
-  // fromFriends: what each friend's MediaPeer did not share for its quality, and whose copy you get instead.
-  quality?: { hidden: BelowBar[] | null; fromFriends: FriendBelowBar[]; trash?: TrashView };
+  // The Quality check (trashRun.ts), and whether your Radarr and Sonarr, and each friend's, keep upgrading
+  // (upgrading.ts; null: not known, a friend's MediaPeer from before 0.5.0-beta.18 or not read yet). Added by GET
+  // /api/view.
+  quality?: { trash?: TrashView; upgrading?: { you: Upgrading | null; friends: { id: FriendId; upgrading: Upgrading | null }[] } };
   // MediaPeer is a beta (feedback.ts IN_BETA): the page offers testers ways to start fresh. Added by GET /api/view.
   beta?: boolean;
   me: { name: string };
@@ -49,6 +51,8 @@ export type View = {
   // MediaPeer's own Tailscale node; off when it runs without one.
   tailscale: TailscaleView;
   kept: KeptRow[];
+  // Titles in kept whose copy got better lately (quality.ts, betterCopies).
+  better: (BetterCopy & { saved?: true })[];
   // The episodes of each show in kept that no copy is kept of, by show key, with what each is on your server
   // (episodes.ts): with kept, every episode of the show.
   otherEpisodes: Record<string, OtherEpisode[]>;
@@ -91,7 +95,10 @@ export type CopyRun = { copies: number; landed: number; bytes: number; total?: n
 // to fold by show; a movie has none of them. A copy on its way back to streaming has no row. release: what Stream
 // instead can do (docs/screens.md): 'managed' when Radarr or Sonarr has the copy, 'hearted' while a heart keeps
 // it, else 'yes' (a copy only: copy.state 'none' has nothing to remove).
-type Kept = { itemKey: string; title: string; reasons: Reason[]; kind: CopyKind; goesWhen: string; copy: KeptCopy; release: 'yes' | 'hearted' | 'managed' };
+// uhd: a title with no copy that only friends' 4K copies have, with Save 4K copies off (ask1080.ts): 'asked' when
+// your Radarr or Sonarr took the 1080p ask (note: its words), 'failed' when it could not (error), else 'streams'.
+type Kept = { itemKey: string; title: string; reasons: Reason[]; kind: CopyKind; goesWhen: string; copy: KeptCopy; release: 'yes' | 'hearted' | 'managed'; uhd?: KeptUhd };
+export type KeptUhd = { state: 'asked'; note: string } | { state: 'failed'; error: string } | { state: 'streams' };
 // A copy under way has its bytes from the saver's memory while it runs, and a recent speed (CopyProgress).
 export type KeptCopy = Exclude<SaveStatus, { state: 'removing' | 'copying' }> | (Extract<SaveStatus, { state: 'copying' }> & { bytesPerSec?: number }) | { state: 'none' };
 type KeptEpisode = { showKey: string; show: string; season: number; episode: number };
@@ -119,7 +126,7 @@ export type LibMovie = {
   officialRating?: string;
   copy: Copy;
   from: FriendId[];
-  // An older x265 re-encode, the best copy the group has (quality.ts): tagged Lower quality.
+  // A copy of reduced quality, the best the group has (quality.ts): tagged "Lower quality, upgrade on the way".
   lowerQuality?: true;
 };
 
@@ -135,11 +142,11 @@ export type LibShow = {
   officialRating?: string;
   savedEpisodes: number;
   from: FriendId[];
-  // Some of its episodes are older x265 re-encodes: tagged Lower quality.
+  // Some of its episodes are copies of reduced quality: tagged the same.
   lowerQuality?: true;
 };
 
-type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
+type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles' | 'betterCopies' | 'asked1080'>;
 // own: your server's catalog at the last sync. copies: what the saver is doing, from its memory. removed: the copies
 // gone back to streaming lately (store.removed). fills: what Sonarr was asked about missing episodes (store.fills).
 // waiting: friends whose failure to answer is no problem, as a friend connected by code is while this MediaPeer is in a
@@ -152,7 +159,7 @@ export function buildView(src: ViewSource): View {
   const usedBytes = src.saves.reduce((sum, r) => sum + (r.status.state === 'saved' || r.status.state === 'removing' ? r.status.bytes : 0), 0);
   const typical = typicalSizes(shown, src.saves);
   const copies = src.copies ?? { landed: [] };
-  const kept = keptRows(src.protectedTitles, src.saves, src.friends.map((f) => f.name), copies);
+  const kept = only4k(keptRows(src.protectedTitles, src.saves, src.friends.map((f) => f.name), copies), src);
   const episodes = episodeSources(dryRun, writeMode, src.own);
   const removed = removedRows(src.removed ?? [], kept, streamsFrom(episodes));
   const friends = friendViews(src.friends, lastSync, shown);
@@ -183,6 +190,7 @@ export function buildView(src: ViewSource): View {
     kept,
     otherEpisodes: otherEpisodes(episodesOf(kept), episodes, episodesOf(removed), src.fills, new Set(src.played)),
     removed,
+    better: betterRows(src.betterCopies ?? [], kept),
     copyRun: copyRun(kept, copies.landed, typical),
     asks: src.asks.filter((a) => a.state === 'open' || a.state === 'failed').sort((a, b) => b.askedAt.localeCompare(a.askedAt)),
     jobs: src.jobs ?? {},
@@ -245,7 +253,30 @@ export function keptRows(protectedTitles: Stored['protectedTitles'], saves: Save
     });
 }
 
+// The kept titles with no copy that only friends' 4K copies have, with Save 4K copies off: what was asked of your
+// Radarr or Sonarr for them (ask1080.ts), else that they stream only.
+function only4k(rows: KeptRow[], src: Stored): KeptRow[] {
+  if (src.saveSettings.save4k) return rows;
+  const asked = new Map((src.asked1080 ?? []).map((a) => [a.itemKey, a]));
+  return rows.map((r) => {
+    if (r.copy.state !== 'none' || !uhdOnly(src.dryRun, r.itemKey)) return r;
+    const a = asked.get(r.itemKey);
+    const uhd: KeptUhd = !a ? { state: 'streams' } : a.state === 'asked' ? { state: 'asked', note: a.note } : { state: 'failed', error: a.error };
+    return { ...r, uhd };
+  });
+}
+
 export const episodesOf = <T extends { showKey?: string }>(rows: T[]) => rows.filter((r): r is T & { showKey: string } => r.showKey !== undefined);
+
+// Home's Better copy now: the titles that got a better copy lately that you have hearted, are watching or saved (in
+// Kept safe), newest first. saved: your own copy is the earlier one.
+export function betterRows(better: readonly BetterCopy[], kept: KeptRow[]): View['better'] {
+  const rows = new Map(kept.map((r) => [r.itemKey, r]));
+  return better
+    .filter((b) => rows.has(b.itemKey))
+    .map((b) => ({ ...b, ...(['saved', 'handed-over'].includes(rows.get(b.itemKey)!.copy.state) && { saved: true as const }) }))
+    .sort((a, b) => b.at.localeCompare(a.at));
+}
 
 // The copies gone back to streaming lately, newest first, but those kept again. from: the friends each streams from now.
 export function removedRows(removed: Removed[], kept: KeptRow[], from: (itemKey: string) => FriendId[]): RemovedRow[] {

@@ -1,16 +1,13 @@
-// The Quality tab (docs/reference.md, "Quality bar" and "The TRaSH minimum"): the Quality check, the one press that
-// makes Radarr and Sonarr choose higher-quality copies first (fixStep); the titles of yours the quality bar hides from your
-// friends, each with Share anyway; and Undo. Only you see it. Its words are for any adult: "reduced-quality copies",
-// not re-encodes, profiles or scores, which wait under See exact changes. Every sentence names who does it.
+// The Quality tab (docs/reference.md, "Lower quality" and "The TRaSH minimum"): what your friends see of a
+// reduced-quality copy, the Quality check, the one press that makes Radarr and Sonarr choose higher-quality copies first
+// (fixStep), and Undo. Only you see it. Its words are for any adult: "reduced-quality copies", not re-encodes, profiles
+// or scores, which wait under See exact changes. Every sentence names who does it.
 import { progressBlock, running } from './jobs.js';
-import { andList, busyBtn, cap, check, esc, fmt, plural } from './ui.js';
+import { andList, busyBtn, check, esc, fmt, friendsOf, nameOf, pill, plural } from './ui.js';
 
-const LIST = 8;
 const APP = { radarr: 'Radarr', sonarr: 'Sonarr' };
 
 const trashOf = (s) => s.view.quality?.trash ?? null;
-const heldBack = (s) => (s.view.quality?.hidden ?? []).filter((h) => !h.sharedAnyway);
-const done = (t) => t?.check && t.check.gaps.length === 0 && t.changed.length > 0;
 const needed = (t) => (t?.check?.gaps.length ?? 0) > 0;
 // The apps that answered the check; an app that did not is not checked, never met. met: answered, nothing to change.
 const answered = (t) => t.arrs.filter((w) => !t.check?.apps.some((a) => a.which === w && a.error));
@@ -41,7 +38,19 @@ export function qualityPage(s) {
   const t = trashOf(s);
   const fix = t?.arrs.length ? `<div class="card"><h2>Quality check</h2>${checkBody(s)}</div>` : '';
   return `<div class="scr"><h1>Quality</h1><p class="sub">MediaPeer checks the quality of what you share. Only you see this page.</p>
-  <div class="cols"><div>${fix}<div class="card"><h2>Hidden from your friends</h2>${proof(s)}${t?.arrs.length ? '' : noArrs(s)}</div></div><div>${undoCard(s)}</div></div></div>`;
+  <div class="cols"><div>${fix}${seenCard(s, t)}</div><div>${undoCard(s)}</div></div></div>`;
+}
+
+// What your friends see of a reduced-quality copy of yours, and who replaces it: your Radarr and Sonarr, when they keep
+// upgrading (src/upgrading.ts), else what is off in them.
+function seenCard(s, t) {
+  const head = '<div class="card"><h2>What your friends see</h2><p>Every title you share. A reduced-quality copy shows to them as <b>Lower quality, upgrade on the way</b>.</p>';
+  if (!t?.arrs.length) return `${head}<p class="mut">Connect Radarr or Sonarr in Settings, and they replace it with a better copy when one comes out.</p></div>`;
+  const you = s.view.quality?.upgrading?.you;
+  const off = you ? upgradeOff(you) : [];
+  const one = t.arrs.length === 1;
+  if (off.length) return `${head}${check('bad', `Your ${arrsOf(t)} won't replace every one. ${off.map(esc).join('. ')}.`)}<p class="mut">MediaPeer only reads these settings. You change them in ${arrsOf(t)}.</p></div>`;
+  return `${head}${you ? check('ok', `Your ${arrsOf(t)} keep${one ? 's' : ''} upgrading. ${one ? 'It replaces' : 'They replace'} the copy when a better one comes out, and the tag goes.`) : `<p class="mut">Your ${arrsOf(t)} replace${one ? 's' : ''} it with a better copy when one comes out, and the tag goes.</p>`}</div>`;
 }
 
 // What a running trash job is doing, in one line for Home: settings changed only by a write (Fix it, Undo), naming only
@@ -61,30 +70,46 @@ export function qualityLine(s) {
   return says ? `<div class="card line"><div class="row"><span class="grow">${says}</span><a class="btn slim" href="#quality">Open</a></div></div>` : '';
 }
 
-// Sharing's one line about it.
+// Whether a member's Radarr and Sonarr keep upgrading (src/upgrading.ts), as what is off, in plain words: none when
+// they do. Below 90% of its titles monitored (MONITORED_ENOUGH there), an app is said to monitor too few.
+const MONITORED_ENOUGH = 0.9;
+export function upgradeOff(u) {
+  if (!u.apps.length) return ['No Radarr or Sonarr, so nothing replaces a lower-quality copy'];
+  return u.apps.flatMap((a) => {
+    const app = APP[a.which];
+    if (a.error) return [`${app} didn't answer the check`];
+    const lines = [];
+    if (a.upgradesOff.length) lines.push(`Upgrades are off in ${app}'s ${andList(a.upgradesOff)}`);
+    if (a.noCutoff.length) lines.push(`${app}'s ${andList(a.noCutoff)} ${a.noCutoff.length > 1 ? 'have' : 'has'} no quality to upgrade until`);
+    if (a.monitored.of && a.monitored.titles / a.monitored.of < MONITORED_ENOUGH) lines.push(`${app} monitors only ${fmt(a.monitored.titles)} of ${plural(a.monitored.of, a.which === 'radarr' ? 'movie' : 'show')}`);
+    if (!a.rssIndexers) lines.push(`${app} has no indexer with RSS on`);
+    if (!a.rssMinutes) lines.push(`${app}'s RSS sync is off`);
+    return lines;
+  });
+}
+
+// On Sharing: whether each member's Radarr and Sonarr keep upgrading, you first. Upgrading: on, or what is off.
+export function upgradingCard(s) {
+  const up = s.view.quality?.upgrading;
+  if (!up) return '';
+  const names = new Map(friendsOf(s.view).map((f) => [f.id, nameOf(f)]));
+  const row = (name, u, unknown) => {
+    const off = u && upgradeOff(u);
+    const status = !u ? pill('warn', 'Not known') : off.length ? pill('warn', 'Upgrading: off') : pill('ok', 'Upgrading: on');
+    const words = !u ? unknown : off.length ? `${off.map(esc).join('. ')}.` : '';
+    return `<div class="row"><span class="grow"><b>${esc(name)}</b>${words ? `<span class="mut">${words}</span>` : ''}</span>${status}</div>`;
+  };
+  const rows = [row('You', up.you, 'MediaPeer checks your Radarr and Sonarr at the next sync.'), ...up.friends.filter((f) => names.has(f.id)).map((f) => row(names.get(f.id), f.upgrading, "Their MediaPeer doesn't say yet."))];
+  return `<div class="card"><b>Upgrading</b><p class="mut">A copy tagged Lower quality is replaced when its owner's Radarr or Sonarr upgrades it. MediaPeer only reads these settings, once a day.</p>${rows.join('')}</div>`;
+}
+
+// Sharing's one line about it, only while the check is needed.
 export function qualityNote(s) {
-  if (!s.view.quality) return '';
-  const hidden = heldBack(s).length;
+  if (!needed(trashOf(s))) return '';
   // In a group the member stays in whatever the check says; only joining waits for it.
-  const short = needed(trashOf(s));
-  // Before the first sync has looked at the titles, nothing is known about them: nothing is said.
-  if (!short && s.view.quality.hidden === null) return '';
-  const says = short
-    ? s.view.group
-      ? 'The Quality check has changes Fix it can make. You stay in your group either way.'
-      : 'The Quality check is needed before you start or join a group.'
-    : hidden
-      ? `${plural(hidden, 'title')} of yours ${hidden === 1 ? 'is' : 'are'} hidden from your friends: they are reduced-quality copies.`
-      : 'MediaPeer found no reduced-quality copies to hide.';
+  const says = s.view.group ? 'The Quality check has changes Fix it can make. You stay in your group either way.' : 'The Quality check is needed before you start or join a group.';
   return `<div class="card"><b>Quality</b><p class="mut">${says}</p><div class="btns"><a class="btn slim" href="#quality">Open Quality</a></div></div>`;
 }
-
-// Setup's last step: the titles held back, then the check.
-export function qualityBody(s) {
-  return `${proof(s)}${trashOf(s)?.arrs.length ? checkBody(s) : noArrs(s)}`;
-}
-
-const noArrs = (s) => (heldBack(s).length ? '<p class="mut">Connect Radarr or Sonarr in Settings, and MediaPeer can keep copies like these out.</p>' : '');
 
 // The check: the fix while it is needed, else that it is met, with each app's search and the exact settings.
 // cont: screen 2 ends with Continue; Walk through setup again has its own Next instead.
@@ -93,44 +118,6 @@ export function checkBody(s, { cont = true } = {}) {
   if (fixUp(s) || !t.check) return fixStep(s, { cont });
   const met = metApps(t);
   return `${met.length ? check('ok', `${chooses(met)}.`) : ''}${noteLines(t)}${searchLines(s, t)}${exactFold(s, t)}${trouble(s, t)}`;
-}
-
-function proof(s) {
-  const q = s.view.quality;
-  if (!q || q.hidden === null) return '<p class="mut">MediaPeer checks your titles at the next sync.</p>';
-  if (!q.hidden.length) return '<p>None. MediaPeer found no reduced-quality copies among your titles.</p>';
-  const hidden = heldBack(s);
-  const anyway = q.hidden.filter((h) => h.sharedAnyway);
-  const all = s.open.has('below-bar');
-  const shown = all ? q.hidden : q.hidden.slice(0, LIST);
-  const waiting = done(trashOf(s));
-  const row = (h) => {
-    const key = `share:${h.key}`;
-    const button = h.sharedAnyway
-      ? busyBtn(s, key, 'Hide again', 'Hiding…', `data-a="share-anyway" data-key="${esc(h.key)}" data-anyway="false"`, 'btn slim')
-      : busyBtn(s, key, 'Share anyway', 'Sharing…', `data-a="share-anyway" data-key="${esc(h.key)}" data-anyway="true"`, 'btn slim');
-    const why = h.sharedAnyway ? 'Shared anyway by you' : `${esc(h.why)}${waiting && !/Waiting for it\.$|isn't monitoring it/.test(h.why) ? waitNote(trashOf(s), h) : ''}`;
-    return `<div class="row"><span class="grow"><b>${esc(h.title)}</b><span class="mut">${why}</span></span>${button}</div>`;
-  };
-  const more = q.hidden.length > LIST && !all ? `<div class="btns"><button class="btn slim" data-a="fold" data-key="below-bar" aria-expanded="false">Show all ${q.hidden.length}</button></div>` : '';
-  const summary = hidden.length ? `<p><b>${plural(hidden.length, 'title')} of yours ${hidden.length === 1 ? 'is' : 'are'} hidden from your friends: they are reduced-quality copies.</b></p>` : '<p>None of your titles is hidden now.</p>';
-  const shared = anyway.length ? `<p class="mut">You chose to share ${fmt(anyway.length)} reduced-quality ${anyway.length === 1 ? 'copy' : 'copies'} anyway.</p>` : '';
-  return `${summary}${shared}<p class="mut">Your friends see only how many. When a friend has a better copy, MediaPeer gives everyone theirs.</p><div class="list">${shown.map(row).join('')}</div>${more}`;
-}
-
-// After Fix it, what a held-back title waits for, only where a search can bring a better copy: a TRaSH format Radarr
-// or Sonarr now holds back, its search under way or done, no profile there keeping that format, upgrades on. Where one
-// of those fails, the reason says so; for a copy below the bit-rate floor, which no format names, nothing.
-function waitNote(t, h) {
-  const which = h.key.startsWith('movie:') ? 'radarr' : 'sonarr';
-  const app = APP[which];
-  if (!(h.rule in PLAIN)) return '';
-  if (t.check.own.some((o) => o.which === which && o.format === h.rule && !o.block)) return ` · ${app} keeps ${PLAIN[h.rule].toLowerCase()} in a profile where you chose Keep, so it may not replace this`;
-  if ((t.check.notes ?? []).some((n) => n.which === which && n.kind === 'upgrades-off')) return ` · Upgrades are off in a ${app} profile, so ${app} may not replace this`;
-  const search = t.searches?.[which];
-  if (!search || (search.endedAt && search.status !== 'completed')) return ` · ${app}'s search for better copies didn't finish`;
-  if (!search.titles) return ` · ${app} hasn't searched for a better copy of this yet`;
-  return ' · Waiting for a better copy';
 }
 
 // The fix, in two screens, the same wherever it shows (setup, the Quality tab). 1: what it is and what Fix it does,
@@ -175,7 +162,7 @@ export function fixStep(s, { cont: withCont = true } = {}) {
   <div class="btns">${busyBtn(s, 'trash-apply', 'Fix it', 'Starting…', 'data-a="trash-apply"')}</div>${exactFold(s, t)}${trouble(s, t)}`;
 }
 
-// Step 2: the titles counted below the bar that each app Fix it changes monitors, which Fix it asks it to search for
+// Step 2: the reduced-quality titles counted that each app Fix it changes monitors, which Fix it asks it to search for
 // better copies of (src/trashRun.ts, sendSearch); an app with none is not asked, and not named. Before the count is
 // ready, Fix it counts first. undefined: nothing to search for.
 function searchStep(t, fixing) {
@@ -305,7 +292,7 @@ const trouble = (s, t) => {
 // Each app's own search for better copies, as the app last told it: under way, or when and how it ended; one that ended
 // without completing has Search again, as has one from an earlier MediaPeer, which named no titles (no titles count):
 // Radarr's and Sonarr's cutoff-unmet search, which skips a copy whose quality meets the cutoff, whatever its format
-// score. Lower quality is promised only for the titles a completed search named.
+// score.
 function searchLines(s, t) {
   const job = running(s.view, 'trash');
   const noun = (which) => (which === 'radarr' ? 'movie' : 'episode');
@@ -325,11 +312,7 @@ function searchLines(s, t) {
           : `${name} stopped looking for better copies${of} (${esc(x.status)}), ${when}.`;
     return `<p class="mut">${said}</p>${again}`;
   });
-  // Only an app whose search completed has looked, and only for the titles it named.
-  const completed = Object.entries(t.searches ?? {}).filter(([, x]) => x.status === 'completed' && x.titles).map(([w]) => w);
-  const one = completed.length === 1;
-  const lower = completed.length ? `<p class="mut">When ${names_(completed)} find${one ? 's' : ''} nothing better for one of them, MediaPeer still shares it, marked Lower quality.</p>` : '';
-  return `${lines.join('')}${lower}`;
+  return lines.join('');
 }
 
 const clockAgo = (ms) => (ms < 60_000 ? 'just now' : ms < 3_600_000 ? `${Math.round(ms / 60_000)} min ago` : ms < 86_400_000 ? `${Math.round(ms / 3_600_000)} h ago` : `${Math.round(ms / 86_400_000)} days ago`);
@@ -372,21 +355,4 @@ export function undoCard(s) {
     })
     .join('');
   return `<div class="card"><h2>Undo</h2>${note}${moved}${says}${buttons}</div>`;
-}
-
-// On the Library page, one quiet line per friend whose MediaPeer left titles out for their quality: it opens to the
-// titles, each with its reason, or with whose copy you get instead. Nothing to press.
-export function notSharedLines(s) {
-  const from = s.view.quality?.fromFriends ?? [];
-  return from
-    .map((f) => {
-      const key = `not-shared-${f.friend}`;
-      const open = s.open.has(key);
-      const line = `${plural(f.titles.length, 'title')} from ${esc(cap(f.name))} ${f.titles.length === 1 ? "isn't" : "aren't"} shared: they are reduced-quality copies`;
-      const list = open
-        ? `<div class="list">${f.titles.map((t) => `<div class="row"><span class="grow">${esc(t.title)}</span><span class="mut">${t.instead ? `Showing ${esc(cap(t.instead))}'s copy instead` : esc(t.why)}</span></div>`).join('')}</div>`
-        : '';
-      return `<div class="quiet"><button class="link" data-a="fold" data-key="${esc(key)}" aria-expanded="${open}">${line}</button>${list}</div>`;
-    })
-    .join('');
 }

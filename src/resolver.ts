@@ -1,4 +1,3 @@
-import { searchedAt } from './trashRun.ts';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -8,7 +7,7 @@ import { primaryImage, readOnlyClient, factsIn, streamItem } from './mediaserver
 import { callingFriend } from './pairing.ts';
 import { peerFetch } from './peerClient.ts';
 import { itemKeys, keyOfPlayPath, playPathOf, showKeys } from './plan.ts';
-import { applyBar } from './quality.ts';
+import { tagQuality } from './quality.ts';
 import { friendsFor, passOn } from './sources.ts';
 import type { Ask } from './sources.ts';
 import type { Store } from './store.ts';
@@ -176,8 +175,10 @@ export function readSharedCatalog(store: Store, skipUnder: () => string | undefi
     // Sizes and quality come from this MediaPeer's last read of its own server: a friend's call never waits on a lookup.
     const facts = { known: factsIn(store.get('ownCatalog')), lookUpAtMost: 0 };
     const catalog = await readOnlyClient({ kind, url, token: serviceUser.token, userId: serviceUser.id, serverKey: apiKey }).catalog(sharedLibraryIds, skipUnder(), facts);
-    // Below the quality bar, a copy is not shared, unless you share it anyway (quality.ts).
-    return applyBar(catalog, new Set(store.get('sharedAnyway')), searchedAt(store)).shared;
+    // Every copy is shared; a reduced one is tagged Lower quality (quality.ts). With it, whether your Radarr and Sonarr
+    // keep upgrading (upgrading.ts), so the group sees it on Sharing.
+    const upgrading = store.get('upgrading');
+    return { ...tagQuality(catalog), ...(upgrading && { upgrading }) };
   };
 }
 

@@ -6,11 +6,10 @@ import type { Store } from './store.ts';
 import { applyTrash, checkTrash, chooseOwn, moveTrash, removeAllTrash, searchAgain, trashWrites, undoTrash } from './trashRun.ts';
 import type { Which } from './arr.ts';
 import { parseShown, parseTrash } from './trashMatch.ts';
+import { checkUpgrading } from './upgrading.ts';
 
 type LongWork = <T>(prefer: string | undefined, kind: JobKind, work: (report: Report) => Promise<T>, answer: (value: T) => unknown, as?: string, writes?: Job['writes']) => Promise<Reply>;
 
-// The quality bar on the page (docs/reference.md, "Quality bar"): Share anyway, and Hide again, on a title of yours the
-// bar hides. It changes what your friends' MediaPeers read at their next sync; nothing on your server changes.
 // The TRaSH minimum (docs/reference.md, "The TRaSH minimum"): Check again, Fix it, Keep or
 // Block on a score the member set, Undo of one profile, and Undo everything. The work with Radarr and Sonarr runs as
 // the trash job, each press a job of its own (as), one after another in the order pressed.
@@ -18,7 +17,13 @@ export function qualityRoutes(store: Store, longWork: LongWork): Record<string, 
   const trash = () => parseTrash(store.get('trash'), (w) => store.get('arr')[w]?.url);
   return {
     // Check now: the profiles, and the files the block would replace.
-    'POST /api/trash/check': async ({ prefer }) => longWork(prefer, 'trash', (report) => checkTrash(store, report, { files: true }), (check) => check, 'check'),
+    // Whether Radarr and Sonarr keep upgrading is read again with it (upgrading.ts).
+    'POST /api/trash/check': async ({ prefer }) =>
+      longWork(prefer, 'trash', async (report) => {
+        const check = await checkTrash(store, report, { files: true });
+        await checkUpgrading(store);
+        return check;
+      }, (check) => check, 'check'),
     // Fix it: the press is the consent, to exactly what the screen showed, which it carries (shownOf).
     'POST /api/trash/apply': async ({ body, prefer }) => {
       const shown = parseShown(isRecord(body) ? body.shown : undefined);
@@ -50,17 +55,6 @@ export function qualityRoutes(store: Store, longWork: LongWork): Record<string, 
       const own = trash().check?.own.find((o) => o.key === key);
       if (!own || typeof block !== 'boolean') throw new BadRequest('Send {"key": <a score you set, from quality.trash.own>, "block": true}.');
       return longWork(prefer, 'trash', (report) => chooseOwn(store, own.key, block, report), () => ({ key, block }), `own:${own.key}:${block}`);
-    },
-    'POST /api/quality/share': async ({ body }) => {
-      const key = isRecord(body) && typeof body.key === 'string' ? body.key : undefined;
-      if (!key || !/^(movie|episode):/.test(key) || key.length > 200 || typeof (body as Record<string, unknown>).anyway !== 'boolean') {
-        throw new BadRequest('Send {"key": "movie:tmdb:603", "anyway": true}: a title below the quality bar, and whether to share it.');
-      }
-      const anyway = (body as { anyway: boolean }).anyway;
-      const sharedAnyway = [...store.get('sharedAnyway').filter((k) => k !== key), ...(anyway ? [key] : [])];
-      const belowBar = store.get('belowBar')?.map(({ sharedAnyway: _, ...b }) => ({ ...b, ...(sharedAnyway.includes(b.key) && { sharedAnyway: true as const }) }));
-      store.put({ sharedAnyway, ...(belowBar && { belowBar }) });
-      return { status: 200, json: { key, anyway } };
     },
   };
 }

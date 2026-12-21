@@ -159,3 +159,19 @@ export function diskPicture(v, limitShown = false, legendWhy = null) {
   <span class="dbar" role="img" aria-label="Drive ${bytes(disk.size)}: used ${bytes(used - saved)}, copies ${bytes(saved)}, empty ${bytes(disk.free)}, of it always kept empty ${bytes(kept)}">${bar}</span>
   <p class="can">${canSave(v, limitShown)}</p></div>`;
 }
+
+// A long list on any tab (owner, 2026-12-21): the first 50, a search box, and Show 50 more, so no tab ever draws
+// thousands of rows at once. key: the list's own, which keeps what was typed and how far it shows while the page
+// redraws (s.lists). text: what the search matches in an item. A list of 50 or fewer draws whole, with no box.
+export const LIST_PAGE = 50;
+export function longList(s, key, items, text, row) {
+  if (items.length <= LIST_PAGE) return items.map(row).join('');
+  const l = s.lists[key] ?? { q: '', shown: LIST_PAGE };
+  const q = l.q.trim().toLowerCase();
+  const found = q ? items.filter((i) => text(i).toLowerCase().includes(q)) : items;
+  const shown = found.slice(0, l.shown);
+  const box = `<input class="inp list-q" id="list-q-${esc(key)}" type="search" data-list="${esc(key)}" value="${esc(l.q)}" placeholder="Search ${fmt(items.length)}…" aria-label="Search this list" autocomplete="off">`;
+  const none = q && !found.length ? `<p class="mut">Nothing here matches “${esc(l.q.trim())}”.</p>` : '';
+  const more = found.length > shown.length ? `<div class="btns list-more"><button class="btn slim" data-a="list-more" data-key="${esc(key)}">Show 50 more</button><span class="mut">${fmt(shown.length)} of ${fmt(found.length)}</span></div>` : '';
+  return `${box}${shown.map(row).join('')}${none}${more}`;
+}

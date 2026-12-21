@@ -211,9 +211,10 @@ describe("the friend's library", () => {
     const { s } = page(STATES.full!(), 'library', (x) => (x.library = lib));
     const html = libraryResults(s);
     assert.equal(html.match(/class="post"/g)!.length, PAGE);
-    assert.match(html, new RegExp(`Show more \\(${(lib.movies.length - PAGE).toLocaleString('en-US')} left\\)`));
+    assert.equal(PAGE, 50);
+    assert.match(html, new RegExp(`Show 50 more</button><span class="mut">50 of ${lib.movies.length.toLocaleString('en-US')}`));
     s.shown = lib.movies.length;
-    assert.doesNotMatch(libraryResults(s), /Show more/);
+    assert.doesNotMatch(libraryResults(s), /Show 50 more/);
   });
 
   test('search ignores case and accents', () => {
@@ -972,7 +973,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
         'Send feedback Alex online Home Alex\'s Kept Sharing Settings Settings',
         `Keep safe Hearted · until un-hearted ? Watching · until watched ? ✓ Saved by you · for good ? Whose count ? Sam Admin Riley ${CHOICE}`,
         "Setup MediaPeer walks you through the first-run steps again, then shows you around the tabs. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button. Walk through setup again Show me around",
-        'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up › Fill gaps with Sonarr ?',
+        'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up › Fill gaps with Sonarr ? Save 4K copies to my box ?',
         "Where titles show Alex's movies in Movies Alex's shows in Shows Move Take titles out…",
         'Login and access Logged in as Sam Change password Log out Only over Tailscale ? Send feedback',
       ].join(' ').replace(/^/, 'MediaPeer Home Alex\'s library Kept safe Sharing Settings '),
@@ -1041,6 +1042,7 @@ describe('round 6: a ? per setting, and Stream instead on Kept safe', () => {
     floor: ['Keep empty', /Unraid calls this Minimum free space\.$/],
     handoff: ['Hand kept copies to Radarr/Sonarr', /^Copies kept for good go to Radarr or Sonarr.*count as your own files, not as copies\./],
     fill: ['Fill gaps with Sonarr', /^When a show someone hearts or is watching is missing an episode that no server has.*MediaPeer asks Sonarr to find it\. Off: Kept safe offers Fill with Sonarr on each missing episode\.$/],
+    uhd: ['Save 4K copies to my box', /^4K always streams\. Off: MediaPeer saves a friend's 1080p copy instead, and when nobody has one, asks your Radarr or Sonarr for 1080p of a title you're watching\. On: it saves 4K copies too/],
     tailscale: ['Only over Tailscale', /^Off: anyone on your home network can reach the login\. On: the page opens only from a Tailscale address/],
   };
   const buttons = (html: string) => [...html.matchAll(/<button [^>]*class="qm"[^>]*>/g)].map((m) => m[0]);

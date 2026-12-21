@@ -7,7 +7,8 @@ import type { Store } from './store.ts';
 // Which friends to ask for a title, and in what order (docs/several-friends.md, "Playing, posters and copies fall
 // back to the next friend").
 
-export type Ask = { friend: Friend; key: string };
+// uhd: that friend's copy is 4K (domain.ts, Source), asked for a stream but not for a copy with save4k off.
+export type Ask = { friend: Friend; key: string; uhd?: true };
 
 // A friend's answer that sends the call on to the next friend: it no longer knows you (401), no longer has the title
 // (404), or failed (5xx). Any other answer is the answer.
@@ -39,7 +40,7 @@ function indexOf(plan: DryRun): Map<string, Source[]> {
 export function friendsFor(store: Pick<Store, 'get'>, key: string): Ask[] {
   const friends = store.get('friends');
   const plan = store.get('dryRun');
-  const sources = (plan && indexOf(plan).get(key)) ?? friends.map((f) => ({ friend: f.id, key }));
+  const sources: Source[] = (plan && indexOf(plan).get(key)) ?? friends.map((f) => ({ friend: f.id, key }));
   const rank = (s: Source) => friends.findIndex((f) => f.id === s.friend);
   const last = store.get('lastSync');
   const away = (s: Source) => (last?.friends[s.friend]?.ok === false ? 1 : 0);
@@ -47,7 +48,13 @@ export function friendsFor(store: Pick<Store, 'get'>, key: string): Ask[] {
   return [...sources]
     .filter((s) => rank(s) >= 0)
     .sort((a, b) => away(a) - away(b) || order.get(a)! - order.get(b)!)
-    .map((s) => ({ friend: friends[rank(s)]!, key: s.key }));
+    .map((s) => ({ friend: friends[rank(s)]!, key: s.key, ...(s.uhd && { uhd: true as const }) }));
+}
+
+// A title only friends' 4K copies have now (owner, 2026-12-21): with save4k off it streams, and is never saved.
+export function uhdOnly(plan: DryRun | undefined, key: string): boolean {
+  const sources = plan && indexOf(plan).get(key);
+  return sources !== undefined && sources.length > 0 && sources.every((s) => s.uhd);
 }
 
 // The key a friend's server knows a title by, as the plan says: the source's key when the friend is one of the

@@ -83,6 +83,20 @@ Everything lives in `$MEDIAPEER_TEST_CACHE` (default `/mnt/cachessd/projects/.me
 
 Emby's `/Items` list shows `PlayCount` 0; read one item to see it. MediaPeer writes with the `UserData` route on both servers, plus `FavoriteItems` for a heart on Emby, and only to the item ids it moves data onto.
 
+## A player part way through (playing-probe.ts)
+
+`node test/servers/playing-probe.ts <emby|jellyfin>` plays `.strm` movies the way an app does (`POST /Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped`, with an admin token and its own device id) and reads `GET /Sessions` and the item's user data with an API key at every step. It was written for "What About Bob?" (owner, 2026-12-20). Results on 2026-12-21, one run each (the runtime of a `.strm` the fenced server cannot probe is unknown):
+
+| Step | Emby 4.10.2.0 | Jellyfin 12.4.0 |
+|---|---|---|
+| `GET /Sessions` with an API key while the admin plays | Every session; `NowPlayingItem.Id` and `PlayState.MediaSourceId` are the item played | The same |
+| Progress at 15 min, runtime unknown | Played: true at once | The same |
+| Position 15 min written, Playing again, Stopped at 99 min | Played: true, position 0 | The same |
+| The item's file deleted and scanned out while it plays | Progress and Stopped answer 500 ("SQLiteException"); the item answers 404, "The requested item could not be found. It may have been recently removed from the server." Nothing is recorded anywhere. | Progress and Stopped answer 500; the item answers 404. Nothing is recorded anywhere. |
+| A second item of the same title (same TMDB id) scanned in while the first plays, then Playing again and Stopped at 99 min | Both answer 204; Played: true on both items (Emby shares one title's user data) | Both answer 204, and nothing is recorded on either item: Played false, position 15 min, play count unchanged |
+
+So MediaPeer changes nothing about a title while a player plays it: `src/playing.ts`, `test/integration/playing.test.ts`.
+
 ## Time (measured 2026-12-11, one run each)
 
 | | Emby | Jellyfin |

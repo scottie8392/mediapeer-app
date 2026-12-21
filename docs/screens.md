@@ -70,6 +70,7 @@ type View = {
   arr: { radarr: ArrState; sonarr: ArrState };
   access: { tailscaleOnly: boolean };          // the "Only open this page over Tailscale" switch
   kept: KeptRow[];                             // copies newest first, then protected titles with no copy, by title
+  better: { itemKey: string; title: string; episode?: string; from: FriendId; at: string; saved?: true }[];  // Home's Better copy now (below)
   keptSeasons: Record<string, { season: number; episodes: number }[]>;  // by showKey of the episodes in kept
   asks: Ask[];                                 // open and failed only, newest first (domain type)
 };
@@ -90,6 +91,8 @@ type KeptRow = {
 - **roomBytes** is min(limit − usedBytes, free − freeFloor × size), never below 0; with no limit (Unlimited), free − freeFloor × size. **stoppedBy** names the smaller: `'limit'` (the most space copies may use; also when the two are equal), `'floor'` (the space always kept empty), `'unlimited-floor'` (no limit set, so only the space kept empty).
 - **kind** and **goesWhen**: `forever` is a copy you saved from the friend's library, one handed to Radarr or Sonarr, or one MediaPeer kept for good on its own; `hearted` and `watching` are copies made because someone hearted or is watching the title (both reasons: `hearted`). goesWhen is one of: "Yours to keep"; "Yours to keep: Sam no longer has it" (the friend's name, capitalized); "Yours to keep: its file was changed outside MediaPeer"; "Removed when you un-heart it"; "Removed when you un-heart it and finish it"; "Removed after you finish it, or after 30 days without playing". kind is worked out from the record each time (`by`, `keptBecause`, the state and `reasons`), not stored.
 - **release**: `'managed'` when Radarr or Sonarr has the copy (`copy.state: 'handed-over'`); `'hearted'` while a heart keeps the title (reasons include `hearted`, or kind `hearted`); else `'yes'`. On a row with `copy.state: 'none'` there is nothing to remove whatever it says. `'yes'` means the call may be tried; the call itself checks the heart, the file and the friend again.
+- **better**: the titles in kept whose copy was tagged Lower quality and is not any more, newest first (`quality.ts`, `betterCopies`). Each sync compares its plan with the last one: a pointer whose item had `lowerQuality` and has none now is a better copy, because the owner's Radarr or Sonarr replaced the file or another member's better copy came; `from` is whose copy it is now, `episode` "S01E02" for an episode. Kept 14 days (`store.betterCopies`), and dropped sooner when the title is tagged again or its pointer goes. `saved`: you hold a copy of your own, which is the earlier one. Home shows them in one **Better copy now** card, a show's episodes on one line, five lines at most.
+- **quality.upgrading** (added by `GET /api/view`, `src/upgrading.ts`; owner, 2026-12-21): whether your Radarr and Sonarr (`you`), and each friend's (`friends`, by id), keep upgrading, as last read: per app, the profiles in use with upgrades off or no cutoff, how many of its titles with a file it monitors, its indexers with RSS on and its RSS sync interval. Each member reads their own once a day (and at once when an app is connected or removed, and on **Check again**) with GETs only, through the TRaSH client given nothing it may write, and sends it with the catalog (`Catalog.upgrading`). `null`: not known (a friend's MediaPeer from before 0.5.0-beta.18). Sharing has an **Upgrading** card: one row per member, you first, **Upgrading: on** or **Upgrading: off** with what is off in plain words ("Upgrades are off in Radarr's HD-1080p. Radarr's RSS sync is off."); an app monitoring under 90% of its titles counts as off. The Quality tab's **What your friends see** card says the same of yours.
 - **A copy on its way back to streaming** (state `removing` in `GET /api/saves`) has no row in kept, and the library shows its title with `copy: 'none'`: the title streams from the friend again.
 - **typical** is the median over the friend's titles whose size is known, each title once: the size the friend's server sent for a movie on the page (`shownPointers`), and the real size of every copy saved from the friend (saved, handed over, or the total of one being copied). Neither server sends sizes in the catalog read (see the library below), so before the first saved copy it is usually absent, and episodes have a size only from saved copies.
 - **keptSeasons**: for each show among the kept episodes, the seasons the friend has now, from the friend's catalog: how many episode files each season has (one per episode number; a second version of an episode counts once). Specials (season 0) are left out, as MediaPeer never points at them. A show the friend no longer has, or no catalog yet, has no key.
@@ -162,6 +165,12 @@ The server side of the three kinds of copy: kept for good, kept while hearted, a
 - **After a stop.** A copy marked `removing` whose file is gone (deleted just before the stop) is forgotten and its library scanned; one whose file is there is judged again and finishes.
 - Copies saved before this version have no recorded modified time: the first sync records the file's time when its size matches.
 
+## Never under a player
+
+While any player on the media server plays a title MediaPeer holds (its pointer or its saved copy, for any user), nothing about that title's items changes until the player stops (`src/playing.ts`): a copy that comes in whole waits beside its place (its part file) and lands at the first round after the stop, with nothing fetched again; the pointer stays though the copy is yours; a copy going back to streaming, or to Radarr or Sonarr, waits. Each sync reads `GET /Sessions` (every `NowPlayingItem` and its `PlayState.MediaSourceId`) and the paths of those items once, before anything is swapped; the saver reads them again just before a copy lands. When the server can't say, nothing is swapped that round. The data carried from the pointer to the copy is read at the swap, after the stop, so it holds what the player recorded at the end.
+
+Why (owner, 2026-12-20, "What About Bob?"): watched from the friend's stream, saved while it played, the copy was scanned in about 15 minutes in and the pointer taken away under the player. At the end Emby said the title was no longer available, it resumed at 15 minutes, and Kept safe said "Until watched". Measured 2026-12-21 on both test servers (`test/servers/README.md`, "A player part way through"): an item that goes while it plays answers the end of play with 500 and its next look with 404, so the end is recorded nowhere; and Jellyfin records nothing more of a play once a second item of the same title appears beside it. `test/integration/playing.test.ts` plays the pointer, saves the copy, stops at the end, and checks the title shows played on both servers.
+
 ## Closing the loop: Stream instead and 30 days without playing
 
 The server side of Stream instead and of half-watched copies that expire. Every removal rule above holds for both ways out.
@@ -192,7 +201,9 @@ How MediaPeer acts on a heart or a play within about a minute. The full sync sti
 
 ## The page
 
-Static files in `web/` (`index.html`, `app.js`, `style.css`, fonts), served by the admin listener at `/` and `/web/*`. No build step, no npm dependency. The look is the prototype's Ember CSS. Sora is vendored as a woff2 file (SIL Open Font License), never fetched from Google: a self-hosted app makes no calls out.
+Static files in `web/` (`index.html`, `app.js`, `style.css`, fonts), served by the admin listener at `/` and `/web/*`. No build step, no npm dependency.
+
+**Long lists** (owner, 2026-12-21): any list on any tab shows its first 50, a search box and **Show 50 more** (with "50 of 19,000"), so no tab ever draws thousands of rows. `web/ui.js` `longList` does it for Kept safe, each long season of an open show, Recently removed and a removed show's episodes; the Library's poster grid does the same with its own search (`PAGE` 50). A list of 50 or fewer draws whole, with no box. What is typed, and how far a list shows, stay while the page redraws (`s.lists`, by the list's key). The look is the prototype's Ember CSS. Sora is vendored as a woff2 file (SIL Open Font License), never fetched from Google: a self-hosted app makes no calls out.
 
 Which screen shows is derived from `GET /api/view`, never from a flag of its own:
 
@@ -230,6 +241,10 @@ The owner, 2026-12-19: a season chip such as "Season 1 · 13/14" reads as "Yikes
 - In `otherEpisodes`, `removed` beats `yours`: the catalog your server sent before the removal still lists the copy until the next sync. Its `from` is the plan's pointer, empty until the pointer is back. A title kept again has no row.
 - On the page, a removed episode of a show still on Kept safe is on that show's card ("Watched, streams from Alex · Dec 9"; the chip "1 watched"). The card **Recently removed** lists removed movies and the shows with nothing kept now, a show's episodes folded into one row.
 - Going back to 0.5.0-beta.8: beta 8 never opens the `removed` table, and reads a `removing` status with `why` as one without. `scripts/upgrade/check.ts` writes a row before the rollback opens the store.
+
+### 4K: 1080p on the way, or Streams only
+
+With **Save 4K copies to my box** off (Settings, the drive space card; off unless turned on, owner, 2026-12-21), a kept title with no copy that only friends' 4K copies have carries `uhd` (`view.ts`, `only4k`): `asked` with Radarr's or Sonarr's words ("1080p on the way. Radarr is getting it.", amber, Waiting), `failed` with the error ("Streams only (4K). MediaPeer couldn't ask for 1080p: …"), else `streams` ("Streams only (4K)"). Only a watch asks; a heart alone streams. The Settings ? says: 4K always streams; off, MediaPeer saves a friend's 1080p copy instead, and when nobody has one, asks your Radarr or Sonarr for 1080p of a title you're watching; on, it saves 4K copies too, about four times the space.
 
 ### Fill with Sonarr
 

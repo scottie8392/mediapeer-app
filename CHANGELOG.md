@@ -2,9 +2,28 @@
 
 This file lists the changes in each version of MediaPeer. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.4`. The `beta` image is the newest version, and the `latest` image is the newest stable one (README, "Update channels"). This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
+Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without the `v`, such as `ghcr.io/scottie8392/mediapeer:0.5.0-beta.4`. The `beta` image is the newest version, and the `latest` image is the newest one that has passed a test on real servers (README, "Update channels"). From 0.6.0, version numbers have no `-beta.N`. This repository starts at 0.5.0-beta.3, so earlier versions have no tag here.
 
 ## [Unreleased]
+
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- **Save 4K copies to my box** in Settings, off unless you turn it on. 4K always streams. With it off, MediaPeer never saves a 4K file: it saves a friend's 1080p copy instead. When you watch a title only a friend has in 4K, MediaPeer asks your own Radarr or Sonarr for it in 1080p, and Kept safe says **1080p on the way**. Without Radarr or Sonarr, Kept safe says **Streams only (4K)**. If your Radarr or Sonarr already has the title on a profile that gets 4K, MediaPeer asks for nothing and Kept safe says to change it to a 1080p profile there.
+- Sharing shows, for you and each friend, whether Radarr and Sonarr keep upgrading: **Upgrading: on**, or what is off ("Upgrades are off in Radarr's HD-1080p", "Radarr's RSS sync is off", "Radarr monitors only 610 of 1,240 movies"). A copy tagged **Lower quality** is replaced only when its owner's apps upgrade it. MediaPeer reads these settings once a day and changes none of them.
+- **Better copy now** on Home: when a friend's Radarr or Sonarr replaces a lower-quality copy of a title you hearted, are watching or saved, Home says so for 14 days, with whose copy it is. A saved title says your copy is the earlier one.
+
+### Changed
+
+- Version numbers are plain from this one on: 0.6.0, then 0.6.1 and so on, with no `-beta.N`. The 0 means MediaPeer is before 1.0. New versions come out on the `beta` channel; `latest`, the install's default, moves to one only after it has passed a test on real servers.
+- A long list on any tab shows its first 50 titles, a search box, and **Show 50 more**: Kept safe, a long season, Recently removed and the Library. A tab no longer draws thousands of rows at once.
+- Every copy you share is shared. MediaPeer no longer hides reduced-quality copies (a low-quality group, a raw disc copy, 3D, an x265 re-encode in HD) from your friends: they see them tagged **Lower quality, upgrade on the way**, whatever the title's age. **Share anyway**, the **Hidden from your friends** list, the 2016 split and friends' line of titles not shared are gone. The Quality tab says what your friends see instead. Your choices from **Share anyway** are kept for a downgrade, unused.
+
+### Fixed
+
+- MediaPeer scanned the quality of every library your server has, ticked on Sharing or not: an unshared YouTube library of 19,000 videos took the scans meant for your shared titles. It now scans only the libraries ticked on Sharing.
+- A title you watched from a friend's stream while MediaPeer saved it showed "no longer available" at the end, resumed where the copy landed, and stayed "Until watched". MediaPeer now changes nothing about a title while anyone is playing it: the copy waits, whole, and takes its place once the player stops, with what the player recorded, so the title shows watched.
 
 ## [0.5.0-beta.18] - 2026-12-21
 
@@ -288,7 +307,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.18...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.18...v0.6.0
 [0.5.0-beta.18]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.17...v0.5.0-beta.18
 [0.5.0-beta.17]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.16...v0.5.0-beta.17
 [0.5.0-beta.16]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...v0.5.0-beta.16

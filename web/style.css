@@ -79,6 +79,7 @@ i.kept{background:repeating-linear-gradient(135deg,transparent 0 4px,var(--pane2
 .post .meta{font-size:12.5px}
 .post>.btn,.post>.pill:last-child{margin-top:auto}.post>.pill:last-child{align-self:flex-start}
 .more{display:flex;justify-content:center;padding:8px 0}
+.list-q{margin:4px 0 8px}.list-more{align-items:center;gap:12px}.more{align-items:center;gap:12px}
 .more-link{font-weight:700;font-size:14px}
 .q{width:28px;height:28px;border-radius:50%;border:1px solid var(--line);background:var(--pane2);color:var(--mut);font-weight:800;cursor:pointer;flex:none;padding:0}
 .row .grow>b+.mut{display:block}

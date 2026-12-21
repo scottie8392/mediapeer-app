@@ -2,7 +2,7 @@
 // MediaPeer keeps and copies, with the parts Settings has (keepChoice, whoList, limitRow, the Radarr and Sonarr form).
 // Each part saves as it changes, as on Settings, and each can wait ("Set up later in Settings"). Continue finishes
 // setup; "If Sam deletes one" is then Copy ahead unless Ask me after was picked or the part was put off.
-import { fixUp, qualityBody } from './quality.js';
+import { checkBody, fixUp } from './quality.js';
 import { progressBlock, running } from './jobs.js';
 import { canDelete, keepChoice } from './kept.js';
 import { arrForm, limitRow, seesSaves, whoList } from './settings.js';
@@ -26,7 +26,7 @@ export function keepStep(s) {
       'Drive space for copies',
       folder ? `${limitRow(s, { help: false })}<p class="mut">${disk ? `Your drive has ${bytes(disk.free)} empty. ` : ''}When copies reach the limit, MediaPeer stops copying and tells you. It never deletes anything to make room.</p>` : noFolder,
     ),
-    ...(v.quality?.hidden?.length || v.quality?.trash?.arrs.length ? [part(s, 'quality', 'Quality check', qualityBody(s), { required: fixUp(s) })] : []),
+    ...(v.quality?.trash?.arrs.length ? [part(s, 'quality', 'Quality check', checkBody(s), { required: fixUp(s) })] : []),
     part(s, 'arrs', 'Radarr and Sonarr', `<p class="mut">If you use them, MediaPeer hands them the copies it keeps for good, so they are filed and named like your own.</p>${Object.keys(ARR_NAMES).map((id) => arrLine(s, id)).join('')}`),
   ];
   return `<h1>Keep ${fs} titles safe</h1>${top}

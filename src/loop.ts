@@ -5,6 +5,7 @@ import type { PointerConfig } from './hookup.ts';
 import type { Progress, Report } from './jobs.ts';
 import { copyKind } from './keeper.ts';
 import { careClient } from './mediaserver.ts';
+import { playingNow } from './playing.ts';
 import { countedUsers, fingerprint, readCare } from './protector.ts';
 import { startSaver } from './saver.ts';
 import type { Disk, Saver, SaverReport } from './saver.ts';
@@ -161,7 +162,7 @@ export function startSyncLoop(store: Store, opts: LoopOptions): SyncLoop {
   function kickSaver(): void {
     if (saver) return saver.kick();
     const saves = roots().saves;
-    if (saves && !stopped) saver = startSaver(store, saves, { saved, statfs: opts.statfs });
+    if (saves && !stopped) saver = startSaver(store, saves, { saved, statfs: opts.statfs, playing: async (itemKey) => (await playingNow(store, roots()))(itemKey) });
   }
   kickSaver();
   const timer = setInterval(() => join().catch(() => undefined), opts.intervalMs);

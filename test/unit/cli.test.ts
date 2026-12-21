@@ -216,7 +216,7 @@ test('a save folder inside the pointer folder is refused; one set after write mo
     await eventually(async () => (own.locations.get(LIBS.shows.itemId)!.includes('/data/saved/TV') ? true : undefined));
     assert.deepEqual(own.locations.get(LIBS.movies.itemId), ['/media/Movies', '/data/mediapeer/Movies', '/data/saved/Movies']);
     const set = JSON.parse((await cli('settings-set', '--json', '{"save": {"enabled": true, "limitBytes": null}}')).stdout);
-    assert.deepEqual(set.save, { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.15, handoff: true, fillGaps: false });
+    assert.deepEqual(set.save, { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false });
     assert.deepEqual(JSON.parse((await cli('settings')).stdout), set);
     assert.deepEqual(JSON.parse((await cli('saves')).stdout), { protected: [], saves: [] });
     await assert.rejects(cli('save', '--key', 'movie:tmdb:1'), (err: { code: number; stdout: string }) => {

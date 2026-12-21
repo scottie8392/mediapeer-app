@@ -269,8 +269,6 @@ describe('every press answers within 5 s, and long work shows its progress', { s
     assert.equal(add.status, 202, JSON.stringify(add.body));
     await alex.press('add', 'Continue (keep settings)', '/api/settings', { save: { mode: 'save', enabled: true } });
     await alex.press('add', 'Sync now', '/api/sync', {}, { later: 'sync' });
-    await alex.press('quality', 'Share anyway', '/api/quality/share', { key: 'movie:tmdb:603', anyway: true });
-    await alex.press('quality', 'Hide again', '/api/quality/share', { key: 'movie:tmdb:603', anyway: false });
 
     // The TRaSH minimum against a real Radarr 7: every press, then Radarr as it was, byte for byte.
     const radarrGet = async (path: string) => (await fetch(`${stack.radarr.url}${path}`, { headers: { 'X-Api-Key': stack.radarr.apiKey } })).json();

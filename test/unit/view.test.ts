@@ -7,7 +7,7 @@ import { buildLibrary, buildView, shownPointers } from '../../src/view.ts';
 import type { ViewSource } from '../../src/view.ts';
 import { asFriend, friendEpisode, friendMovie } from '../fakes/friend.ts';
 
-const SETTINGS = { enabled: true, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false } as const;
+const SETTINGS = { enabled: true, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false } as const;
 const SAM = asFriend({ name: 'Sam', url: 'http://sam:8788', outboundToken: 'x', inboundTokenHash: 'y' });
 const RILEY = asFriend({ id: '5a000002', name: 'Riley', url: 'http://riley:8788', outboundToken: 'x', inboundTokenHash: 'z' });
 const LINKED: Setup = { state: 'linked', kind: 'emby', url: 'http://emby:8096', serviceUser: { id: 'u', name: 'mediapeer', token: 't' }, sharedLibraryIds: ['3'], apiKey: 'k' };

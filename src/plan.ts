@@ -1,5 +1,5 @@
 import { isId, SKIP_REASONS } from './domain.ts';
-import { compareCopies, isAnime, verdict } from './quality.ts';
+import { animeOf, compareCopies, isUhd, reduced } from './quality.ts';
 import type { Catalog, DryRun, Episode, FriendId, Item, Movie, PointerPlan, PointerRecord, SeriesIds, Skip, SkipReason, Source } from './domain.ts';
 
 // One pointer per title, whichever friends have it (docs/several-friends.md, "Which friend a title comes from").
@@ -30,18 +30,17 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
 
   for (const { id, catalog } of friends) {
     const seen = new Set<string>();
-    const animeShows = new Set((catalog.shows ?? []).filter((s) => isAnime(s.genres)).flatMap(showKeys));
-    const anime = (item: Item) => (item.kind === 'movie' ? isAnime(item.genres) : showKeys(item.series).some((k) => animeShows.has(k)));
-    const items = [...sortMovies(catalog.movies), ...sortEpisodes(catalog.episodes)];
+    const anime = animeOf(catalog);
+    const items = [...sortMovies(catalog.movies), ...sortEpisodes(catalog.episodes)].map((item) => tagged(item, anime(item)));
     for (const item of items) {
       const keys = itemKeys(item);
-      const reason = skipReason(item, keys, owned, seen) ?? (belowBar(item, anime(item)) ? 'below-bar' : undefined);
+      const reason = skipReason(item, keys, owned, seen);
       if (reason) {
         if (!keys.some((k) => earlier.has(k))) skipped.push({ item, reason });
         continue;
       }
       for (const key of keys) seen.add(key);
-      const source: Source = { friend: id, key: primaryKey(item) };
+      const source: Source = { friend: id, key: primaryKey(item), ...(isUhd(item) && { uhd: true as const }) };
       copies.set(source, item);
       const had = keys.map((k) => planned.get(k)).find((p) => p !== undefined);
       if (had) {
@@ -83,9 +82,13 @@ export function dryRun(own: Catalog, friends: { id: FriendId; catalog: Catalog }
   };
 }
 
-// A copy below the quality bar that its owner did not share anyway (quality.ts). A friend's MediaPeer hides those
-// itself; this holds for one on an older version, or with an older copy of TRaSH's formats.
-const belowBar = (item: Item, anime: boolean) => item.quality !== undefined && !item.sharedAnyway && !item.lowerQuality && !verdict(item, { anime }).pass;
+// A friend's copy, tagged Lower quality when it is of reduced quality (quality.ts). The friend's MediaPeer tags its own;
+// this holds the same for one on an older version, which hid such copies or sent them as shared anyway, or with an
+// older copy of TRaSH's formats.
+function tagged<T extends Item>(item: T, anime: boolean): T {
+  if (item.lowerQuality || !reduced(item, { anime })) return item;
+  return { ...item, lowerQuality: true };
+}
 
 function skipReason(item: Item, keys: string[], owned: Set<string>, seen: Set<string>): SkipReason | undefined {
   if (keys.length === 0) return 'no-provider-id';

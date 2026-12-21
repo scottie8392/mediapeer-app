@@ -81,14 +81,12 @@ export type Fixed = { at: string; ok: Which[]; did?: Partial<Record<Which, { mad
 // gaps: the gaps they were counted against (gapsKey); a count belongs only to a check with the same gaps.
 export type Files = { at: string; gaps: string; radarr?: { movies: number; monitored: number }; sonarr?: { episodes: number; shows: number; monitored: number } };
 export const gapsKey = (gaps: readonly Pick<Gap, 'key' | 'was' | 'score'>[]) => JSON.stringify(gaps.map((g) => [g.key, g.was, g.score]).sort());
-// The titles a count found below the bar that Radarr or Sonarr monitors, which Fix it asks them to search: their ids
-// there (movies in Radarr, episodes in Sonarr), and their keys in the catalog (plan.ts), so the bar knows which titles
-// a search looked for.
+// The titles of reduced quality a count found that Radarr or Sonarr monitors, which Fix it asks them to search: their
+// ids there (movies in Radarr, episodes in Sonarr), and their keys in the catalog (plan.ts).
 export type Wanted = { ids: number[]; keys: string[] };
-// What Radarr and Sonarr say of the titles, as last counted: unmonitored, the keys (plan.ts, itemKeys and showKeys) of
-// titles they don't monitor, which their own cutoff search passes over; anime, per app, the profiles that hold an
-// anime title (Sonarr's anime series type, or the anime and animation genres).
-export type Titles = { at: string; unmonitored: string[]; anime: Partial<Record<Which, number[]>> };
+// What Radarr and Sonarr say of the titles, as last counted: anime, per app, the profiles that hold an anime title
+// (Sonarr's anime series type, or the anime and animation genres).
+export type Titles = { at: string; anime: Partial<Record<Which, number[]>> };
 
 // A value MediaPeer changed: what it was, and what MediaPeer set. Undo puts back was only while the value still
 // holds set; a value changed since is the member's.
@@ -125,9 +123,6 @@ export type TrashState = {
   // searches: each app's search for better copies of the titles counted, sent when Fix it changed a score there: its
   // command id, its status as the app last said, and when it ended.
   searches?: Partial<Record<Which, Search>>;
-  // looked: per app, each title a completed search looked for (its key) and when that search ended. A recent x265 copy
-  // whose file was there before then is "best available" (quality.ts).
-  looked?: Partial<Record<Which, Record<string, string>>>;
   // prints: each app as MediaPeer last read it at the server its records are for (printOf), so "This is the same
   // Radarr at a new address" can be held to it.
   prints?: Partial<Record<Which, Print>>;
@@ -137,7 +132,7 @@ export type TrashState = {
 };
 // ids and keys: the titles it searches (Wanted). A search without them is one from before 0.5.0-beta.16, the app's
 // "search all cutoff unmet", which passes over a copy whose quality already meets the profile's cutoff, however low its
-// format score: it looked for no title the bar knows of.
+// format score: it named no title.
 export type Search = { id: number; startedAt: string; status: string; endedAt?: string; ids?: number[]; keys?: string[] };
 // Radarr's and Sonarr's own search for the titles named, as their Search buttons send it: movies or episodes by id.
 // Theirs too, the decision whether a copy found is better (UpgradableSpecification): with the quality cutoff met, a
@@ -392,7 +387,7 @@ export class ArrFailed extends Error {
 // is written only as it was just read (read), with the scores of the block's formats changed and nothing else; scores:
 // the formats an Undo puts back too (those its record holds); settings: the settings an Undo of a record from before
 // 0.5.0-beta.16 may put back. A format is made only as the TRaSH Guides' own, field for field. search: the titles a
-// search may name, those counted below the bar (Wanted); none, no search.
+// search may name, those counted as reduced (Wanted); none, no search.
 export type Setting = (typeof SETTINGS)[number];
 export type Fence = { which: Which; url: string; profiles: ReadonlySet<number>; made: readonly number[]; settings?: readonly Setting[]; scores?: readonly number[]; search?: ReadonlySet<number> };
 export function scoresOnly(which: Which, read: Profile, next: unknown, { settings = [], scores = [] }: { settings?: readonly Setting[]; scores?: readonly number[] } = {}): boolean {

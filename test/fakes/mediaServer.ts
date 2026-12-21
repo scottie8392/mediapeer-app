@@ -28,6 +28,8 @@ export type FakeMediaServer = {
   mounts: Map<string, string>;
   apiKeys: { AppName: string; AccessToken: string }[];
   streams: FakeStream[];
+  // What its players play now, as GET /Sessions lists it: the item, and the version of it played.
+  playing: { itemId: string; sourceId?: string }[];
   owner: FakeUser;
   // Requests to a matching path answer 500 while this is set.
   failing?: RegExp;
@@ -120,6 +122,10 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
 
     if (route === 'GET /Users') return isAdmin ? send(200, users.map(dto)) : send(403);
     if (route === 'GET /Users/Me') return kind === 'emby' || !callerUser ? send(500) : send(200, dto(callerUser));
+    if (route === 'GET /Sessions') {
+      const idle = { Id: hex(), DeviceId: 'phone', UserId: users[0]!.Id, PlayState: { CanSeek: false } };
+      return isAdmin ? send(200, [idle, ...fake.playing.map((p) => ({ Id: hex(), DeviceId: 'tv', UserId: users[0]!.Id, NowPlayingItem: { Id: p.itemId, Type: 'Movie' }, PlayState: { MediaSourceId: p.sourceId ?? p.itemId, PositionTicks: 9_000_000_000 } }))]) : send(403);
+    }
     if (route === 'GET /Auth/Keys') return isAdmin ? send(200, { Items: apiKeys, TotalRecordCount: apiKeys.length }) : send(403);
     if (route === 'POST /Auth/Keys') {
       if (!isAdmin) return send(403);
@@ -366,6 +372,7 @@ export async function startFakeMediaServer(opts: { kind: ServerKind; libraries: 
     mounts,
     apiKeys,
     streams,
+    playing: [],
     owner: users[0]!,
     setUserData: (userId, itemId, data) => void userData.set(`${userId}/${itemId}`, { ...dataOf(userId, itemId), ...data }),
     userDataOf: dataOf,

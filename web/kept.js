@@ -1,5 +1,5 @@
 // Kept safe, its rows (Home shows some), the Keep safe choice (Settings shows it too) and Stream instead.
-import { arrOn, busyBtn, bytes, cap, day, esc, fmt, friendDeletes, friendName, friendsOf, nameOf, pill, plural, poster, serverLabel, several, timeLeft, until, whose, whoseHtml } from './ui.js';
+import { arrOn, busyBtn, bytes, cap, day, esc, fmt, friendDeletes, friendName, friendsOf, longList, nameOf, pill, plural, poster, serverLabel, several, timeLeft, until, whose, whoseHtml } from './ui.js';
 
 const KIND = { forever: 'Kept for good', hearted: 'While hearted', watching: 'Until watched' };
 
@@ -21,9 +21,13 @@ export function runLine(run, noun) {
   return `<span class="run"><span class="mut">Copying ${plural(run.copies, noun)}: ${fmt(run.landed)} done${size}</span>${bar(run.total ? run.bytes / run.total : run.landed / run.copies)}</span>`;
 }
 
-function copyLine(copy, now) {
+// uhd: a title with no copy that only friends' 4K copies have, with Save 4K copies off (src/ask1080.ts).
+function copyLine(copy, now, uhd) {
   switch (copy.state) {
     case 'none':
+      if (uhd?.state === 'asked') return ['warn', `1080p on the way. ${uhd.note}`, ''];
+      if (uhd?.state === 'failed') return ['', `Streams only (4K). MediaPeer couldn't ask for 1080p: ${uhd.error}`, ''];
+      if (uhd) return ['', 'Streams only (4K)', ''];
       return ['', 'Not copied', ''];
     case 'queued':
       return ['acc', 'Waiting to copy', ''];
@@ -53,14 +57,14 @@ const URGENT = ['bad', 'warn', 'acc', 'ok'];
 const kindsOf = (rows) => Object.keys(KIND).filter((k) => rows.some((r) => r.kind === k));
 
 export function keptRow(s, r, action = '') {
-  const [tone, line, bar] = copyLine(r.copy, s.now);
+  const [tone, line, bar] = copyLine(r.copy, s.now, r.uhd);
   const badge = tone ? pill(tone, r.copy.state === 'queued' ? 'Waiting' : PILL[tone]) : '';
   return `<div class="row kept"><span class="th">${poster(s, r.showKey ?? r.itemKey)}</span><span class="grow"><span class="name"><b>${esc(r.title)}</b>${kindPill(r.kind)}</span><span class="mut">${esc(r.goesWhen)} · ${esc(line)}</span>${bar}</span>${badge}${action}</div>`;
 }
 
 // Under its show, an episode drops what the show row already says: the show's name, and its kind when the show has one kind.
 function episodeRow(s, r, mixed) {
-  const [tone, line, bar] = copyLine(r.copy, s.now);
+  const [tone, line, bar] = copyLine(r.copy, s.now, r.uhd);
   const badge = tone ? pill(tone, r.copy.state === 'queued' ? 'Waiting' : PILL[tone]) : '';
   const title = r.title.startsWith(`${r.show} - `) ? r.title.slice(r.show.length + 3) : r.title;
   return `<div class="row kept"><span class="grow"><span class="name"><b>${esc(title)}</b>${mixed ? kindPill(r.kind) : ''}</span><span class="mut">${esc(r.goesWhen)} · ${esc(line)}</span>${bar}</span>${badge}</div>`;
@@ -109,7 +113,7 @@ function seasonWords(s, episodes) {
   for (const e of episodes) counts.set(wordOf(e), (counts.get(wordOf(e)) ?? 0) + 1);
   const words = WORDS.filter((w) => counts.has(w));
   const what = words.length === 1 && episodes.length > 1 ? (ALL[words[0]] ?? `all ${words[0]}`) : words.map((w) => `${fmt(counts.get(w))} ${w}`).join(' · ');
-  const tones = new Set(episodes.flatMap((e) => (e.row ? [copyLine(e.row.copy, s.now)[0]] : [])));
+  const tones = new Set(episodes.flatMap((e) => (e.row ? [copyLine(e.row.copy, s.now, e.row.uhd)[0]] : [])));
   return { words: `${plural(episodes.length, 'episode')} · ${what}`, tone: URGENT.find((t) => tones.has(t)) ?? 'off' };
 }
 
@@ -159,12 +163,14 @@ function otherRow(s, e) {
 }
 
 // An open show, season by season. A season that only streams or is in your library says so in its heading, with no rows.
-function seasonList(s, seasons, mixed) {
+// A long season shows 50 episodes at a time, with a search (ui.js, longList).
+function seasonList(s, showKey, seasons, mixed) {
   return seasons
     .map(({ season, episodes }) => {
       const head = `<div class="season-h"><b>${seasonName(season)}</b><span class="mut">${seasonWords(s, episodes).words}</span></div>`;
       if (episodes.every((e) => !e.row && (e.state === 'streams' || e.state === 'yours'))) return head;
-      return head + episodes.map((e) => (e.row ? episodeRow(s, e.row, mixed) : otherRow(s, e))).join('');
+      const text = (e) => `${episodeName(e)} ${e.row?.title ?? ''}`;
+      return head + longList(s, `eps:${showKey}:${season}`, episodes, text, (e) => (e.row ? episodeRow(s, e.row, mixed) : otherRow(s, e)));
     })
     .join('');
 }
@@ -173,7 +179,7 @@ function seasonList(s, seasons, mixed) {
 function showFacts(s, show) {
   const episodes = [...show.episodes].sort((a, b) => a.season - b.season || a.episode - b.episode);
   const saved = episodes.filter((r) => isSaved(r.copy)).length;
-  const tones = new Set(episodes.map((r) => copyLine(r.copy, s.now)[0]));
+  const tones = new Set(episodes.map((r) => copyLine(r.copy, s.now, r.uhd)[0]));
   const tone = URGENT.find((t) => tones.has(t) && (t !== 'ok' || tones.size === 1));
   const label = tone === 'acc' && !episodes.some((r) => r.copy.state === 'copying') ? 'Waiting' : PILL[tone];
   const summary = saved === episodes.length ? `All ${plural(saved, 'episode')} saved` : `${fmt(saved)} of ${plural(episodes.length, 'episode')} saved`;
@@ -194,7 +200,7 @@ function showRow(s, show) {
   const seasons = seasonsOf(s, show);
   return `<div class="show"><div class="show-top"><button type="button" class="row kept" data-a="fold" data-key="${esc(show.showKey)}" aria-expanded="${open}">
   ${thumb}<span class="grow">${name}${run ? runLine(run, 'episode') : ''}<span class="seasons">${seasonChips(s, seasons)}</span></span>${badge}<span class="fold">${open ? 'Hide' : 'See'} episodes <i aria-hidden="true">›</i></span></button>${letGo(s, show.showKey, episodes)}</div>
-  ${open ? `<div class="eps">${seasonList(s, seasons, mixed)}</div>` : ''}</div>`;
+  ${open ? `<div class="eps">${seasonList(s, show.showKey, seasons, mixed)}</div>` : ''}</div>`;
 }
 
 // Recently removed: the copies that went back to streaming in the last 30 days and why, but those of a show still on
@@ -214,11 +220,9 @@ function recentlyRemoved(s) {
     const words = Object.values(WHY_WORD).flatMap((w) => (counts.has(w) ? [`${fmt(counts.get(w))} ${w}`] : []));
     const episodes = [...g.episodes].sort((a, b) => a.season - b.season || a.episode - b.episode);
     return `<div class="show"><div class="show-top"><button type="button" class="row kept" data-a="fold" data-key="${esc(key)}" aria-expanded="${open}"><span class="th">${poster(s, g.showKey)}</span><span class="grow"><span class="name"><b>${esc(g.title)}</b></span><span class="mut">${plural(g.episodes.length, 'episode')} · ${words.join(' · ')}</span></span><span class="fold">${open ? 'Hide' : 'See'} episodes <i aria-hidden="true">›</i></span></button></div>
-  ${open ? `<div class="eps">${episodes.map((r) => `<div class="row kept other"><span class="grow"><span class="name"><b>${episodeName(r)}</b></span><span class="mut">${esc(removedLine(v, r))}</span></span></div>`).join('')}</div>` : ''}</div>`;
+  ${open ? `<div class="eps">${longList(s, key, episodes, (r) => episodeName(r), (r) => `<div class="row kept other"><span class="grow"><span class="name"><b>${episodeName(r)}</b></span><span class="mut">${esc(removedLine(v, r))}</span></span></div>`)}</div>` : ''}</div>`;
   };
-  return `<div class="card"><h2>Recently removed</h2><p class="mut">Copies that went back to streaming in the last 30 days, and why.</p>${keptGroups(rows)
-    .map((g) => (g.episodes ? show(g) : row(g)))
-    .join('')}</div>`;
+  return `<div class="card"><h2>Recently removed</h2><p class="mut">Copies that went back to streaming in the last 30 days, and why.</p>${longList(s, 'removed', keptGroups(rows), (g) => g.title, (g) => (g.episodes ? show(g) : row(g)))}</div>`;
 }
 
 // A finished copy in MediaPeer's own folder that the server says may go. A title still copying, or not copied, has
@@ -304,9 +308,7 @@ export function kept(s) {
       ? ''
       : `<div class="okbox">${keepChoice(s)}</div>`;
   const list = v.kept.length
-    ? keptGroups(v.kept)
-        .map((g) => (g.episodes ? showRow(s, g) : keptRow(s, g, letGo(s, g.itemKey, [g]))))
-        .join('')
+    ? longList(s, 'kept', keptGroups(v.kept), (g) => g.title, (g) => (g.episodes ? showRow(s, g) : keptRow(s, g, letGo(s, g.itemKey, [g]))))
     : `<p class="mut">Nothing kept yet. Heart one of ${fs} titles in ${sv}, or start watching one, and it shows up here.</p>`;
   return `<div class="scr"><h1>Kept safe</h1><p class="sub">${sub}</p>${choose}<div class="card">${list}</div>${recentlyRemoved(s)}</div>`;
 }

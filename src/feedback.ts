@@ -21,9 +21,9 @@ const VERSION = (() => {
   }
 })();
 
-// While MediaPeer is in beta, the page offers testers ways to start fresh (web/replay.js). At 1.0 this is false, and
-// the page drops them.
-export const IN_BETA = VERSION.includes('beta');
+// While MediaPeer is in beta (any version before 1.0, such as 0.6.0 or 0.5.0-beta.18), the page offers testers ways
+// to start fresh (web/replay.js). At 1.0 this is false, and the page drops them.
+export const IN_BETA = /^0\./.test(VERSION) || VERSION.includes('beta');
 
 // Everything the details block can say. Each field is a word, a number or a version number; only the problem
 // sentences carry text from outside, and they go through scrub first.
@@ -136,7 +136,7 @@ const STATE_WORDS = new Set(
     'needs-server', 'linked', 'emby', 'jellyfin', 'unpaired', 'code-issued', 'paired', 'dry-run', 'writing', 'movie', 'episode', 'show', 'hearted',
     'watching', 'queued', 'copying', 'waiting-space', 'failed', 'saved', 'removing', 'handed-over', 'kept', 'protected', 'manual', 'forever',
     'friend-lost', 'file-changed', 'save', 'ask', 'open', 'yes', 'done', 'expired', 'folder-added', 'files-changed', 'radarr', 'sonarr', 'owned',
-    'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'below-bar', 'tmdb', 'tvdb', 'imdb', 'unknown', 'movies', 'tvshows', 'mixed',
+    'duplicate', 'disc-image', 'no-provider-id', 'special-season', 'tmdb', 'tvdb', 'imdb', 'unknown', 'movies', 'tvshows', 'mixed',
     'watched', 'unplayed', 'stream-instead', 'unhearted', 'asked',
   ],
 );

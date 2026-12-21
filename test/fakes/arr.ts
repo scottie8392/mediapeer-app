@@ -40,7 +40,9 @@ export type Sight = { mounts?: Record<string, string>; rootOnArr?: string };
 // What the app has to start with, for the TRaSH minimum: profiles as Radarr sends them, formats { id, name, ... }, and
 // titles with files: movies { id, qualityProfileId, movieFile }, series { id, qualityProfileId, statistics }, their
 // episodes { id, seriesId, episodeFileId } and episodeFiles { id, seriesId, relativePath, sceneName, mediaInfo }.
-export type Settings = { profiles?: any[]; formats?: any[]; movies?: any[]; series?: any[]; episodes?: any[]; episodeFiles?: any[] };
+// indexers ({ id, name, enableRss }) and rssSyncInterval (minutes, 0: off), for whether it keeps upgrading
+// (src/upgrading.ts): one indexer with RSS on, every 60 minutes, unless said.
+export type Settings = { profiles?: any[]; formats?: any[]; movies?: any[]; series?: any[]; episodes?: any[]; episodeFiles?: any[]; indexers?: any[]; rssSyncInterval?: number };
 export const profile = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
   id, name, upgradeAllowed: true, cutoff: 7, items: [{ quality: { id: 7, name: 'Bluray-1080p' }, items: [], allowed: true }], minFormatScore: 0, cutoffFormatScore: 10000, minUpgradeFormatScore: 1, formatItems: [], language: { id: 1, name: 'English' }, ...extra,
 });
@@ -103,6 +105,8 @@ export async function startFakeArr(kind: 'radarr' | 'sonarr', root: string, know
       }
       if (route === 'GET /api/v3/rootfolder') return send(200, [{ id: 1, path: sight.rootOnArr ?? root }]);
       if (route === 'GET /api/v3/qualityprofile') return send(200, profiles);
+      if (route === 'GET /api/v3/indexer') return send(200, settings.indexers ?? [{ id: 1, name: 'Indexer', enableRss: true, enableAutomaticSearch: true, enableInteractiveSearch: true }]);
+      if (route === 'GET /api/v3/config/indexer') return send(200, { id: 1, minimumAge: 0, retention: 0, maximumSize: 0, rssSyncInterval: settings.rssSyncInterval ?? 60 });
       if (route === `GET /api/v3/qualityprofile/${id}`) return send(200, profiles.find((p) => p.id === id));
       // As Radarr does: a profile names every custom format, no more and no fewer.
       if (route === `PUT /api/v3/qualityprofile/${id}`) {

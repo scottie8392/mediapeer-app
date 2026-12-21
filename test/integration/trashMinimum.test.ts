@@ -7,10 +7,11 @@ import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { handOver } from '../../src/arr.ts';
+import { ask1080p, handOver, is1080Profile } from '../../src/arr.ts';
 import { openStore } from '../../src/store.ts';
 import { asArrFormat, BLOCK_SCORE, blockFor, shownOf } from '../../src/trashMatch.ts';
-import { applyTrash, checkTrash, removeAllTrash, searchedAt, trashTick, undoTrash } from '../../src/trashRun.ts';
+import { applyTrash, checkTrash, removeAllTrash, trashTick, undoTrash } from '../../src/trashRun.ts';
+import { readUpgrading } from '../../src/upgrading.ts';
 
 const run = promisify(execFile);
 const SERVERS = new URL('../servers/', import.meta.url).pathname;
@@ -106,8 +107,8 @@ describe('the TRaSH minimum with a real Radarr and Sonarr', { skip: HARNESS ? fa
     }
     assert.equal(store.get('trash').searches?.radarr?.status, 'completed', JSON.stringify(store.get('trash').searches));
     assert.equal(store.get('trash').searches?.sonarr?.status, 'completed');
-    const looked = Object.keys(searchedAt(store).looked ?? {});
-    assert.ok(looked.includes('movie:tmdb:27205') && looked.includes('episode:tvdb:73739:1:1'), JSON.stringify(looked));
+    const named = [...(store.get('trash').searches?.radarr?.keys ?? []), ...(store.get('trash').searches?.sonarr?.keys ?? [])];
+    assert.ok(named.includes('movie:tmdb:27205') && named.includes('episode:tvdb:73739:1:1'), JSON.stringify(named));
 
     await undoTrash(store, 'radarr', first.id, () => undefined);
     const undone = (await state(r)).profiles.find((p: any) => p.id === first.id);
@@ -131,5 +132,94 @@ describe('the TRaSH minimum with a real Radarr and Sonarr', { skip: HARNESS ? fa
     await removeAllTrash(store);
     assert.deepEqual({ radarr: await state(r), sonarr: await state(stack.sonarr) }, before, 'Radarr and Sonarr as they were, byte for byte');
     store.close();
+  });
+
+  // Whether Radarr and Sonarr keep upgrading (src/upgrading.ts; owner, 2026-12-21), read from the real apps: each part as
+  // the app holds it, and each seen off once turned off there, as a member would. The read itself writes nothing.
+  test('upgrading: each part read as Radarr 7 and Sonarr 4 hold it, and seen off when turned off there', async () => {
+    const r = stack.radarr;
+    // A movie with a file, so its profile counts as in use: the one the test above gave Radarr, or one given here.
+    let movie = (await arr(r, 'GET', '/api/v3/movie')).find((m: any) => m.hasFile);
+    if (!movie) {
+      const name = 'The.Matrix.1999.1080p.BluRay.x264-GRP';
+      mkdirSync(join(dir, 'saves', name), { recursive: true });
+      copyFileSync(join(CACHE, 'seed', 'clip.mkv'), join(dir, 'saves', name, `${name}.mkv`));
+      const done = await handOver({ radarr: { url: r.url, key: r.apiKey }, saveRootOnArr: join(dir, 'saves') }, 'movie:tmdb:603', join(dir, 'saves', name, `${name}.mkv`), async () => undefined);
+      assert.equal(done.state, 'handed-over', JSON.stringify(done));
+      movie = (await arr(r, 'GET', '/api/v3/movie')).find((m: any) => m.hasFile);
+    }
+    const settings = async (a: Arr) => ({ profiles: await arr(a, 'GET', '/api/v3/qualityprofile'), indexers: await arr(a, 'GET', '/api/v3/indexer'), config: await arr(a, 'GET', '/api/v3/config/indexer') });
+    const start = await settings(r);
+    const withFile = (await arr(r, 'GET', '/api/v3/movie')).filter((m: any) => m.hasFile);
+    const inUse = start.profiles.find((p: any) => p.id === movie.qualityProfileId);
+    const read = await readUpgrading('radarr', { url: r.url, key: r.apiKey });
+    assert.equal(read.error, undefined);
+    assert.deepEqual(read.monitored, { titles: withFile.filter((m: any) => m.monitored).length, of: withFile.length });
+    assert.equal(read.upgradesOff.includes(inUse.name), inUse.upgradeAllowed === false);
+    assert.deepEqual(read.noCutoff, [], "each of Radarr's own profiles has a cutoff");
+    assert.equal(read.rssIndexers, start.indexers.filter((i: any) => i.enableRss).length);
+    assert.ok(start.config.rssSyncInterval > 0, 'Radarr syncs RSS unless told not to');
+    assert.equal(read.rssMinutes, start.config.rssSyncInterval);
+    assert.deepEqual(await settings(r), start, 'the read wrote nothing');
+
+    await arr(r, 'PUT', `/api/v3/qualityprofile/${inUse.id}`, { ...inUse, upgradeAllowed: !inUse.upgradeAllowed });
+    await arr(r, 'PUT', `/api/v3/config/indexer/${start.config.id}`, { ...start.config, rssSyncInterval: 0 });
+    await arr(r, 'PUT', '/api/v3/movie/editor', { movieIds: [movie.id], monitored: !movie.monitored });
+    const off = await readUpgrading('radarr', { url: r.url, key: r.apiKey });
+    assert.equal(off.upgradesOff.includes(inUse.name), inUse.upgradeAllowed !== false, 'upgrades turned the other way in the profile in use');
+    assert.equal(off.rssMinutes, 0, 'RSS sync off');
+    assert.equal(off.monitored.titles, read.monitored.titles + (movie.monitored ? -1 : 1), 'the movie monitored the other way');
+    await arr(r, 'PUT', `/api/v3/qualityprofile/${inUse.id}`, inUse);
+    await arr(r, 'PUT', `/api/v3/config/indexer/${start.config.id}`, start.config);
+    await arr(r, 'PUT', '/api/v3/movie/editor', { movieIds: [movie.id], monitored: movie.monitored });
+    assert.deepEqual(await settings(r), start, 'Radarr as it was');
+
+    const s = stack.sonarr;
+    const sonarr = await settings(s);
+    const shows = (await arr(s, 'GET', '/api/v3/series')).filter((x: any) => (x.statistics?.episodeFileCount ?? 0) > 0);
+    const read2 = await readUpgrading('sonarr', { url: s.url, key: s.apiKey });
+    assert.deepEqual([read2.error, read2.rssMinutes, read2.rssIndexers, read2.monitored], [undefined, sonarr.config.rssSyncInterval, sonarr.indexers.filter((i: any) => i.enableRss).length, { titles: shows.filter((x: any) => x.monitored).length, of: shows.length }]);
+    assert.ok(sonarr.config.rssSyncInterval > 0);
+    assert.deepEqual(await settings(s), sonarr, 'the read wrote nothing');
+  });
+
+  // Watching a title only friends' 4K copies have (ask1080.ts; owner, 2026-12-21): the 1080p ask against the real apps.
+  test("the 1080p ask: added with the member's 1080p profile and searched for; a title already there only searched for", async () => {
+    const r = stack.radarr;
+    const s = stack.sonarr;
+    const arrConfig = { radarr: { url: r.url, key: r.apiKey }, sonarr: { url: s.url, key: s.apiKey }, saveRootOnArr: join(dir, 'saves') };
+    const searched = async (a: Arr, name: string, field: string) => (await arr(a, 'GET', '/api/v3/command')).filter((c: any) => c.name === name).map((c: any) => c.body?.[field]);
+    const profiles = { radarr: await arr(r, 'GET', '/api/v3/qualityprofile'), sonarr: await arr(s, 'GET', '/api/v3/qualityprofile') };
+
+    // The Dark Knight, not in Radarr: added with a profile that gets 1080p and not 4K, monitored, and searched for.
+    assert.equal((await arr(r, 'GET', '/api/v3/movie')).some((m: any) => m.tmdbId === 155), false);
+    assert.deepEqual(await ask1080p(arrConfig, ['movie:tmdb:155']), { ok: true, note: 'Radarr is getting it.' });
+    const added = (await arr(r, 'GET', '/api/v3/movie')).find((m: any) => m.tmdbId === 155);
+    assert.ok(is1080Profile(profiles.radarr.find((p: any) => p.id === added.qualityProfileId)), `added with ${added.qualityProfileId}`);
+    assert.equal(added.monitored, true);
+    // Radarr reads the movie in first and searches after (its own MovieScannedHandler), a few seconds later.
+    const searchedAdded = async () => (await searched(r, 'MoviesSearch', 'movieIds')).some((ids: number[]) => ids?.includes(added.id));
+    for (let i = 0; i < 60 && !(await searchedAdded()); i++) await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.ok(await searchedAdded(), `searched for as it was added: ${JSON.stringify((await arr(r, 'GET', '/api/v3/command')).map((c: any) => [c.name, c.body?.movieIds]))}`);
+    // Asked again with it there: only its search.
+    const before = (await searched(r, 'MoviesSearch', 'movieIds')).length;
+    assert.deepEqual(await ask1080p(arrConfig, ['movie:tmdb:155']), { ok: true, note: 'Radarr is searching for it.' });
+    assert.equal((await searched(r, 'MoviesSearch', 'movieIds')).length, before + 1);
+    assert.deepEqual((await arr(r, 'GET', `/api/v3/movie/${added.id}`)).qualityProfileId, added.qualityProfileId, 'nothing else of it changed');
+
+    // Breaking Bad, not in Sonarr: two episodes wanted and searched for together, and nothing else of the show.
+    assert.deepEqual(await ask1080p(arrConfig, ['episode:tvdb:81189:1:1', 'episode:tvdb:81189:1:2']), { ok: true, note: 'Sonarr is getting it.' });
+    const series = (await arr(s, 'GET', '/api/v3/series')).find((x: any) => x.tvdbId === 81189);
+    assert.ok(is1080Profile(profiles.sonarr.find((p: any) => p.id === series.qualityProfileId)), `added with ${series.qualityProfileId}`);
+    const episodes = await arr(s, 'GET', `/api/v3/episode?seriesId=${series.id}`);
+    const wanted = episodes.filter((e: any) => e.monitored).map((e: any) => [e.seasonNumber, e.episodeNumber]);
+    assert.deepEqual(wanted, [[1, 1], [1, 2]]);
+    const ids = episodes.filter((e: any) => e.monitored).map((e: any) => e.id);
+    assert.ok((await searched(s, 'EpisodeSearch', 'episodeIds')).some((x: number[]) => JSON.stringify(x) === JSON.stringify(ids)));
+    // Another episode of it, the show now there: only its search; it is not marked wanted.
+    assert.deepEqual(await ask1080p(arrConfig, ['episode:tvdb:81189:1:3']), { ok: true, note: 'Sonarr is searching for it.' });
+    const third = (await arr(s, 'GET', `/api/v3/episode?seriesId=${series.id}`)).find((e: any) => e.seasonNumber === 1 && e.episodeNumber === 3);
+    assert.equal(third.monitored, false);
+    assert.ok((await searched(s, 'EpisodeSearch', 'episodeIds')).some((x: number[]) => JSON.stringify(x) === JSON.stringify([third.id])));
   });
 });

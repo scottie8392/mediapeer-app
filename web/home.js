@@ -6,7 +6,7 @@ import { isSaved, keptGroups, keptRow, runLine, showLine } from './kept.js';
 import { friendCheck, linkRow } from './link.js';
 import { qualityLine } from './quality.js';
 import { tailscaleRow, twoWayShare, unreachableHelp } from './tailscale.js';
-import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, measured, outsideGroup, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
+import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, friendsOf, measured, nameOf, outsideGroup, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
 
 const ASK_DAYS = 7;
 const REASON = { hearted: 'Hearted', watching: 'Being watched' };
@@ -37,7 +37,7 @@ export function home(s) {
         : `${f} removed ${asks.length === 1 ? 'a title' : `${asks.length} titles`} you cared about. Answer below.`
       : `${cap(whoseHtml(v))} titles are in your ${sv}. Nothing to do.`;
   return `<div class="scr"><div class="head"><h1>Home</h1>${friendPill(v)}</div><p class="sub">${sub}</p>
-  ${groupNews(s)}${asks.length ? asksCard(s, asks) : ''}${qualityLine(s)}
+  ${groupNews(s)}${asks.length ? asksCard(s, asks) : ''}${qualityLine(s)}${betterCard(s)}
   <div class="grid">
    <div class="card stat"><span class="mut">In your ${sv} from ${f}</span><b>${fmt(t.movies)}</b><span class="mut">movies · ${plural(t.shows, 'show')} · ${plural(t.episodes, 'episode')}</span></div>
    <div class="card stat"><span class="mut">Kept safe</span><b>${fmt(v.kept.length)}</b><span class="mut">hearted, being watched or saved</span></div>
@@ -49,6 +49,33 @@ export function home(s) {
       ? copies.slice(0, 6).map((g) => (g.episodes ? showLine(s, g) : keptRow(s, g))).join('') + (copies.length > 6 ? `<a class="more-link" href="#kept">All ${fmt(copies.length)} in Kept safe</a>` : '')
       : `<p class="mut">Nothing yet. Titles you save, or titles you care about that MediaPeer copies, show up here.</p>`
   }</div></div></div></div>`;
+}
+
+// Better copy now (owner, 2026-12-21): titles you have hearted, are watching or saved whose copy was tagged Lower
+// quality and is not any more, one line each, a show's episodes on one line. A saved one says your copy is the earlier
+// one: it plays from your drive.
+const BETTER_ROWS = 5;
+const from = (v, id) => {
+  const friend = friendsOf(v).find((f) => f.id === id);
+  return friend ? `from ${esc(nameOf(friend))}` : '';
+};
+function betterCard(s) {
+  const better = s.view.better ?? [];
+  if (!better.length) return '';
+  const lines = new Map();
+  for (const b of better) {
+    const line = lines.get(b.title) ?? { title: b.title, from: b.from, episodes: 0, saved: false };
+    if (b.episode) line.episodes += 1;
+    line.saved ||= Boolean(b.saved);
+    lines.set(b.title, line);
+  }
+  const all = [...lines.values()];
+  const row = (l) => {
+    const what = [l.episodes ? plural(l.episodes, 'episode') : '', from(s.view, l.from), l.saved ? 'your saved copy is the earlier one' : ''].filter(Boolean).join(' · ');
+    return `<div class="row"><span class="grow"><b>${esc(l.title)}</b><br><span class="mut">${what}</span></span></div>`;
+  };
+  const more = all.length > BETTER_ROWS ? `<p class="mut">And ${plural(all.length - BETTER_ROWS, 'more title')}.</p>` : '';
+  return `<div class="card"><h2>Better copy now</h2><p class="mut">${all.length === 1 ? 'This title now streams' : 'These titles now stream'} in better quality.</p>${all.slice(0, BETTER_ROWS).map(row).join('')}${more}</div>`;
 }
 
 function healthCard(s, problems) {

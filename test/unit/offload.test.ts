@@ -491,3 +491,82 @@ test('turning hearts off in Settings stops new copies, and removes none already 
     await t.close();
   }
 });
+
+// "What About Bob?" (owner, 2026-12-20): nothing about a title changes while a player plays it (playing.ts).
+for (const kind of ['emby', 'jellyfin'] as ServerKind[]) {
+  test(`${kind}: while the friend's stream plays, the copy saved meanwhile waits whole beside its place and the pointer stays; once the player stops, it lands and takes the pointer's place with what the player recorded`, async () => {
+    const t = await scenario(kind);
+    try {
+      const pointer = t.item(keyOf(LOST), t.pointerPath(keyOf(LOST)));
+      const pointerRel = t.pointerPath(keyOf(LOST)).slice(ON_SERVER.length + 1);
+      t.own.setUserData(t.owner, pointer.Id, { PlaybackPositionTicks: 9_000_000_000, LastPlayedDate: '2026-12-20T20:15:00.0000000Z' });
+      t.own.playing.push({ itemId: pointer.Id });
+      assert.equal((await t.alex.call('POST', '/api/settings', { save: { enabled: true } })).status, 200);
+      await eventually(async () => {
+        const s = t.record(keyOf(LOST))?.status;
+        return s?.state === 'copying' && s.bytes === 3000 && s.total === 3000 ? true : undefined;
+      });
+      for (let i = 0; i < 2; i++) {
+        const sync = await t.sync();
+        assert.equal(t.record(keyOf(LOST))?.status.state, 'copying', 'whole, and not in place while it plays');
+        assert.equal(existsSync(t.copyFile(LOST_PATH)), false);
+        assert.ok(t.hasPointer(keyOf(LOST)) && existsSync(t.pointerFile(pointerRel)), 'the pointer being played stays');
+        assert.equal(sync.carry?.ok && sync.carry.taken, 0, 'nothing is carried while it plays');
+      }
+      const asked = t.friend.streams.length;
+
+      // Paused at 1 h 15 and closed: the player stops. The copy lands with nothing asked of the friend again.
+      t.own.playing.length = 0;
+      t.own.setUserData(t.owner, pointer.Id, { PlaybackPositionTicks: 45_000_000_000, LastPlayedDate: '2026-12-20T21:30:00.0000000Z' });
+      await t.sync();
+      await eventually(async () => (t.record(keyOf(LOST))?.status.state === 'saved' ? true : undefined));
+      assert.equal(t.friend.streams.length, asked, 'the whole copy is not fetched again');
+      const copy = t.item(keyOf(LOST), `${SAVED_ON_SERVER}/${LOST_PATH}`);
+      await t.sync();
+      assert.equal(t.hasPointer(keyOf(LOST)), false);
+      assert.equal(t.own.userDataOf(t.owner, copy.Id).PlaybackPositionTicks, 45_000_000_000, 'the copy resumes where the player stopped');
+    } finally {
+      await t.close();
+    }
+  });
+}
+
+test('a copy going back to streaming is not deleted while a player plays it, as the copy or as the version Emby folds it into; it goes once the player stops', async () => {
+  const t = await scenario('emby');
+  try {
+    const copy = await t.copied(keyOf(UP), HEART, UP_PATH);
+    t.own.setUserData(t.owner, copy.Id, { IsFavorite: false });
+    const decided = await t.sync();
+    assert.deepEqual(decided.keep, { removing: 1, forever: 0 });
+    t.own.playing.push({ itemId: 'f'.repeat(32), sourceId: copy.Id });
+    for (let i = 0; i < 2; i++) {
+      await t.sync();
+      assert.ok(existsSync(t.copyFile(UP_PATH)), 'the copy being played stays');
+    }
+    t.own.playing.length = 0;
+    await t.sync();
+    await eventually(async () => (existsSync(t.copyFile(UP_PATH)) ? undefined : true));
+    assert.equal(t.record(keyOf(UP)), undefined);
+  } finally {
+    await t.close();
+  }
+});
+
+test('when the server cannot say what is playing, nothing is swapped that sync, and the next one that can swaps', async () => {
+  const t = await scenario('jellyfin');
+  try {
+    const pointer = t.item(keyOf(LOST), t.pointerPath(keyOf(LOST)));
+    t.own.setUserData(t.owner, pointer.Id, { PlaybackPositionTicks: 9_000_000_000 });
+    assert.equal((await t.alex.call('POST', '/api/settings', { save: { enabled: true } })).status, 200);
+    await eventually(async () => (t.record(keyOf(LOST))?.status.state === 'saved' ? true : undefined));
+    t.item(keyOf(LOST), `${SAVED_ON_SERVER}/${LOST_PATH}`);
+    t.own.failing = /^\/Sessions$/;
+    await t.sync();
+    assert.equal(t.hasPointer(keyOf(LOST)), true);
+    t.own.failing = undefined;
+    await t.sync();
+    assert.equal(t.hasPointer(keyOf(LOST)), false);
+  } finally {
+    await t.close();
+  }
+});

@@ -156,6 +156,8 @@ Everything on **Keep Sam's titles safe** is also on the page's **Settings**: **I
 
 **Fill gaps with Sonarr**, under **Drive space**, is off to start. On, each full sync asks Sonarr for up to 20 episodes that no server has, of the shows someone hearts or is watching, when an episode before and after it is on some server. Each episode is asked once a week at most. It needs Sonarr set up.
 
+**Save 4K copies to my box**, under **Drive space**, is off to start. 4K always streams. Off, MediaPeer never saves a 4K file: it saves a friend's 1080p copy instead, and when you watch a title only a friend has in 4K, it asks your Radarr or Sonarr for it in 1080p (Kept safe says **1080p on the way**). Without Radarr or Sonarr, Kept safe says **Streams only (4K)**. On, it saves 4K copies too, which take about four times the space.
+
 At the end of **Drive space**, **Held twice** says how many titles your group holds two or more copies of, how much space the extra copies take, and how much of yours one copy of each would free. **Show the biggest** lists them, with who holds each. It only counts: MediaPeer deletes nothing.
 
 ## Check that it works
@@ -174,11 +176,13 @@ At the end of **Drive space**, **Held twice** says how many titles your group ho
 
 ## Quality
 
-Your group shares only good copies, by the [TRaSH Guides](https://trash-guides.info/) standard. A copy from a known low-quality group is never shown to your friends or saved. An x265 re-encode of a title released in 2016 or later waits for a better copy; an older one, or one your Radarr or Sonarr searched for and found nothing better, is shared with a **Lower quality** tag. Old and SD copies, such as a DVD rip of an old show, still count. Nothing on your server changes: your copy stays yours.
+Your group sees every title you share. A copy of reduced quality by the [TRaSH Guides](https://trash-guides.info/) standard (a copy from a known low-quality group, a raw disc copy, 3D, or an x265 re-encode in HD) shows to your friends as **Lower quality, upgrade on the way**. When your Radarr or Sonarr replaces it with a better copy, the tag goes. Old and SD copies, such as a DVD rip of an old show, are not tagged. Nothing on your server changes: your copy stays yours.
 
-- Under **Quality check** (on **Sharing**, on **Home** while a title is held back, and in setup) you see which of your titles won't be shared and why. **Share anyway** shares one all the same.
 - **Quality check**: if you use Radarr or Sonarr, one **Fix it** sets them up the same way before you join or start a group: low-quality groups, raw disc copies and 3D never come in, and an x265 re-encode comes in only when nothing better exists and is swapped when a better copy appears. Before you press, it says what it found in plain words and how many of your files are below the group's quality; the exact changes open under "What stays the same". Then Radarr and Sonarr each search once for better copies of the reduced-quality titles it counted. Scores you set on purpose stay unless you choose Block. **Undo** any profile in Settings, or **Remove everything MediaPeer added**. It works with Recyclarr and Notifiarr, though their next sync can undo it; MediaPeer then tells you.
-- Your friends see a quiet line on their library page, such as **2 titles from Sam aren't shared: below TRaSH quality**, which opens to the titles. When another member has a good copy, it says whose copy they get instead.
+- When several members have a title, everyone gets the best copy: one without the tag comes first.
+- **Better copy now** on Home: when a friend's Radarr or Sonarr replaces a tagged copy of a title you hearted, are watching or saved, Home says so for 14 days.
+- **Upgrading** on Sharing: for you and each friend, whether Radarr and Sonarr will replace a tagged copy (**Upgrading: on**), or what is off: upgrades off in a profile, no cutoff, too few titles monitored, or no RSS. MediaPeer reads these once a day and changes none of them.
+- The quality of a copy is read only in the libraries ticked on Sharing.
 
 ## More friends
 

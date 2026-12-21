@@ -43,14 +43,16 @@ test('the Quality tab, screen 1: plain words, one button, and the exact changes 
   assert.equal(open.match(/data-a="trash-own"/g)?.length, 2, 'Block, one per profile; Keep is already chosen');
 });
 
-test('the Quality tab also lists what is hidden from your friends, with Share anyway, and Undo', () => {
+// owner, 2026-12-21: nothing is hidden. The tab says what friends see of a reduced-quality copy, and who replaces it.
+test('the Quality tab says what your friends see, with nothing hidden and no Share anyway, and has Undo', () => {
   const t = text(screen('trash-done', 'quality'));
   assert.match(t, /Radarr and Sonarr choose higher-quality copies first\./);
-  assert.match(t, /Radarr finished looking for better copies of 81 movies, 1 min ago\. Sonarr is looking for better copies of 884 episodes now\. When Radarr finds nothing better for one of them, MediaPeer still shares it, marked Lower quality\./);
-  assert.match(t, /Hidden from your friends 3 titles of yours are hidden from your friends: they are reduced-quality copies\./);
-  assert.match(t, /Digger \(2026\) A better copy should exist\. Waiting for it\. Share anyway/);
-  assert.match(t, /Quiet Harbor \(2024\) From a low-quality release group · Waiting for a better copy/);
+  assert.match(t, /Radarr finished looking for better copies of 81 movies, 1 min ago\. Sonarr is looking for better copies of 884 episodes now\./);
+  assert.match(t, /What your friends see Every title you share\. A reduced-quality copy shows to them as Lower quality, upgrade on the way\. Your Radarr and Sonarr replace it with a better copy when one comes out, and the tag goes\./);
+  assert.doesNotMatch(t, /Hidden|Share anyway|hidden from your friends/);
+  assert.match(text(screen('quality-none', 'quality')), /Connect Radarr or Sonarr in Settings, and they replace it with a better copy when one comes out\./);
   const html = screen('trash-done', 'quality');
+  assert.doesNotMatch(html, /share-anyway/);
   assert.equal(html.match(/data-a="trash-undo"/g)?.length, 4);
   assert.match(html, /data-a="trash-remove-all"[^>]*>Undo everything/);
   assert.match(t, /Undo takes back only what MediaPeer changed there\. A setting you changed since stays yours\./);
@@ -86,10 +88,11 @@ test('the group screens after setup point to the Quality tab while the check is 
   assert.doesNotMatch(sharing, /data-a="trash-apply"/);
 });
 
-test("a friend's older x265 copy shows in Library with a Lower quality tag", () => {
-  const html = screen('quality-from-friend', 'library', (s) => (s.library.movies[0].lowerQuality = true));
-  assert.match(text(html), /Lower quality/);
-  assert.equal(text(screen('quality-from-friend', 'library')).includes('Lower quality'), false);
+test("a friend's reduced-quality copy shows in Library tagged Lower quality, upgrade on the way, and no title is said to be left out", () => {
+  const html = screen('friends-asks', 'library', (s) => (s.library.movies[0].lowerQuality = true));
+  assert.match(text(html), /Lower quality, upgrade on the way/);
+  assert.equal(text(screen('friends-asks', 'library')).includes('Lower quality'), false);
+  assert.doesNotMatch(text(html), /aren't shared|isn't shared/);
 });
 
 test('changed back: a Notifiarr or Recyclarr sync undid the fix, and the check says so', () => {
@@ -179,12 +182,11 @@ test('6: an app at a new address: Undo says why it waits, with "This is the same
   assert.match(html, /data-a="trash-move" data-which="radarr"/);
 });
 
-test('5: a search that ended without completing has Search again, and Lower quality is promised only after one completed', () => {
+test('5: a search that ended without completing has Search again', () => {
   const ended = (status: string) => (s: any) => (s.view.quality.trash.searches = { radarr: { id: 77, startedAt: '2026-12-11T17:58:00Z', status, endedAt: '2026-12-11T17:59:00Z', titles: 81 } });
   const failed = screen('trash-done', 'quality', ended('failed'));
   assert.match(text(failed), /Radarr stopped looking for better copies of 81 movies \(failed\), 1 min ago\. Search again/);
   assert.match(failed, /data-a="trash-search" data-which="radarr"/);
-  assert.doesNotMatch(text(failed), /marked Lower quality/);
   assert.match(text(screen('trash-done', 'quality', ended('unknown'))), /MediaPeer can't tell whether Radarr finished looking for better copies/);
   assert.match(text(screen('trash-done', 'quality', ended('not started'))), /Radarr's search for better copies of 81 movies didn't start, 1 min ago\. Search again/);
   assert.doesNotMatch(screen('trash-done', 'quality', ended('completed')), /data-a="trash-search"/);
@@ -195,8 +197,7 @@ test("5: a completed search from an earlier MediaPeer, which named no titles, pr
   const t = text(legacy);
   assert.match(t, /An earlier version of MediaPeer asked Radarr to search only for copies below your quality cutoff, which leaves out most reduced-quality copies\. Search again/);
   assert.match(legacy, /data-a="trash-search" data-which="radarr"/);
-  assert.doesNotMatch(t, /marked Lower quality|finished looking/);
-  assert.match(t, /Quiet Harbor \(2024\) From a low-quality release group · Radarr hasn't searched for a better copy of this yet/);
+  assert.doesNotMatch(t, /finished looking/);
 });
 
 test('step 2 names the titles each app is asked to search, and only apps with some; before the count, it counts first', () => {
@@ -233,17 +234,6 @@ test('11: a member in a group is not told the check is needed to share; they sta
   assert.match(text(screen('trash-gaps', 'sharing', (s) => (s.group.chose = true))), /The Quality check is needed before you start or join a group\./);
 });
 
-test('14: "Waiting for a better copy" only where a search can bring one; a true reason elsewhere', () => {
-  const t = text(screen('trash-done', 'quality'));
-  assert.match(t, /Quiet Harbor \(2024\) From a low-quality release group · Waiting for a better copy/);
-  assert.match(t, /Velvet Road \(2021\) A raw disc copy that does not play · Radarr keeps raw disc copies in a profile where you chose Keep, so it may not replace this/);
-  const off = text(screen('trash-done', 'quality', (s) => (s.view.quality.trash.check.notes = [{ which: 'radarr', profileId: 9, profile: 'Remux + WEB 1080p', kind: 'upgrades-off' }])));
-  assert.match(off, /Quiet Harbor \(2024\) From a low-quality release group · Upgrades are off in a Radarr profile, so Radarr may not replace this/);
-  const failed = text(screen('trash-done', 'quality', (s) => (s.view.quality.trash.searches.radarr = { id: 77, startedAt: '2026-12-11T17:58:00Z', status: 'failed', endedAt: '2026-12-11T17:59:00Z' })));
-  assert.match(failed, /Quiet Harbor \(2024\) From a low-quality release group · Radarr's search for better copies didn't finish/);
-  assert.doesNotMatch(failed, /Waiting for a better copy/);
-});
-
 test('S1: See exact changes says when a profile getting the x265 last resort holds anime', () => {
   const o = text(screen('trash-gaps', 'quality', (s) => (s.open.add('trash-exact'), (s.view.quality.trash.anime = ['sonarr:14']))));
   assert.match(o, /WEB-1080p \(Sonarr\) also holds anime; anime is often x265 and stays allowed, but Sonarr will prefer other copies when they exist\./);
@@ -258,10 +248,8 @@ test('S1: in a profile that refuses anything below zero, See exact changes says 
   assert.equal(o.match(/also holds anime/g)?.length, 1);
 });
 
-test('S2: before the titles were looked at, Sharing says nothing about them', () => {
-  const t = text(screen('trash-done', 'sharing', (s) => (s.view.quality.hidden = null)));
-  assert.doesNotMatch(t, /found no reduced-quality copies/);
-  assert.match(text(screen('trash-done', 'sharing', (s) => (s.view.quality.hidden = []))), /MediaPeer found no reduced-quality copies to hide\./);
+test('S2: Sharing says nothing of the Quality check once it is met', () => {
+  assert.doesNotMatch(text(screen('trash-done', 'sharing')), /Open Quality|reduced-quality/);
 });
 
 test('S5: Done shows only for the press that just ran: none without its result, never from the check alone', () => {
@@ -287,11 +275,79 @@ test('S6: an app Fix it only added formats to is named in the Adds line, and Don
   assert.doesNotMatch(only, /now choose/);
 });
 
-test("S8: Lower quality is promised only for the apps whose search completed, and a title they don't monitor gets its own reason", () => {
-  const both = text(screen('trash-done', 'quality', (s) => (s.view.quality.trash.searches.sonarr = { id: 78, startedAt: '2026-12-11T17:58:00Z', status: 'completed', endedAt: '2026-12-11T17:59:00Z', titles: 884 })));
-  assert.match(both, /When Radarr and Sonarr find nothing better for one of them, MediaPeer still shares it, marked Lower quality\./);
-  const unwatched = (s: any) => (s.view.quality.hidden[0] = { ...s.view.quality.hidden[0], why: "Radarr isn't monitoring it, so it won't look for a better copy." });
-  const t = text(screen('trash-done', 'quality', unwatched));
-  assert.match(t, /Digger \(2026\) Radarr isn't monitoring it, so it won't look for a better copy\. Share anyway/);
-  assert.doesNotMatch(t, /better copy\. · /);
+test('Home: Better copy now, one line a title, a show\'s episodes on one line, whose copy it is, and a saved copy said to be the earlier one', () => {
+  const t = text(screen('better', 'home'));
+  assert.match(t, /Better copy now These titles now stream in better quality\. Digger \(2026\) from Alex Paper Engine \(2019\) 3 episodes · from Riley Velvet Road \(2021\) from Alex · your saved copy is the earlier one/);
+  assert.doesNotMatch(text(screen('friends', 'home')), /Better copy now/);
+});
+
+// Long lists (owner, 2026-12-21; web/ui.js, longList): the first 50, a search box, and Show 50 more, on every tab.
+test('a long list shows 50, a search box and Show 50 more; it never draws thousands of rows; a short one draws whole', () => {
+  const many = (n: number) => (s: any) => {
+    s.view.kept = Array.from({ length: n }, (_, i) => ({ ...s.view.kept[0], itemKey: `movie:tmdb:${9000 + i}`, title: `Film ${i} (2001)` }));
+  };
+  const rows = (html: string) => html.match(/class="row kept"/g)?.length ?? 0;
+  const big = screen('copying', 'kept', many(19_000));
+  assert.equal(rows(big), 50);
+  assert.match(big, /data-list="kept"[^>]*placeholder="Search 19,000…"/);
+  assert.match(text(big), /Show 50 more 50 of 19,000/);
+  assert.equal(rows(screen('copying', 'kept', (s) => (many(19_000)(s), (s.lists.kept = { q: '', shown: 100 })))), 100, 'Show 50 more');
+  const found = screen('copying', 'kept', (s) => (many(19_000)(s), (s.lists.kept = { q: 'film 12345 (', shown: 50 })));
+  assert.equal(rows(found), 1, 'the search');
+  assert.doesNotMatch(found, /Show 50 more/);
+  assert.match(text(screen('copying', 'kept', (s) => (many(60)(s), (s.lists.kept = { q: 'nothing like it', shown: 50 })))), /Nothing here matches “nothing like it”/);
+  const small = screen('copying', 'kept', many(50));
+  assert.equal(rows(small), 50);
+  assert.doesNotMatch(small, /data-list=|Show 50 more/);
+});
+
+test('the Library shows 50 tiles at a time, with Show 50 more', () => {
+  const html = screen('friends-asks', 'library', (s) => (s.library = makeLibrary(120, 40)));
+  assert.equal(html.match(/class="post"/g)?.length, 50);
+  assert.match(text(html), /Show 50 more 50 of 120/);
+});
+
+test("a show's long season shows 50 episodes, with its own search and Show 50 more", () => {
+  const river = 'show:tvdb:300001';
+  const html = screen('episodes', 'kept', (s) => {
+    s.open.add(river);
+    s.view.otherEpisodes[river] = Array.from({ length: 300 }, (_, i) => ({ itemKey: `episode:tvdb:300001:4:${i + 1}`, season: 4, episode: i + 1, state: 'missing' }));
+  });
+  assert.equal(html.match(/data-list="eps:show:tvdb:300001:4"/g)?.length, 1);
+  assert.match(text(html), /Show 50 more 50 of 300/);
+});
+
+// Whether each member's Radarr and Sonarr keep upgrading (src/upgrading.ts; owner, 2026-12-21).
+test('Sharing shows each member Upgrading: on, or what is off in plain words', () => {
+  const t = text(screen('upgrading', 'sharing'));
+  assert.match(t, /Upgrading A copy tagged Lower quality is replaced when its owner's Radarr or Sonarr upgrades it\. MediaPeer only reads these settings, once a day\./);
+  assert.match(t, /You Upgrading: on/);
+  assert.match(t, /Alex Upgrades are off in Radarr's HD-1080p\. Radarr's RSS sync is off\. Upgrading: off/);
+  assert.match(t, /Riley Their MediaPeer doesn't say yet\. Not known/);
+  assert.equal(screen('full', 'sharing').includes('Upgrading'), false, 'not before it is known');
+});
+
+test("the Quality tab says whether your Radarr and Sonarr keep upgrading, or what is off", () => {
+  assert.match(text(screen('upgrading', 'quality')), /Your Radarr and Sonarr keep upgrading\. They replace the copy when a better one comes out, and the tag goes\./);
+  const off = text(screen('trash-upgrading-off', 'quality'));
+  assert.match(off, /Your Radarr and Sonarr won't replace every one\. Radarr monitors only 610 of 1,240 movies\. Radarr has no indexer with RSS on\./);
+  assert.match(off, /MediaPeer only reads these settings\. You change them in Radarr and Sonarr\./);
+  const none = text(screen('upgrading', 'sharing', (s) => (s.view.quality.upgrading.you = { at: '2026-12-21T08:00:00.000Z', apps: [] })));
+  assert.match(none, /You No Radarr or Sonarr, so nothing replaces a lower-quality copy\. Upgrading: off/);
+});
+
+// 4K (owner, 2026-12-21; src/ask1080.ts).
+test('Kept safe: a title only a friend has in 4K says 1080p on the way when Radarr was asked, else Streams only (4K)', () => {
+  const t = text(screen('kept-4k', 'kept'));
+  assert.match(t, /Dune Sea \(2024\) Until watched [^·]*· 1080p on the way\. Radarr is getting it\. Waiting/);
+  assert.match(t, /High Noon Atlas \(2023\) While hearted [^·]*· Streams only \(4K\) Un-heart/);
+  const failed = text(screen('kept-4k', 'kept', (s) => (s.view.kept[0].uhd = { state: 'failed', error: 'Radarr is not set up.' })));
+  assert.match(failed, /Streams only \(4K\)\. MediaPeer couldn't ask for 1080p: Radarr is not set up\./);
+});
+
+test('Settings: Save 4K copies to my box, off unless turned on, says what off does', () => {
+  const html = screen('full', 'settings');
+  assert.match(html, /<input[^>]*data-set="save\.save4k"(?![^>]*checked)[^>]*>/);
+  assert.match(text(html), /Save 4K copies to my box/);
+  assert.match(screen('full', 'settings', (s) => (s.view.saving.settings.save4k = true)), /<input[^>]*data-set="save\.save4k"[^>]*checked/);
 });

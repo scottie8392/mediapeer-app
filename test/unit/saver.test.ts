@@ -436,9 +436,9 @@ test('settings are checked at the door: unknown fields, wrong types and an unsaf
       assert.equal((await t.settings(body)).status, 400, JSON.stringify(body));
     }
     const access = { tailscaleOnly: false };
-    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body, { protect: { hearted: true, watching: true }, save: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false }, access }, 'the safe defaults, unchanged');
+    assert.deepEqual((await t.alex.call('GET', '/api/settings')).body, { protect: { hearted: true, watching: true }, save: { enabled: false, mode: 'save', limitBytes: 250e9, freeFloor: 0.15, handoff: true, fillGaps: false, save4k: false }, access }, 'the safe defaults, unchanged');
     const set = await t.settings({ save: { enabled: true, limitBytes: null, freeFloor: 0.2 }, protect: { watching: false } });
-    assert.deepEqual(set.body, { protect: { hearted: true, watching: false }, save: { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.2, handoff: true, fillGaps: false }, access });
+    assert.deepEqual(set.body, { protect: { hearted: true, watching: false }, save: { enabled: true, mode: 'save', limitBytes: null, freeFloor: 0.2, handoff: true, fillGaps: false, save4k: false }, access });
   } finally {
     await t.close();
   }

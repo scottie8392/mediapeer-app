@@ -1,5 +1,6 @@
 // Sharing and Settings, with Radarr and Sonarr set up from Settings.
 import { progressBlock, running } from './jobs.js';
+import { tourButton } from './tour.js';
 import { keepChoice, why } from './kept.js';
 import { connectAnother, friendsCard } from './friends.js';
 import { accountCard, groupCard } from './group.js';
@@ -28,10 +29,13 @@ export function sharing(s) {
     ? `<div class="card"><b>What your friends can see</b><p class="mut">Every friend sees the libraries ticked here.</p>${rows}</div>`
     : `<div class="card"><b>Your libraries ${esc(f)} sees</b>${rows}</div>`;
   return `<div class="scr"><h1>Sharing</h1><p class="sub">${several(v) ? 'Your friends, and what they can see from your server.' : `What ${esc(f)} can see from your server.`}</p><div class="cols"><div>
-  ${groupCard(s)}${v.group ? (v.friends.some((f) => !f.member) ? friendsCard(s) : '') : friendsCard(s) + connectAnother(s)}${libraries}</div>
+  ${tourCard('group', groupCard(s))}${v.group ? (v.friends.some((f) => !f.member) ? friendsCard(s) : '') : friendsCard(s) + connectAnother(s)}${libraries}</div>
   <div>${v.group ? '' : tailscaleCard(s)}<div class="card"><b>On your ${sv}</b><div class="row"><span class="grow">One hidden user for MediaPeer: it can't change or delete anything</span>${pill('ok', 'OK')}</div>
   <p class="mut">${several(v) ? `Your friends never sign in to your ${sv}. Their MediaPeers ask yours` : `${F} never signs in to your ${sv}. ${F}'s MediaPeer asks yours`}, and yours only shows the libraries ticked here.</p></div>${qualityNote(s)}</div></div></div>`;
 }
+
+// The tour (tour.js) lights up a card by its data-tour: here, the first card of one drawn elsewhere.
+const tourCard = (id, html) => html.replace('<div class="card"', `<div class="card" data-tour="${id}"`);
 
 // The libraries picked on Settings for the friend's titles; the ones they are in until a pick changes.
 export function placePicks(s) {
@@ -85,7 +89,7 @@ export function settings(s) {
   const saved = why(s, 'saved', 'Saved by you', `Titles you save in ${fs} library stay on your server for good, even if ${several(v) ? 'they delete them or go offline' : `${f} deletes them or goes offline`}. To let one go, use Stream instead on Kept safe.`);
   const whoseWhy = why(s, 'who', 'Whose count', "Only what the people ticked heart or watch is kept, so a family binge doesn't fill your drive.");
 
-  const keep = `<div class="card"><h2>Keep safe</h2>
+  const keep = `<div class="card" data-tour="keep"><h2>Keep safe</h2>
   ${row('set-hearted', named('Hearted', 'until un-hearted'), check('set-hearted', 'protect.hearted', p.hearted), why(s, 'hearted', 'Hearted', `Kept until you un-heart it. ${again}`), { before: true })}
   ${row('set-watching', named('Watching', 'until watched'), check('set-watching', 'protect.watching', p.watching), why(s, 'watching', 'Watching', `Kept until you finish it, or until it goes 30 days without playing. ${again} To let one go sooner, use Stream instead on Kept safe.`), { before: true })}
   <div class="row set"><span class="tick" aria-hidden="true">✓</span><span class="grow">${named('Saved by you', 'for good')}${saved.button}</span>${saved.text}</div>
@@ -97,7 +101,7 @@ export function settings(s) {
   const floorText = (x) => (disk ? `${pct(x)} (${bytes(x * disk.size)})` : pct(x));
   const anyArr = Object.keys(ARR_NAMES).some((id) => arrOn(v, id));
   const legend = why(s, 'legend', 'Used, Copies and Empty', 'Used is everything else on your drive. Copies are the titles MediaPeer saved for you. Empty is free space; the striped end of it is always kept empty.');
-  const room = `<div class="card"><h2>Drive space</h2>
+  const room = `<div class="card" data-tour="room"><h2>Drive space</h2>
   ${measured(v.saving) ? diskPicture(v, true, legend) : `<p class="can">${canSave(v)}</p>`}
   ${limitRow(s)}
   ${row('set-floor', '<b>Keep empty</b>', select('set-floor', 'save.freeFloor', save.freeFloor, floors.map((x) => [x, floorText(x)])), why(s, 'floor', 'Keep empty', 'MediaPeer never fills your drive past this, so your own downloads always have room. Unraid calls this Minimum free space.'))}
@@ -125,10 +129,10 @@ export function settings(s) {
   ${formError(s.accessError)}
   </div>`;
 
-  const replayCard = `<div class="card"><h2>Setup</h2><p class="mut">MediaPeer walks you through the first-run steps again. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button.</p><div class="btns"><a class="btn" href="#setup">Walk through setup again</a></div></div>`;
+  const replayCard = `<div class="card" data-tour="setup"><h2>Setup</h2><p class="mut">MediaPeer walks you through the first-run steps again, then shows you around the tabs. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button.</p><div class="btns"><a class="btn" href="#setup">Walk through setup again</a>${tourButton(s)}</div></div>`;
 
   return `<div class="scr"><h1>Settings</h1>
-  <div class="cols"><div>${keep}${undoCard(s)}${replayCard}</div><div>${room}${placeCard(s)}${accountCard(s)}${access}</div></div></div>`;
+  <div class="cols"><div>${keep}${undoCard(s)}${replayCard}</div><div>${room}${tourCard('place', placeCard(s))}${accountCard(s)}${access}</div></div></div>`;
 }
 
 // The titles your group holds twice or more (GET /api/duplicates), at the end of Drive space once it has loaded, and

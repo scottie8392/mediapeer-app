@@ -65,7 +65,7 @@ export function sameLogin(a: string, b: string): boolean {
 // GroupApiError that says what to do for anything else. All of it within ms.
 export async function checkAccount(base: string, apiToken: string, email: string | undefined, ms = TIMEOUT_MS): Promise<{ login: string | null }> {
   const token = apiToken.trim();
-  if (!/^tskey-api-\S+$/.test(token)) throw new GroupApiError('That is not an access token. It starts with tskey-api-. In Tailscale, under Settings → Keys, press Generate access token, then Copy.');
+  if (!/^tskey-api-\S+$/.test(token)) throw new GroupApiError('That is not an access token. It starts with tskey-api-. In Tailscale, under Settings → Keys, press Generate API access token…, then Copy.');
   const signal = AbortSignal.timeout(ms);
   // If-Match "ts-default" can't tell a new group account from a person's own tailnet whose rules were never changed.
   // Its devices can: writing the group's rules there would cut those devices off from each other.

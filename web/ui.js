@@ -38,6 +38,9 @@ export function serverLabel(s) {
 // The friends, in the order they were connected (GET /api/view). A name is shown capitalized, whatever case the friend's
 // MediaPeer reports it in.
 export const friendsOf = (view) => view?.friends ?? [];
+// A friend connected by code while this MediaPeer is in a group they haven't joined: the link you shared went with the
+// move to the group's network, so they are waiting to join, not offline (group.js outsideRow).
+export const outsideGroup = (view, f) => Boolean(view?.group && !view.group.arriving && !f.member);
 export const several = (view) => friendsOf(view).length > 1;
 export const nameOf = (friend) => cap(friend.name);
 // The friends as one sentence names them: the one friend, "your friends" for several, "your friend" before the first.
@@ -85,8 +88,15 @@ export const ARR_NAMES = { radarr: 'Radarr', sonarr: 'Sonarr' };
 export const arrOn = (v, id) => v.arr[id].state === 'set-up';
 
 // One friend by name; several as how many the last sync reached, such as "2 of 3 friends online".
+// Friends not in your group yet are counted apart: they are not offline.
 export function friendPill(view, short = false) {
-  const friends = friendsOf(view);
+  const all = friendsOf(view);
+  const friends = all.filter((f) => !outsideGroup(view, f));
+  const outside = all.length - friends.length;
+  if (!friends.length && outside) {
+    const [f] = all;
+    return pill('warn', outside === 1 ? (short ? `${nameOf(f)} not in yet` : `${nameOf(f)} hasn't joined your group yet`) : `${fmt(outside)} friends not in your group yet`, true);
+  }
   if (!friends.length) return view.invite ? pill('warn', 'Waiting for your friend', true) : '';
   if (friends.length === 1) {
     const [f] = friends;

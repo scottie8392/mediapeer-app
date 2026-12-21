@@ -10,6 +10,7 @@ import { filterTitles, libraryResults, seasonDialog } from '../../web/library.js
 import { initialState, navFor, needsPoll, PAGE, pollEvery, renderError, renderMain, renderSide, renderTabs, routeOf } from '../../web/render.js';
 import { placePicks } from '../../web/settings.js';
 import { phaseOf } from '../../web/setup.js';
+import { startKey } from '../../web/group.js';
 import { ALEX, alex, arriving as arrivingGroup, RILEY, detailsFor, episodes, FRIEND, keptMovie, LIBRARIES, makeLibrary, NOT_SET_UP, RADARR, STATES, streams, TS_LINK, TS_RUNNING, withRoom } from './fixture.ts';
 import { ACCESS_CONTROLS, MACHINES } from '../../web/tailscale.js';
 import { linkProblem } from '../../src/link.ts';
@@ -970,7 +971,7 @@ describe('round 5: Settings down to what matters, each fact said once', () => {
       [
         'Send feedback Alex online Home Alex\'s Kept Sharing Settings Settings',
         `Keep safe Hearted · until un-hearted ? Watching · until watched ? ✓ Saved by you · for good ? Whose count ? Sam Admin Riley ${CHOICE}`,
-        "Setup MediaPeer walks you through the first-run steps again. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button. Walk through setup again",
+        "Setup MediaPeer walks you through the first-run steps again, then shows you around the tabs. Steps you finished show what you chose. MediaPeer changes nothing unless you press a step's own button. Walk through setup again Show me around",
         'Drive space Used 126.6 TB Copies 42.9 GB Empty 31.4 TB ? Can still save 207.1 GB Limit for copies ? 250 GB Keep empty ? 15% (23.7 TB) Hand kept copies to Radarr/Sonarr ? Radarr: set up › Sonarr: not set up › Fill gaps with Sonarr ?',
         "Where titles show Alex's movies in Movies Alex's shows in Shows Move Take titles out…",
         'Login and access Logged in as Sam Change password Log out Only over Tailscale ? Send feedback',
@@ -2020,17 +2021,29 @@ describe('a group (docs/groups.md)', () => {
 
     const empty = start({});
     const words = text(empty);
-    assert.match(words, /type the group's name, not yours: First name MediaPeer Copy Last name Group Copy When Google asks for an address, choose Create your own Gmail address and type: Address (\S+)\.mediapeer\.group Copy If it is taken, Google offers another\. Type the address you ended up with here\. The group's Gmail address Its password/);
+    assert.match(words, /type the group's name, not yours: First name MediaPeer Copy Last name Group Copy When Google asks for an address, choose Create your own Gmail address and type: Address (\S+)\.mediapeer\.group@gmail\.com Copy If it is taken, Google offers another\. Type the address Google gave you here\. The group's Gmail address Its password/);
+    assert.match(empty, /data-a="copy" data-text="\S+\.mediapeer\.group@gmail\.com">Copy/, 'Copy gives the whole address, as Google takes it');
+    // Step 2: after Sign up with Google, Tailscale asks to add a device; the group's account has none.
+    assert.match(words, /Choose Sign up with Google and pick the account you just made\. Tailscale then asks you to Add your first device ?\. Don't add one: this account is only for the group\. Go straight to step 3 and press Open Tailscale keys ?\./);
+    // Step 3: Tailscale's own button and the two things its form asks, and why there is nothing to renew.
+    assert.match(words, /Press Generate API access token… ?, and Tailscale asks for two things\. Type these: Description MediaPeer Copy Expiration 1 day Press Generate ?, then Copy ?, and paste the token here\. MediaPeer uses it once, to make the group's own key, which doesn't expire\. So there is nothing to renew\./);
+    assert.match(empty, /data-a="copy" data-text="MediaPeer">Copy/);
     assert.ok(empty.indexOf('id="g-email"') < empty.indexOf('Sign up to Tailscale with it'), "the group's email is in step 1");
     assert.ok(empty.indexOf('id="g-pass"') < empty.indexOf('Sign up to Tailscale with it'), 'its password too');
     assert.ok(empty.indexOf('id="g-token"') > empty.indexOf('Make an access token') && empty.indexOf('id="g-token"') < empty.indexOf('Start the group'), 'the token is in step 3');
     assert.equal((empty.match(/data-form="group-start"/g) ?? []).length, 1, 'one form, one Start');
     assert.deepEqual([done(empty), startOn(empty)], [[false, false, false], false]);
 
-    assert.match(text(start({ email: 'sam.mediapeer.group' })), /Type the whole address, such as/);
+    assert.match(text(start({ email: 'sam@' })), /Type the whole address, such as \S+\.mediapeer\.group@gmail\.com\./);
     const google = start({ email: EMAIL, password: 'pw' });
     assert.deepEqual([done(google), startOn(google)], [[true, false, false], false], 'step 1 needs a whole address and a password');
-    assert.match(text(google), /Address and password in\. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale\./);
+    assert.match(text(google), /sam\.mediapeer\.group@gmail\.com and its password are in\. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale\./);
+    // What Google gave them, however it is typed: another address it offered, or the Gmail name alone.
+    assert.match(text(start({ email: '  Sam.MediaPeer.Group2@gmail.com ', password: 'pw' })), /Sam\.MediaPeer\.Group2@gmail\.com and its password are in\./);
+    const bare = start({ email: 'sam.mediapeer.group7', password: 'pw' });
+    assert.deepEqual(done(bare), [true, false, false], 'a Gmail name alone is that name at gmail.com');
+    assert.match(text(bare), /sam\.mediapeer\.group7@gmail\.com and its password are in\./);
+    assert.equal(startKey({ token: TOKEN, email: 'sam.mediapeer.group7' } as never), key('sam.mediapeer.group7@gmail.com'), 'the token is checked against that whole address');
     assert.deepEqual(done(start({ email: EMAIL })), [false, false, false], 'no password, no check');
 
     const checking = start({ email: EMAIL, password: 'pw', token: TOKEN, check: { for: key(EMAIL), state: 'checking' } });

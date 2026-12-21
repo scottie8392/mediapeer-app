@@ -1,11 +1,12 @@
 // Sharing's Friends card (docs/several-friends.md, "The page"): each friend with their link, Check now and Remove…;
 // removing one asks first and says what goes; and Connect another friend, which makes or takes a code as setup does.
+import { outsideRow } from './group.js';
 import { codeOut } from './home.js';
 import { progressBlock, running } from './jobs.js';
 import { linkRow } from './link.js';
 import { joinForm, roleChoice } from './setup.js';
 import { twoWayShare } from './tailscale.js';
-import { busyBtn, esc, fmt, nameOf, plural, serverLabel, several, until } from './ui.js';
+import { busyBtn, esc, fmt, nameOf, outsideGroup, plural, serverLabel, several, until } from './ui.js';
 
 // What a friend gives: with several, the titles only they give, which are the ones that would leave with them.
 function gives(view, friend) {
@@ -23,7 +24,7 @@ export function friendsCard(s) {
     const asked = s.removal?.id === friend.id;
     const remove = asked ? '' : `<button class="btn slim" data-a="remove-ask" data-friend="${esc(friend.id)}"${removing || s.busy ? ' disabled' : ''}>Remove…</button>`;
     const label = `<b>${esc(nameOf(friend))}</b><span class="mut">${gives(v, friend)}</span>`;
-    return linkRow(s, friend, { label, more: remove }) + (asked ? removalConfirm(s, friend) : '');
+    return (outsideGroup(v, friend) ? outsideRow(s, friend, remove) : linkRow(s, friend, { label, more: remove })) + (asked ? removalConfirm(s, friend) : '');
   });
   const left = v.invite && until(v.invite.expiresAt, s.now);
   const out = left && !s.open.has('connect') ? `<p class="mut">A code for a new friend is out. It works once and expires ${left}.</p>` : '';

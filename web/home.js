@@ -1,12 +1,12 @@
 // Home.
 import { foldersFound, foldersRow, foldersTrouble } from './folders.js';
-import { groupCard, groupNews } from './group.js';
+import { groupCard, groupNews, outsideRow } from './group.js';
 import { progressBlock, running } from './jobs.js';
 import { isSaved, keptGroups, keptRow, runLine, showLine } from './kept.js';
 import { friendCheck, linkRow } from './link.js';
 import { qualityLine } from './quality.js';
 import { tailscaleRow, twoWayShare, unreachableHelp } from './tailscale.js';
-import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, measured, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
+import { ARR_NAMES, arrOn, busyBtn, bytes, cap, day, esc, fmt, friendName, friendPill, measured, outsideGroup, pill, plural, serverLabel, several, until, whoseHtml } from './ui.js';
 
 const ASK_DAYS = 7;
 const REASON = { hearted: 'Hearted', watching: 'Being watched' };
@@ -66,8 +66,8 @@ function healthCard(s, problems) {
     tailscaleRow(v),
   ].filter(Boolean);
   const now = counting ? progressBlock(s, 'sync', syncing, asked) : '';
-  const trouble = problems.length && !asked ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s, v.friends.filter((friend) => friend.online === false && !friendCheck(s, friend.id)?.result))}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
-  return `<div class="card"><h2>Health</h2>${v.friends.map((friend) => linkRow(s, friend)).join('')}${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${now}${foldersTrouble(s)}${trouble}</div>`;
+  const trouble = problems.length && !asked ? `<div class="badbox">${problems.map((p) => `<span>${esc(p)}</span>`).join('')}${unreachableHelp(s, v.friends.filter((friend) => friend.online === false && !outsideGroup(v, friend) && !friendCheck(s, friend.id)?.result))}${busyBtn(s, 'recheck', 'Sync now', 'Syncing…', 'data-a="recheck"', 'btn')}</div>` : '';
+  return `<div class="card"><h2>Health</h2>${v.friends.map((friend) => (outsideGroup(v, friend) ? outsideRow(s, friend) : linkRow(s, friend))).join('')}${rows.map(([label, value]) => `<div class="row"><span class="grow">${label}</span>${value}</div>`).join('')}${now}${foldersTrouble(s)}${trouble}</div>`;
 }
 
 function diskPill(v) {

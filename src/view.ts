@@ -3,7 +3,7 @@ import type { Job, JobKind, Progress } from './jobs.ts';
 import type { ArrServer, ArrSettings } from './arr.ts';
 import { titleOf } from './asks.ts';
 import type { Access } from './auth.ts';
-import type { Ask, Catalog, CopyKind, DryRun, Fill, Friend, FriendId, KeptBecause, Movie, PointerPlan, ProtectSettings, Reason, Removed, RemovedWhy, SaveRecord, SaveSettings, SaveStatus, ServerKind, Show, SyncResult, WriteMode } from './domain.ts';
+import type { Ask, Catalog, CopyKind, DryRun, Fill, Friend, FriendId, GroupInvited, KeptBecause, Movie, PointerPlan, ProtectSettings, Reason, Removed, RemovedWhy, SaveRecord, SaveSettings, SaveStatus, ServerKind, Show, SyncResult, WriteMode } from './domain.ts';
 import { episodeOf, episodeSources, otherEpisodes, streamsFrom } from './episodes.ts';
 import type { OtherEpisode } from './episodes.ts';
 import type { FolderStatus } from './folders.ts';
@@ -65,7 +65,8 @@ export type View = {
 };
 
 // member: the friend is in this MediaPeer's group; the group card on Sharing shows them, not the Friends card.
-export type FriendView = { id: FriendId; name: string; online: boolean | null; titles: TitleCounts; member?: boolean };
+// invited: in a group, a friend connected by code who hasn't joined it yet, and the invite they were sent (domain.ts).
+export type FriendView = { id: FriendId; name: string; online: boolean | null; titles: TitleCounts; member?: boolean; invited?: GroupInvited };
 export type TitleCounts = { movies: number; shows: number; episodes: number };
 
 // Signed in, the node also says the port the friend calls it on, for the access rule the page offers.
@@ -141,7 +142,9 @@ export type LibShow = {
 type Stored = Pick<State, 'setup' | 'friends' | 'invites' | 'lastSync' | 'writeMode' | 'dryRun' | 'saveSettings' | 'protectSettings' | 'protectedTitles'>;
 // own: your server's catalog at the last sync. copies: what the saver is doing, from its memory. removed: the copies
 // gone back to streaming lately (store.removed). fills: what Sonarr was asked about missing episodes (store.fills).
-export type ViewSource = Stored & { name: string; own?: Catalog; removed?: Removed[]; fills?: Fill[]; played?: string[]; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; endedJobs?: Job[]; syncing?: Progress | null; copies?: SaverReport };
+// waiting: friends whose failure to answer is no problem, as a friend connected by code is while this MediaPeer is in a
+// group they haven't joined.
+export type ViewSource = Stored & { name: string; waiting?: FriendId[]; own?: Catalog; removed?: Removed[]; fills?: Fill[]; played?: string[]; saves: SaveRecord[]; asks: Ask[]; folders: FolderStatus; folderSet: boolean; disk?: Disk; arr: ArrSettings; access: Access; tailscale: TailscaleView; jobs?: View['jobs']; endedJobs?: Job[]; syncing?: Progress | null; copies?: SaverReport };
 
 export function buildView(src: ViewSource): View {
   const { setup, lastSync, writeMode, dryRun } = src;
@@ -159,7 +162,7 @@ export function buildView(src: ViewSource): View {
     server: setup.state === 'linked' ? { state: 'linked', kind: setup.kind, url: setup.url, sharedLibraryIds: setup.sharedLibraryIds } : { state: 'needs-server' },
     friends,
     invite,
-    lastSync: lastSync ? { at: lastSync.at, ok: problems(lastSync).length === 0, problems: problems(lastSync) } : null,
+    lastSync: lastSync ? { at: lastSync.at, ok: problems(lastSync, src.waiting).length === 0, problems: problems(lastSync, src.waiting) } : null,
     titles: {
       writing: writeMode.state === 'writing',
       ...(writeMode.state === 'writing' && { movieLibraryId: writeMode.movieLibraryId, tvLibraryId: writeMode.tvLibraryId }),
@@ -197,14 +200,15 @@ export const friendOnline = (r: SyncResult | undefined, id: FriendId): boolean |
 // Each friend as the page and GET /api/friends show them, with the titles only they give of those shown.
 export function friendViews(friends: Friend[], lastSync: SyncResult | undefined, shown: PointerPlan[]): FriendView[] {
   const only = (id: FriendId) => titleCounts(shown.filter((p) => p.sources.length === 1 && p.sources[0]!.friend === id));
-  return friends.map((f) => ({ id: f.id, name: f.name, online: friendOnline(lastSync, f.id), titles: only(f.id), member: f.member !== undefined }));
+  return friends.map((f) => ({ id: f.id, name: f.name, online: friendOnline(lastSync, f.id), titles: only(f.id), member: f.member !== undefined, ...(!f.member && f.invited && { invited: f.invited }) }));
 }
 
-// Plain sentences for what went wrong. Not linked and not paired are states the page shows elsewhere, not problems.
-export function problems(r: SyncResult): string[] {
+// Plain sentences for what went wrong. Not linked and not paired are states the page shows elsewhere, not problems;
+// nor is a friend in waiting not answering.
+export function problems(r: SyncResult, waiting: FriendId[] = []): string[] {
   const out: string[] = [];
   if (!r.own.ok && r.own.error !== NOT_LINKED) out.push(r.own.error);
-  for (const answer of Object.values(r.friends)) if (!answer.ok) out.push(answer.error);
+  for (const [id, answer] of Object.entries(r.friends)) if (!answer.ok && !waiting.includes(id as FriendId)) out.push(answer.error);
   if (r.carry && !r.carry.ok) out.push(r.carry.error);
   if (r.handoff?.failed) out.push(`${plural(r.handoff.failed, 'saved copy', 'saved copies')} not handed to Radarr or Sonarr yet; MediaPeer tries again.`);
   if (r.pointers && !r.pointers.ok) out.push(r.pointers.error);

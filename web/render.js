@@ -44,6 +44,10 @@ export function initialState() {
     replay: 0,
     // Its testing box's confirm on screen: 'login' or 'quality' (replay.js), or null.
     replayAsk: null,
+    // The tour after it (tour.js): the stop on screen, or null; and the stop a skipped tour resumes at, kept in this
+    // browser (app.js), or null.
+    tour: null,
+    tourLeft: null,
     confirmUnhook: false,
     welcome: false,
     busy: null,

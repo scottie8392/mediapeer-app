@@ -152,7 +152,13 @@ export type Setup =
 // name and address, and takes the friend away when they leave or are removed.
 export type FriendId = string & { readonly brand: 'FriendId' };
 export type MemberId = string & { readonly brand: 'MemberId' };
-export type Friend = { id: FriendId; name: string; url: string; outboundToken: string; inboundTokenHash: string; pairedAt: string; member?: MemberId };
+// invited: this MediaPeer's invite to a friend connected by code, to join its group, while they are not in it yet
+// (groupRun.ts).
+export type Friend = { id: FriendId; name: string; url: string; outboundToken: string; inboundTokenHash: string; pairedAt: string; member?: MemberId; invited?: GroupInvited };
+
+// An invite to a friend connected by code: an offer their MediaPeer took over the link you had, or a code made for them
+// to text, each working until expiresAt; or an offer their MediaPeer did not take (off, or too old to know groups).
+export type GroupInvited = { sent: 'offer' | 'code'; expiresAt: string } | { sent: 'failed'; at: string };
 
 const FRIEND_ID = /^[0-9a-f]{8}$/;
 export const parseFriendId = (v: unknown): FriendId | undefined => (typeof v === 'string' && FRIEND_ID.test(v) ? (v as FriendId) : undefined);

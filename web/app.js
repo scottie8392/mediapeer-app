@@ -8,8 +8,9 @@ import { running } from './jobs.js';
 import { phaseOf, pickedLibraries, READY, stepIn } from './setup.js';
 import { posterLoader } from './posters.js';
 import { replayMove } from './replay.js';
+import { tourCaption, tourIndex, tourRoute, tourStops, tourTarget } from './tour.js';
 import { shownOf } from './quality.js';
-import { ARR_NAMES, friendName, nameOf, posterImg, posterMark, serverLabel } from './ui.js';
+import { ARR_NAMES, friendName, nameOf, outsideGroup, posterImg, posterMark, serverLabel } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const s = initialState();
@@ -87,9 +88,75 @@ function render() {
     $(focusId).focus({ preventScroll: true });
     if (caret) $(focusId).setSelectionRange?.(...caret);
   }
+  paintTour();
   watchMore();
   watchPosters();
   load();
+}
+
+// The tour (tour.js): light up the stop's card on its tab and show its caption, a manual popover outside #view, so a
+// redraw of the page leaves the caption, and the focus in it, alone. A new stop scrolls its card to the middle (after
+// a tab change has put the page back at its top) and gives Next the focus.
+let tourShown = null;
+function paintTour() {
+  const box = $('tour');
+  const route = tourRoute(s);
+  // Its tab is opening: the hashchange draws the stop, so the caption stays meanwhile and is said once.
+  if (s.tour !== null && route && s.route !== route) return;
+  const target = route ? document.querySelector(`[data-tour="${tourTarget(s)}"]`) : null;
+  // A stop whose card isn't on the page (no longer this MediaPeer's, or another screen): the tour stops, resumable.
+  if (s.tour !== null && !target) tourStop();
+  for (const el of document.querySelectorAll('.tour-on')) if (el !== target) el.classList.remove('tour-on');
+  if (!target) {
+    // Done, Skip or Esc with the focus in the caption: it goes back to the page, not to nowhere.
+    if (box.contains(document.activeElement)) $('view').focus({ preventScroll: true });
+    if (box.matches(':popover-open')) box.hidePopover();
+    tourShown = null;
+    delete box.dataset.stop;
+    return;
+  }
+  target.classList.add('tour-on');
+  const html = tourCaption(s);
+  if (html === tourShown) return;
+  const fresh = box.dataset.stop !== s.tour;
+  const had = box.contains(document.activeElement);
+  box.innerHTML = html;
+  tourShown = html;
+  box.dataset.stop = s.tour;
+  if (!box.matches(':popover-open')) box.showPopover();
+  if (fresh || had) $('tour-go')?.focus({ preventScroll: true });
+  if (fresh) requestAnimationFrame(() => document.querySelector('.tour-on')?.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));
+}
+
+// Where a skipped tour picks up, kept in this browser so Settings can offer Resume the tour.
+const TOUR_KEY = 'mediapeer-tour';
+function keepTourLeft(at) {
+  s.tourLeft = at;
+  try {
+    if (at === null) localStorage.removeItem(TOUR_KEY);
+    else localStorage.setItem(TOUR_KEY, String(at));
+  } catch {
+    // A browser that keeps nothing: Resume shows until the page is reloaded.
+  }
+}
+try {
+  s.tourLeft = localStorage.getItem(TOUR_KEY);
+} catch {
+  // As above.
+}
+
+// To a stop, by its place in the tour: its tab opens (the hashchange draws it), or the page redraws on the same tab.
+function tourTo(i) {
+  const stops = tourStops(s);
+  s.tour = stops[Math.max(0, Math.min(i, stops.length - 1))].id;
+  const route = tourRoute(s);
+  if (route && s.route !== route) location.hash = `#${route}`;
+}
+// Skip the tour, Esc, or leaving the stop's tab: the tour stops, and Settings offers to resume it there.
+function tourStop() {
+  if (s.tour === null) return;
+  keepTourLeft(s.tour);
+  s.tour = null;
 }
 
 function renderResults() {
@@ -196,7 +263,7 @@ function load() {
     findArrs();
   }
   // Home says why a friend can't be reached, not only that the last sync could not: each checked once a visit.
-  if (phase === 'app' && s.route === 'home') for (const f of s.view.friends) if (f.online === false && !s.links[f.id]) checkLink(f.id);
+  if (phase === 'app' && s.route === 'home') for (const f of s.view.friends) if (f.online === false && !outsideGroup(s.view, f) && !s.links[f.id]) checkLink(f.id);
   if (phase === 'server' && s.wiz.step === 1 && !s.wiz.found && !s.wiz.finding) findServer();
   // The Quality check reads Radarr and Sonarr once when nothing has yet.
   const trash = s.view.quality?.trash;
@@ -564,9 +631,20 @@ const groupActions = {
   'replay-next': () => replayMove(s, s.replay + 1),
   'replay-back': () => replayMove(s, s.replay - 1),
   'replay-go': (el) => replayMove(s, el.dataset.step),
-  'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: groupEmail(s.group), password: s.group.password }, 'Your group is ready. MediaPeer forgot the access token: you can delete it in Tailscale.'),
-  'group-invite': () => groupCall('group-invite', async () => (s.group.invite = await api('api/group/invite', {}))),
-  'group-invite-close': () => (s.group.invite = null),
+  'group-start': () => groupJob('group-start', 'api/group/start', { token: s.group.token.trim(), email: groupEmail(s.group), password: s.group.password }, 'Your group is ready. MediaPeer is done with the access token, and forgot it.'),
+  'group-invite': () => ((s.group.inviteFor = null), groupCall('group-invite', async () => (s.group.invite = await api('api/group/invite', {})))),
+  'group-invite-close': () => Object.assign(s.group, { invite: null, inviteFor: null }),
+  'tour-start': (el) => tourTo(Math.max(0, tourIndex(s, el.dataset.stop))),
+  'tour-next': () => tourTo(tourIndex(s) + 1),
+  'tour-back': () => tourTo(tourIndex(s) - 1),
+  'tour-skip': () => tourStop(),
+  'tour-done': () => ((s.tour = null), keepTourLeft(null)),
+  // An invite for a friend connected by code who isn't in the group yet: their row says they are invited.
+  'group-invite-for': (el) => {
+    const id = el.dataset.friend;
+    s.group.inviteFor = id;
+    return groupCall(`group-invite:${id}`, async () => (s.group.invite = { ...(await api('api/group/invite', { for: id })), for: id }));
+  },
   'group-remove-ask': async (el) => {
     const id = el.dataset.member;
     const asked = (s.group.removal = { id, counts: null });
@@ -977,6 +1055,13 @@ document.addEventListener('click', (e) => {
   if (!(done instanceof Promise) && !RERENDERS_ITSELF.has(a)) render();
 });
 
+// Esc skips the tour, unless a dialog is open, whose own Esc closes it.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || s.tour === null || document.querySelector('dialog[open]')) return;
+  tourStop();
+  render();
+});
+
 document.addEventListener('submit', (e) => {
   const form = e.target.closest('[data-form]');
   if (!form) return;
@@ -1132,6 +1217,7 @@ $('release').addEventListener('close', () => {
 window.addEventListener('hashchange', () => {
   if (!s.view) return;
   s.route = routeOf(s.view, location.hash);
+  if (s.tour !== null && s.route !== tourRoute(s)) tourStop();
   // Walk through setup again starts at its first step each time it is opened.
   if (s.route === 'setup') [s.replay, s.replayAsk] = [0, null];
   s.error = null;

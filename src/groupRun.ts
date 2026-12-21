@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { isRecord } from './domain.ts';
-import type { Friend, FriendId, Invite, MemberId, SyncResult } from './domain.ts';
+import type { Friend, FriendId, GroupInvited, Invite, MemberId, SyncResult } from './domain.ts';
 import {
   decodeGroupCode,
   encodeGroupCode,
@@ -10,6 +10,9 @@ import {
   newIdentity,
   newJoinSecret,
   openFrom,
+  pairMark,
+  pairProof,
+  samePairProof,
   parseEvents,
   parseMember,
   rosterOf,
@@ -26,7 +29,7 @@ import { BadRequest, NotFound } from './http.ts';
 import type { Config, Handler, Loop } from './http.ts';
 import { NotReady } from './hookup.ts';
 import type { Report } from './jobs.ts';
-import { CODE_TTL_MS, callingFriend, liveInvites } from './pairing.ts';
+import { CODE_TTL_MS, callingFriend, liveInvites, sha256 } from './pairing.ts';
 import { friendFetch, peerFetch } from './peerClient.ts';
 import type { Store } from './store.ts';
 import type { Tailscale, TailscaleState } from './tailscale.ts';
@@ -95,8 +98,12 @@ function locked<T>(store: Store, work: () => T | Promise<T>): Promise<T> {
 
 // The group, with the friends it gives, put in one step: a friend who left or was removed goes, with their catalog,
 // and the next sync takes their titles out.
+// A friend's invite (Friend.invited) is to the group it was made in: leaving it, or joining another, drops them all.
 function apply(store: Store, group: Group | null, values: Parameters<Store['put']>[0] = {}): void {
-  const { friends, dropped } = friendsWithGroup(values.friends ?? store.get('friends'), group ?? undefined);
+  const had = store.get('group');
+  const same = Boolean(group && had && rosterOf(had.events)?.id === rosterOf(group.events)?.id);
+  const given = values.friends ?? store.get('friends');
+  const { friends, dropped } = friendsWithGroup(same ? given : given.map(withoutInvite), group ?? undefined);
   store.put({ ...values, group, friends });
   for (const id of dropped) store.putFriendCatalog(id, undefined);
 }
@@ -215,7 +222,9 @@ async function tellAll(deps: Deps, group: Group): Promise<void> {
 
 // --- Invites ---
 
-function makeInvite(group: Group, roster: Roster, me: Member | undefined, key: string, port: number, name: string): { code: string; invite: Invite } {
+// pairs: the friends connected by code this invite is for (pairMark), so whichever of them joins with it keeps their
+// id, tokens and titles here, as one joining from an offer does.
+function makeInvite(group: Group, roster: Roster, me: Member | undefined, key: string, port: number, name: string, pairs: Friend[]): { code: string; invite: Invite } {
   const secret = newJoinSecret();
   const code: GroupCode = {
     key,
@@ -228,17 +237,33 @@ function makeInvite(group: Group, roster: Roster, me: Member | undefined, key: s
     by: name,
     members: roster.members.map((m) => m.name),
   };
+  if (pairs.length > 0) code.pairs = pairs.map((f) => pairMark(f.inboundTokenHash, code));
   return { code: encodeGroupCode(code), invite: { secretHash: secretHash(secret), expiresAt: new Date(Date.now() + CODE_TTL_MS).toISOString() } };
 }
 
-export async function invite(deps: Deps): Promise<{ code: string; expiresAt: string }> {
+const byCode = (friends: Friend[]) => friends.filter((f) => !f.member);
+// A friend who joined has no invite out any more.
+const withoutInvite = ({ invited: _, ...f }: Friend): Friend => f;
+
+// An invite to text. forFriend: a friend connected by code it is made for, whose row then says they are invited until
+// it expires.
+export async function invite(deps: Deps, forFriend?: FriendId): Promise<{ code: string; expiresAt: string }> {
   const { group, roster } = inGroup(deps.store);
   if (!roster.secret) throw new NotReady("This MediaPeer does not have the group's key yet. It gets it at the next sync with another member.");
+  if (forFriend && !byCode(deps.store.get('friends')).some((f) => f.id === forFriend)) throw new NotFound('No friend connected by code with that id. GET /api/view lists them under friends.');
   const me = roster.members.find((m) => m.id === group.me.id);
   const key = await mintKey(apiBase(deps.config), roster.secret);
-  const { code, invite } = makeInvite(group, roster, me, key, deps.config.peerPort, deps.config.name);
+  // One for a friend names only them; one for anyone names every friend connected by code, any of whom may use it.
+  const friends = byCode(deps.store.get('friends'));
+  const { code, invite } = makeInvite(group, roster, me, key, deps.config.peerPort, deps.config.name, forFriend ? friends.filter((f) => f.id === forFriend) : friends);
   deps.store.put({ groupInvites: [...liveInvites(deps.store.get('groupInvites'), new Date()), invite] });
+  if (forFriend) await locked(deps.store, () => invited(deps.store, new Map([[forFriend, { sent: 'code', expiresAt: invite.expiresAt }]])));
   return { code, expiresAt: invite.expiresAt };
+}
+
+// Puts what each friend connected by code was sent, by id.
+function invited(store: Store, sent: Map<FriendId, GroupInvited>): void {
+  store.put({ friends: store.get('friends').map((f) => (sent.has(f.id) && !f.member ? { ...f, invited: sent.get(f.id)! } : f)) });
 }
 
 // What the join screen shows, read from the code alone, before anything is joined. outside: the friends connected by
@@ -255,7 +280,7 @@ export function preview(store: Store, text: string) {
 
 // --- Joining ---
 
-async function reachAndJoin(deps: Deps, code: GroupCode, member: Member, me: Identity, authorization: string | undefined, report: Report): Promise<GroupEvent[]> {
+async function reachAndJoin(deps: Deps, code: GroupCode, member: Member, me: Identity, { authorization, pair }: { authorization?: string; pair?: string }, report: Report): Promise<GroupEvent[]> {
   const end = Date.now() + REACH_MS;
   let last = 'no answer';
   for (let tries = 0; Date.now() < end; tries++) {
@@ -266,7 +291,7 @@ async function reachAndJoin(deps: Deps, code: GroupCode, member: Member, me: Ide
         const res = await friendFetch(new URL('/api/peer/group/join', url), {
           method: 'POST',
           headers: { 'content-type': 'application/json', ...(authorization && { authorization }) },
-          body: JSON.stringify({ secret: code.secret, member, proof: signText(me, `join ${code.secret} ${member.id}`) }),
+          body: JSON.stringify({ secret: code.secret, member, proof: signText(me, `join ${code.secret} ${member.id}`), ...(pair && { pair }) }),
           signal: AbortSignal.timeout(tryMs(tries)),
         });
         const body = await jsonOf(res);
@@ -302,18 +327,24 @@ async function joinNow(deps: Deps, text: string, code: GroupCode, report: Report
   const had = store.get('group');
   const me = had?.me ?? newIdentity();
   const offer = store.get('groupOffers').find((o) => decodeGroupCode(o.code).secret === code.secret);
-  const fromFriend = offer && store.get('friends').find((f) => f.id === offer.from);
+  // The friend connected by code who invited this MediaPeer: by the offer they sent over the link you have, or by a
+  // texted invite whose mark only they could make (pairMark).
+  const marks = new Set(code.pairs ?? []);
+  const byMark = offer ? undefined : byCode(store.get('friends')).find((f) => marks.has(pairMark(sha256(f.outboundToken), code)));
+  const fromFriend = offer ? store.get('friends').find((f) => f.id === offer.from) : byMark;
   report({ step: 'network' });
   const now = await ts.join(code.key);
   if (now.state !== 'running') throw new NotReady("MediaPeer could not start in the group's network.");
   console.error(`MediaPeer is in the group's network at ${now.address}. Reaching ${code.by}'s MediaPeer there.`);
   const member = memberOf(me, config.name, `http://${now.address}:${config.peerPort}`, now.deviceId ?? '');
-  const theirs = await reachAndJoin(deps, code, member, me, fromFriend && `Bearer ${fromFriend.outboundToken}`, report);
+  // Over the offer's link the friend's token says who is joining, as before; for a texted invite, a proof made from it.
+  const known = offer ? { authorization: fromFriend && `Bearer ${fromFriend.outboundToken}` } : { pair: byMark && pairProof(sha256(byMark.outboundToken), code.secret, me.id) };
+  const theirs = await reachAndJoin(deps, code, member, me, known, report);
   const group = await locked(store, () => {
     let next: Group = { me, events: mergeEvents(store.get('group')?.events ?? [], theirs) };
     if (!rosterOf(next.events)?.members.some((m) => m.id === me.id)) throw new NotReady("The group's list came back without this MediaPeer in it. Ask for a new invite.");
     if (had) next = addEvent(next, { kind: 'moved', member: me.id, address: member.address, deviceId: member.deviceId });
-    const friends = store.get('friends').map((f) => (fromFriend && f.id === fromFriend.id ? { ...f, member: code.inviter } : f));
+    const friends = store.get('friends').map((f) => (fromFriend && f.id === fromFriend.id ? { ...withoutInvite(f), member: code.inviter } : f));
     apply(store, next, { friends, groupOffers: [] });
     return next;
   });
@@ -362,25 +393,28 @@ async function startNow(deps: Deps, name: string, input: { secret: GroupSecret; 
   const me = newIdentity();
   const draft: Group = { me, events: [] };
   const draftRoster: Roster = { id: '', name, members: [{ ...memberOf(me, config.name, 'http://0.0.0.0', ''), joinedAt: '' }], gone: [], admins: [], lines: [], events: [] };
-  const friends = store.get('friends').filter((f) => !f.member);
+  const friends = byCode(store.get('friends'));
   let asked = 0;
   report({ step: 'offering', done: 0, total: friends.length });
-  const answered = await Promise.all(
+  // What each friend was sent, for their row on Home until they join: an offer their MediaPeer took, or one it did not.
+  const sent = new Map<FriendId, GroupInvited>();
+  await Promise.all(
     friends.map(async (f) => {
       try {
-        const { code, invite } = makeInvite(draft, draftRoster, undefined, await mintKey(base, secret), config.peerPort, config.name);
+        const { code, invite } = makeInvite(draft, draftRoster, undefined, await mintKey(base, secret), config.peerPort, config.name, [f]);
         store.put({ groupInvites: [...store.get('groupInvites'), invite] });
         const res = await peerFetch(f, '/api/peer/group/offer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(CALL_MS) });
-        return res.ok;
+        if (res.ok) sent.set(f.id, { sent: 'offer', expiresAt: invite.expiresAt });
       } catch {
-        return false;
+        // Not taken: below.
       } finally {
+        if (!sent.has(f.id)) sent.set(f.id, { sent: 'failed', at: new Date().toISOString() });
         report({ step: 'offering', done: ++asked, total: friends.length });
       }
     }),
   );
-  const offered = friends.filter((_, i) => answered[i]).map((f) => f.name);
-  const notReached = friends.filter((_, i) => !answered[i]).map((f) => f.name);
+  const offered = friends.filter((f) => sent.get(f.id)?.sent === 'offer').map((f) => f.name);
+  const notReached = friends.filter((f) => sent.get(f.id)?.sent !== 'offer').map((f) => f.name);
   report({ step: 'network' });
   const now = await ts.join(await mintKey(base, secret));
   if (now.state !== 'running') throw new NotReady("MediaPeer could not start in the group's network.");
@@ -390,7 +424,10 @@ async function startNow(deps: Deps, name: string, input: { secret: GroupSecret; 
   if (input.email?.trim()) group = addEvent(group, { kind: 'account', email: input.email.trim() });
   const login = input.email?.trim() ? { groupLogin: { email: input.email.trim(), password: input.password ?? '' } } : {};
   // The friends offered an invite are linked when they join: the founder knows them by their token then.
-  await locked(store, () => apply(store, group, login));
+  await locked(store, () => {
+    apply(store, group, login);
+    invited(store, sent);
+  });
   void deps.loop.syncNow().catch(() => undefined);
   return { offered, notReached };
 }
@@ -483,7 +520,7 @@ export async function move(deps: Deps, token: string, report: Report): Promise<{
   const notReached: string[] = [];
   for (const m of roster.members.filter((x) => x.id !== group.me.id)) {
     const friend = store.get('friends').find((f) => f.member === m.id);
-    const { code, invite } = makeInvite(next, roster, undefined, await mintKey(base, secret), config.peerPort, config.name);
+    const { code, invite } = makeInvite(next, roster, undefined, await mintKey(base, secret), config.peerPort, config.name, []);
     // Kept before it is sent: the member may come back with it at once.
     store.put({ groupInvites: [...liveInvites(store.get('groupInvites'), new Date()), invite] });
     const res = friend
@@ -541,9 +578,10 @@ export function groupPeerRoutes(deps: Deps, startJoin: (code: string) => void): 
       const next = await locked(store, () => {
         const now = inGroup(store).group;
         const added = known ? now : addEvent(now, { kind: 'joined', member });
-        // A friend connected by code before the group keeps its id and tokens (docs/groups.md, "Moving the pair").
-        const before = callingFriend(store.get('friends'), authorization);
-        const friends = store.get('friends').map((f) => (before && f.id === before.id && !f.member ? { ...f, member: member.id } : f));
+        // A friend connected by code before the group keeps its id and tokens (docs/groups.md, "Moving the pair"): known
+        // by the token it sends over an offer, or by its proof (pairProof) with an invite texted to it.
+        const before = callingFriend(store.get('friends'), authorization) ?? byCode(store.get('friends')).find((f) => samePairProof(f.inboundTokenHash, secret, member.id, body.pair));
+        const friends = store.get('friends').map((f) => (before && f.id === before.id && !f.member ? { ...withoutInvite(f), member: member.id } : f));
         apply(store, added, { friends, groupInvites: store.get('groupInvites').filter((i) => i.secretHash !== invite.secretHash) });
         return added;
       });

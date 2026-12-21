@@ -336,12 +336,30 @@ export function friendsWithGroup(friends: Friend[], group: Group | undefined): {
 // What an invite carries (docs/groups.md, "How it works", step 3). key: a one-use tagged auth key of the group
 // network. url: the inviter's address there, or none when the inviter is not in it yet (the group's start, which
 // offers each friend connected today a code before it moves): then the joiner finds the inviter by id, on port.
-// secret: the one-time join secret. The names are for the consent screen, read before anything is joined.
-export type GroupCode = { key: string; url?: string; port: number; inviter: MemberId; inviterKey: string; secret: string; group: string; by: string; members: string[]; loginServer?: string };
+// secret: the one-time join secret. The names are for the consent screen, read before anything is joined. pairs: a
+// mark per friend connected by code the invite is for (pairMark), so such a friend joining is known as that friend.
+export type GroupCode = { key: string; url?: string; port: number; inviter: MemberId; inviterKey: string; secret: string; group: string; by: string; members: string[]; loginServer?: string; pairs?: string[] };
 
 const CODE_PREFIX = 'MPG1-';
 
 export const isGroupCode = (code: string) => code.trim().toUpperCase().startsWith(CODE_PREFIX);
+
+// A pair connected by code, in an invite texted to that friend (docs/groups.md, "Until the pair joins"). Only the two
+// ends hold the hash of the token one friend sends the other: the inviter as Friend.inboundTokenHash, the friend as
+// sha256(outboundToken). A mark made with it over the whole invite proves to the friend that this exact invite (its
+// key, address, inviter and secret) came from their friend: one copied with any of those changed names no pair, so it
+// can't make the friend take a stranger for them. Without the marks an invite joins as for anyone.
+const signedPart = (c: GroupCode) => JSON.stringify([c.key, c.url ?? '', c.port, c.inviter, c.inviterKey, c.secret, c.group, c.by, c.members, c.loginServer ?? '']);
+export const pairMark = (tokenHash: string, code: GroupCode) => createHmac('sha256', tokenHash).update(`invite ${signedPart(code)}`).digest('hex').slice(0, 32);
+// What the friend sends back when joining with such an invite, for the inviter to know them by: the same hash, over
+// this invite's secret and the friend's member id, so it proves nothing anywhere else. The token itself never goes.
+export const pairProof = (tokenHash: string, secret: string, member: MemberId) => createHmac('sha256', tokenHash).update(`pair ${secret} ${member}`).digest('hex');
+export const samePairProof = (tokenHash: string, secret: string, member: MemberId, proof: unknown) => {
+  const want = Buffer.from(pairProof(tokenHash, secret, member), 'hex');
+  const got = typeof proof === 'string' && /^[0-9a-f]{64}$/.test(proof) ? Buffer.from(proof, 'hex') : null;
+  return got !== null && timingSafeEqual(want, got);
+};
+const PAIR_MARK = /^[0-9a-f]{32}$/;
 
 export function encodeGroupCode(code: GroupCode): string {
   return CODE_PREFIX + b64(deflateRawSync(Buffer.from(JSON.stringify(code))));
@@ -349,8 +367,10 @@ export function encodeGroupCode(code: GroupCode): string {
 
 export class GroupCodeError extends Error {}
 
+// The code alone, or a message that ends with it, as the page's ready-to-text message does: from its last MPG1- on.
 export function decodeGroupCode(text: string): GroupCode {
-  const body = text.trim().replace(/\s+/g, '');
+  const at = [...text.matchAll(/MPG1-/gi)].at(-1)?.index ?? 0;
+  const body = text.slice(at).trim().replace(/\s+/g, '');
   if (!isGroupCode(body)) throw new GroupCodeError('That is not a group invite. A group invite starts with MPG1-.');
   let raw: unknown;
   try {
@@ -371,7 +391,8 @@ export function decodeGroupCode(text: string): GroupCode {
     str(c.by, 80) &&
     Array.isArray(c.members) &&
     c.members.every((n) => str(n, 80)) &&
-    (c.loginServer === undefined || (str(c.loginServer, 200) && URL.canParse(c.loginServer)));
+    (c.loginServer === undefined || (str(c.loginServer, 200) && URL.canParse(c.loginServer))) &&
+    (c.pairs === undefined || (Array.isArray(c.pairs) && c.pairs.length <= 50 && c.pairs.every((p) => typeof p === 'string' && PAIR_MARK.test(p))));
   if (!ok) throw new GroupCodeError('That invite is from a different MediaPeer version.');
   return c as GroupCode;
 }

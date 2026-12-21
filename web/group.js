@@ -2,19 +2,20 @@
 // its consent, an invite a friend offered, the members on Sharing, and the Group account card on Settings.
 import { fixFirst, fixStep, fixUp } from './quality.js';
 import { progressBlock, running } from './jobs.js';
-import { andList, busyBtn, check, day, esc, fmt, formError } from './ui.js';
+import { andList, busyBtn, check, day, esc, fmt, formError, nameOf, pill, until } from './ui.js';
 
 export const GOOGLE_SIGNUP = 'https://accounts.google.com/signup';
 export const TAILSCALE_SIGNUP = 'https://login.tailscale.com/start';
 export const TAILSCALE_KEYS = 'https://login.tailscale.com/admin/settings/keys';
 
-export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', check: null, invite: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, chose: false, error: null });
+export const blankGroup = () => ({ mode: 'join', code: '', preview: null, token: '', email: '', password: '', check: null, invite: null, inviteFor: null, removal: null, leaving: false, handTo: '', makeAdmin: null, revealAsk: false, login: null, editing: false, moving: false, chose: false, error: null });
 
 const job = (s) => running(s.view, 'group');
 const groupOf = (v) => v.group ?? null;
 const offersOf = (v) => v.groupOffers ?? [];
-// A suggested Gmail address for the group's Google account (the part before @gmail.com), from this MediaPeer's name.
-export const suggestedEmail = (v) => `${String(v.me.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'our'}.mediapeer.group`;
+// A suggested Gmail address for the group's Google account, from this MediaPeer's name. Whole, as Google's Create your
+// own Gmail address box takes it.
+export const suggestedEmail = (v) => `${String(v.me.name).toLowerCase().replace(/[^a-z0-9]+/g, '') || 'our'}.mediapeer.group@gmail.com`;
 // The names to type in Google's First name and Last name boxes: the group's, never an address.
 export const GOOGLE_NAMES = { first: 'MediaPeer', last: 'Group' };
 
@@ -59,7 +60,7 @@ export function joinForm(s) {
   if (working) return `<div class="card">${progressBlock(s, 'group', working.progress, working)}</div>`;
   if (g.preview) return consentBox(s, g.preview, 'data-a="group-join"');
   return `<form class="stack" data-form="group-preview"><label class="lab" for="g-code">Your invite code</label>
-  <textarea class="inp" id="g-code" data-g="code" rows="3" autocomplete="off" spellcheck="false" placeholder="Paste the code your friend sent. It starts with MPG1-" required>${esc(g.code)}</textarea>
+  <textarea class="inp" id="g-code" data-g="code" rows="3" autocomplete="off" spellcheck="false" placeholder="Paste what your friend texted you: the whole message, or the code that starts with MPG1-" required>${esc(g.code)}</textarea>
   ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-preview', 'Next', 'Reading the code…', 'type="submit"')}</div></form>`;
 }
 
@@ -92,10 +93,15 @@ export function offersCard(s) {
 
 // --- Starting ---
 
-// The start page's checks (docs/groups.md, "Starting the group"). The group's email counts once it is a whole address;
-// the token's check (POST /api/group/check, run by web/app.js as it is pasted) is the answer for this token and this
-// email, kept in g.check as { for: startKey(g), state: 'checking' | 'ok' | 'bad', login?, error? }.
-export const groupEmail = (g) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(g.email.trim()) ? g.email.trim() : '');
+// The start page's checks (docs/groups.md, "Starting the group"). The group's email counts once it is a whole address,
+// or a Gmail name alone (letters, numbers and dots, as Google allows), which is that name at gmail.com; the token's
+// check (POST /api/group/check, run by web/app.js as it is pasted) is the answer for this token and this email, kept in
+// g.check as { for: startKey(g), state: 'checking' | 'ok' | 'bad', login?, error? }.
+export const groupEmail = (g) => {
+  const typed = g.email.trim();
+  if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typed)) return typed;
+  return /^[a-z0-9][a-z0-9.]{4,28}[a-z0-9]$/i.test(typed) ? `${typed}@gmail.com` : '';
+};
 export const startKey = (g) => `${g.token.trim()}\n${groupEmail(g).toLowerCase()}`;
 export function startChecks(g) {
   const check = g.token.trim() && g.check?.for === startKey(g) ? g.check : null;
@@ -123,16 +129,17 @@ export function startPage(s) {
   const email = groupEmail(g);
   const name = (label, value) => `<div class="row"><span class="grow">${label}</span><code>${esc(value)}</code>${copyBtn(value)}</div>`;
   const googleSays = c.google
-    ? check('ok', "Address and password in. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale.")
+    ? check('ok', `<b>${esc(email)}</b> and its password are in. MediaPeer can't sign in to Google, so step 3 checks this address against Tailscale.`)
     : g.email.trim() && !email
-      ? `<span class="bad">Type the whole address, such as ${esc(address)}@gmail.com.</span>`
+      ? `<span class="bad">Type the whole address, such as ${esc(address)}.</span>`
       : '';
   const google = `<span class="mut">In Google's sign-up, type the group's name, not yours:</span>${name('First name', GOOGLE_NAMES.first)}${name('Last name', GOOGLE_NAMES.last)}
     <span class="mut">When Google asks for an address, choose <b>Create your own Gmail address</b> and type:</span>${name('Address', address)}
-    <span class="mut">If it is taken, Google offers another. Type the address you ended up with here.</span>
-    <label class="lab" for="g-email">The group's Gmail address</label><input class="inp" id="g-email" type="email" data-g="email" value="${esc(g.email)}" autocomplete="off" spellcheck="false" placeholder="${esc(address)}@gmail.com">
+    <span class="mut">If it is taken, Google offers another. Type the address Google gave you here.</span>
+    <label class="lab" for="g-email">The group's Gmail address</label><input class="inp" id="g-email" type="text" inputmode="email" data-g="email" value="${esc(g.email)}" autocomplete="off" spellcheck="false" placeholder="${esc(address)}">
     <label class="lab" for="g-pass">Its password (kept on this server only)</label><input class="inp" id="g-pass" type="password" data-g="password" value="${esc(g.password)}" autocomplete="new-password">${googleSays}`;
-  const tailscale = `<span class="mut">Choose <b>Sign up with Google</b> and pick ${email ? `<b>${esc(email)}</b>` : 'the account you just made'}.</span>${c.tailscale ? check('ok', 'Confirmed: the token from this account works.') : '<span class="mut">This ticks when the token in step 3 checks out.</span>'}`;
+  const tailscale = `<span class="mut">Choose <b>Sign up with Google</b> and pick ${email ? `<b>${esc(email)}</b>` : 'the account you just made'}.</span>
+    <span class="mut">Tailscale then asks you to <b>Add your first device</b>. Don't add one: this account is only for the group. Go straight to step 3 and press <b>Open Tailscale keys</b>.</span>${c.tailscale ? check('ok', 'Confirmed: the token from this account works.') : '<span class="mut">This ticks when the token in step 3 checks out.</span>'}`;
   const tokenSays = !g.token.trim()
     ? '<span class="mut">MediaPeer checks it with Tailscale as soon as you paste it, and changes nothing there until you press Start the group.</span>'
     : !c.check
@@ -142,7 +149,9 @@ export function startPage(s) {
         : c.check.state === 'ok'
           ? check('ok', `Tailscale took the token. The account has no devices of its own${c.check.login ? `, and it is <b>${esc(c.check.login)}</b>, the group's Google account.` : `. Tailscale did not show which Google account made it: be sure it was ${email ? `<b>${esc(email)}</b>` : "the group's"}.`}`)
           : `<div class="badbox" role="alert"><span>${esc(c.check.error)}</span><div class="btns"><button type="button" class="btn" data-a="group-check">Check again</button></div></div>`;
-  const token = `<span class="mut">Press <b>Generate access token…</b>, set it to expire in 1 day, press <b>Generate</b>, then <b>Copy</b>, and paste it here.</span>
+  const token = `<span class="mut">Press <b>Generate API access token…</b>, and Tailscale asks for two things. Type these:</span>${name('Description', 'MediaPeer')}
+    <div class="row"><span class="grow">Expiration</span><code>1</code><span class="mut">day</span></div>
+    <span class="mut">Press <b>Generate</b>, then <b>Copy</b>, and paste the token here. MediaPeer uses it once, to make the group's own key, which doesn't expire. So there is nothing to renew.</span>
     <label class="lab" for="g-token">The access token</label><input class="inp" id="g-token" data-g="token" value="${esc(g.token)}" autocomplete="off" spellcheck="false" placeholder="tskey-api-…">${tokenSays}`;
   return `<div class="card"><p class="mut"><b>Only start a group if nobody you know has one.</b> If a friend already uses MediaPeer, ask them for an invite instead.</p>
   <p class="mut">A group needs its own Google and Tailscale accounts, made once, that belong to the group and not to you. Then nobody's leaving breaks it. Tailscale is free for up to 50 servers.</p>
@@ -150,8 +159,55 @@ export function startPage(s) {
   ${step(1, c.google, 'Make a Google account for the group', google, GOOGLE_SIGNUP, 'Open Google sign-up')}
   ${step(2, c.tailscale, 'Sign up to Tailscale with it', tailscale, TAILSCALE_SIGNUP, 'Open Tailscale sign-up')}
   ${step(3, c.token, 'Make an access token', token, TAILSCALE_KEYS, 'Open Tailscale keys')}
-  <span class="mut">${c.ready ? 'Every step is checked.' : 'Start the group works once every step has its check.'} MediaPeer sets up the group's network with the token, then forgets it. You can delete the token in Tailscale afterwards.</span>
+  <span class="mut">${c.ready ? 'Every step is checked.' : 'Start the group works once every step has its check.'} MediaPeer sets up the group's network with the token, then forgets it.</span>
   ${formError(g.error)}<div class="btns">${busyBtn(s, 'group-start', 'Start the group', 'Starting…', `type="submit"${c.ready ? '' : ' disabled'}`)}</div></form></div>`;
+}
+
+// --- Inviting ---
+
+// The message to text with an invite: what it is, where to paste it, and the code last, since the join reads a pasted
+// message from MPG1- on (src/group.ts, decodeGroupCode).
+export const inviteMessage = (code) =>
+  `Join my MediaPeer group, so we see each other's movies and shows. In MediaPeer, open Sharing, press I have an invite (or Join a group), and paste this whole message. No such button? Update MediaPeer first. It works once, within a day.\n\n${code}`;
+
+// An invite made to text (POST /api/group/invite): the ready message, Copy message, and the code alone for anyone who
+// wants it. inv.for: the friend connected by code it was made for.
+export function inviteBox(s, inv) {
+  const f = inv.for && s.view.friends.find((x) => x.id === inv.for);
+  const message = inviteMessage(inv.code);
+  const left = until(inv.expiresAt, s.now);
+  return `<div class="card invite"><b>Text this to ${f ? esc(nameOf(f)) : 'your friend'}</b><textarea class="inp" rows="6" readonly aria-label="The message to text">${esc(message)}</textarea>
+  <span class="mut">The invite works once${left ? ` and expires ${left}` : ''}. Anyone who has it can join, so text it only to ${f ? esc(nameOf(f)) : 'the friend you mean'}.</span>
+  <div class="btns"><button type="button" class="btn pri" data-a="copy" data-text="${esc(message)}">Copy message</button><button type="button" class="btn" data-a="copy" data-text="${esc(inv.code)}">Copy code only</button><button type="button" class="btn" data-a="group-invite-close">Done</button></div></div>`;
+}
+
+// A friend connected by code while you are in a group they haven't joined (ui.js outsideGroup). They may still be
+// reached over the connection you had before the group, so being online says nothing about the group: the row says,
+// whatever the link, that they haven't joined, and where their invite is (src/domain.ts, GroupInvited). It offers a new
+// invite when none is out; for one you made, a quiet Make a new one, in case it never went out. more: buttons after it.
+export function outsideRow(s, f, more = '') {
+  const grp = groupOf(s.view);
+  const name = nameOf(f);
+  const n = esc(name);
+  const i = f.invited;
+  const left = i && i.sent !== 'failed' ? until(i.expiresAt, s.now) : null;
+  const [head, text] = left
+    ? i.sent === 'offer'
+      ? [`${n} is invited to your group`, `MediaPeer sent ${n} an invite when you started the group. They'll see it on their MediaPeer's Home. It expires ${left}.`]
+      : [`${n} is invited to your group`, `You made an invite for ${n}. Text it to them if you haven't yet. It expires ${left}.`]
+    : i?.sent === 'failed'
+      ? [`${n} hasn't joined your group yet`, `MediaPeer couldn't send ${n} an invite when you started the group: their MediaPeer may have been off, or need an update. Make one and text it to ${n}.`]
+      : i
+        ? [`${n} hasn't joined your group yet`, `${n}'s invite expired: invites last a day. Make a new one and text it to ${n}.`]
+        : [`${n} hasn't joined your group yet`, `Make an invite and text it to ${n}.`];
+  const reached = f.online === true ? ` Until they join, ${n}'s titles still come over the connection you had before the group.` : '';
+  const g = s.group;
+  const shown = g.invite?.for === f.id;
+  const can = grp?.canInvite && !shown;
+  const attrs = `data-a="group-invite-for" data-friend="${esc(f.id)}"`;
+  const make = !can || (left && i.sent === 'offer') ? '' : left ? `<button type="button" class="linkbtn" ${attrs}${s.busy ? ' disabled' : ''}>Make a new one</button>` : busyBtn(s, `group-invite:${f.id}`, `Make an invite for ${name}`, 'Making an invite…', attrs, 'btn slim');
+  const under = shown ? inviteBox(s, g.invite) : g.inviteFor === f.id ? formError(g.error) : '';
+  return `<div class="row"><span class="grow"><b>${head}</b><span class="mut">${text}${reached}</span></span>${pill('warn', left ? "Invited, hasn't joined yet" : "Hasn't joined yet")}${make}${more}</div>${under}`;
 }
 
 // --- Sharing: the group ---
@@ -179,11 +235,7 @@ export function groupCard(s) {
   });
   const nudge = grp.members.length > 1 && admins.length < 2 && grp.admin ? `<p class="mut">Make a second group admin. If the group's network is ever lost, a group admin is who can set it up again.</p>` : '';
   const lost = grp.network === 'out' ? `<div class="badbox"><b>Your MediaPeer is not in the group's network now.</b><span>Someone may have removed it, or the network was lost. ${grp.admin ? 'As a group admin you can set up a new network below.' : 'Ask a group admin for a new invite, then paste it under Join a group.'}</span></div>` : '';
-  const invite = g.invite
-    ? `<div class="card"><b>Text this invite to your friend</b><textarea class="inp" rows="3" readonly>${esc(g.invite.code)}</textarea><span class="mut">It works once and lasts 24 hours.</span><div class="btns"><button class="btn pri" data-a="copy" data-text="${esc(g.invite.code)}">Copy</button><button class="btn" data-a="group-invite-close">Done</button></div></div>`
-    : grp.canInvite && !working
-      ? `<div class="btns">${busyBtn(s, 'group-invite', 'Invite someone', 'Making an invite…', 'data-a="group-invite"')}</div>`
-      : '';
+  const invite = g.invite && !g.invite.for ? inviteBox(s, g.invite) : grp.canInvite && !working ? `<div class="btns">${busyBtn(s, 'group-invite', 'Invite someone', 'Making an invite…', 'data-a="group-invite"')}</div>` : '';
   const lines = grp.lines.slice(0, 6).map((l) => `<div class="row"><span class="grow">${lineText(l)}</span><span class="mut">${day(l.at)}</span></div>`).join('');
   const leave = working || g.leaving ? '' : `<div class="btns"><button class="btn slim" data-a="group-leave-ask">Leave the group…</button></div>`;
   return `<div class="card"><h2>${esc(grp.name)}</h2><p class="mut">Everyone here sees the titles in each other's ticked libraries. Any member can invite or remove a member; everyone sees who did.</p>
@@ -237,7 +289,7 @@ function leaveConfirm(s, grp) {
 
 function moveForm(s) {
   const g = s.group;
-  return `<form class="stack" data-form="group-move"><b>Set up a new network for the group</b><span class="mut">Sign in to Tailscale with the group's account (Settings → Group account), or make a new one. In <a href="${TAILSCALE_KEYS}" target="_blank" rel="noopener">Tailscale keys ↗</a>, generate an access token and paste it here. Members who are online move with you; the others get a new invite from you.</span>
+  return `<form class="stack" data-form="group-move"><b>Set up a new network for the group</b><span class="mut">Sign in to Tailscale with the group's account (Settings → Group account), or make a new one. In <a href="${TAILSCALE_KEYS}" target="_blank" rel="noopener">Tailscale keys ↗</a>, press <b>Generate API access token…</b> and paste the token here. Members who are online move with you; the others get a new invite from you.</span>
   <input class="inp" id="g-move" data-g="token" value="${esc(g.token)}" autocomplete="off" placeholder="tskey-api-…">
   <div class="btns">${busyBtn(s, 'group-move', 'Move the group', 'Moving…', 'type="submit"')}</div></form>`;
 }

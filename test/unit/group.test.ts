@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { callingFriend } from '../../src/pairing.ts';
 import type { Friend, FriendId } from '../../src/domain.ts';
-import { openFrom, sealFor, decodeGroupCode, encodeGroupCode, friendIdOf, friendsWithGroup, GroupCodeError, memberOf, memberToken, mergeEvents, newIdentity, parseEvents, rosterOf, signEvent } from '../../src/group.ts';
+import { openFrom, sealFor, decodeGroupCode, encodeGroupCode, pairMark, pairProof, samePairProof, friendIdOf, friendsWithGroup, GroupCodeError, memberOf, memberToken, mergeEvents, newIdentity, parseEvents, rosterOf, signEvent } from '../../src/group.ts';
 import type { GroupEvent, Identity } from '../../src/group.ts';
 
 const at = (min: number) => new Date(Date.UTC(2026, 11, 19, 12, min));
@@ -107,6 +107,29 @@ test('an invite code carries what the consent screen and the join need, and a da
   assert.throws(() => decodeGroupCode(text.slice(0, -6)), GroupCodeError);
   assert.throws(() => decodeGroupCode('06ZQ4-N37X0'), /not a group invite/);
   assert.equal(createHash('sha256').update(text).digest('hex').length, 64);
+  // The page's ready-to-text message ends with the code: pasted whole, it reads as the code.
+  assert.deepEqual(decodeGroupCode(`Join my MediaPeer group. In MediaPeer, press Join a group and paste the code below.\n\n${text}`), code);
+  assert.deepEqual(decodeGroupCode(`Grüße! ${text}`), code, 'words that change length in capitals before it');
+  const pairs = ['0123456789abcdef0123456789abcdef'];
+  assert.deepEqual(decodeGroupCode(encodeGroupCode({ ...code, pairs })).pairs, pairs);
+  assert.throws(() => decodeGroupCode(encodeGroupCode({ ...code, pairs: ['not a tag'] })), /different MediaPeer version/);
+});
+
+test("an invite's pair mark holds only for that invite as made, and the joiner's proof only for that invite and member", () => {
+  const code = { key: 'tskey-auth-kXYZ-0123456789abcdef', url: 'http://100.64.0.1:8788', port: 8788, inviter: alex.id, inviterKey: alex.signPublic, secret: 'c2VjcmV0', group: "Alex's group", by: 'Alex', members: ['Alex'] };
+  const hash = createHash('sha256').update('the token Sam sends Alex').digest('hex');
+  const mark = pairMark(hash, code);
+  assert.match(mark, /^[0-9a-f]{32}$/);
+  assert.equal(pairMark(hash, { ...code, pairs: [mark] }), mark, 'the marks are not part of what they mark');
+  const changed = [{ url: 'http://100.64.0.9:8788' }, { url: undefined }, { key: 'tskey-auth-other' }, { inviter: sam.id }, { inviterKey: sam.signPublic }, { secret: 'b3RoZXI' }, { port: 9000 }];
+  for (const c of changed) assert.notEqual(pairMark(hash, { ...code, ...c }), mark, `an invite with ${Object.keys(c)[0]} changed names no pair`);
+  assert.notEqual(pairMark(createHash('sha256').update('another token').digest('hex'), code), mark, "another pair's hash makes another mark");
+  const proof = pairProof(hash, code.secret, sam.id);
+  assert.equal(samePairProof(hash, code.secret, sam.id, proof), true);
+  assert.equal(samePairProof(hash, 'b3RoZXI', sam.id, proof), false, 'another invite');
+  assert.equal(samePairProof(hash, code.secret, riley.id, proof), false, 'another member');
+  assert.equal(samePairProof(hash, code.secret, sam.id, 'not hex'), false);
+  assert.equal(samePairProof(hash, code.secret, sam.id, undefined), false);
 });
 
 test('group admins: the founder, then whom an admin makes one; the login reaches only the new admin', () => {

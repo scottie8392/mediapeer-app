@@ -25,9 +25,12 @@ export const shownOf = (check) => ({
 
 // Whether the Quality check stands between this member and a group: Radarr or Sonarr connected and short of the TRaSH
 // minimum, or its fix under way or just done (screen 2, until Continue). Joining and starting wait for it.
-export const fixUp = (s) => {
+export const fixUp = (s) => Boolean(fixPending(s) || (trashOf(s)?.arrs.length && s.trashFixed && trashOf(s).fixed));
+// The same without screen 2: the fix is needed or under way. Walk through setup again moves on from screen 2 with its
+// own Next, so there a fix that is done counts as done.
+export const fixPending = (s) => {
   const t = trashOf(s);
-  return Boolean(t?.arrs.length && (running(s.view, 'trash') || (s.trashFixed && t.fixed) || needed(t)));
+  return Boolean(t?.arrs.length && (running(s.view, 'trash') || needed(t)));
 };
 
 // Where the group's screens send a member the check stands in front of.
@@ -84,9 +87,10 @@ export function qualityBody(s) {
 const noArrs = (s) => (heldBack(s).length ? '<p class="mut">Connect Radarr or Sonarr in Settings, and MediaPeer can keep copies like these out.</p>' : '');
 
 // The check: the fix while it is needed, else that it is met, with each app's search and the exact settings.
-export function checkBody(s) {
+// cont: screen 2 ends with Continue; Walk through setup again has its own Next instead.
+export function checkBody(s, { cont = true } = {}) {
   const t = trashOf(s);
-  if (fixUp(s) || !t.check) return fixStep(s);
+  if (fixUp(s) || !t.check) return fixStep(s, { cont });
   const met = metApps(t);
   return `${met.length ? check('ok', `${chooses(met)}.`) : ''}${noteLines(t)}${searchLines(s, t)}${exactFold(s, t)}${trouble(s, t)}`;
 }
@@ -131,13 +135,14 @@ function waitNote(t, h) {
 
 // The fix, in two screens, the same wherever it shows (setup, the Quality tab). 1: what it is and what Fix it does,
 // in plain words, with the exact changes folded under See exact changes, and one button; pressing it is the consent.
-// 2: its progress, then a green check and each app's own search, until Continue.
-export function fixStep(s) {
+// 2: its progress, then a green check and each app's own search, until Continue (cont: false leaves Continue out for a
+// screen with its own way forward).
+export function fixStep(s, { cont: withCont = true } = {}) {
   const t = trashOf(s);
   const job = running(s.view, 'trash');
   if (job) return progressBlock(s, 'trash', job.progress, job);
   if (s.trashFixed && !needed(t) && t.fixed) {
-    const cont = `<div class="btns"><button type="button" class="btn pri" data-a="trash-fixed-ok">Continue</button></div>`;
+    const cont = withCont ? `<div class="btns"><button type="button" class="btn pri" data-a="trash-fixed-ok">Continue</button></div>` : '';
     // Done tells only the press that just ran (fixed): the apps where every change succeeded, each as what it did
     // there (scores changed, or only formats added); each failure as it was.
     const { ok, did = {}, failed } = t.fixed;

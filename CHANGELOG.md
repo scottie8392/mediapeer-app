@@ -6,6 +6,24 @@ Each version has a Git tag, such as `v0.5.0-beta.4`, and an image tag without th
 
 ## [Unreleased]
 
+## [0.5.0-beta.17] - 2026-12-20
+
+### Added
+
+- After **Walk through setup again**, **Show me around** takes you on a short tour of the real tabs: it opens each tab, lights up the card a thing lives on (your group, where your friends' titles go, what MediaPeer keeps safe, room for copies), and says what it is, with **Back**, **Next** and **Skip the tour**. It changes no setting. Settings' **Setup** card has **Show me around**, or **Resume the tour** if you skipped it part way.
+- An invite to a group comes with a ready-to-text message that ends with the code: **Copy message** copies it, **Copy code only** the code. The friend can paste the whole message.
+- The group step of Walk through setup again says whom MediaPeer invited by itself when you started the group, and has an invite code for someone new right there: **Make an invite code**.
+
+### Changed
+
+- Walk through setup again keeps only the steps where you choose something. Where your friends' titles go and what MediaPeer keeps safe moved into the tour, on the tabs where you change them. In a group, the group step's heading says **You're in Alex's group**, and the step says how to leave (on Sharing).
+- After you start a group, a friend you were connected with by code who hasn't joined yet shows as **invited to your group** ("MediaPeer sent Alex an invite when you started the group. They'll see it on their MediaPeer's Home."), with when the invite expires and **Invited, hasn't joined yet**, never as offline or online, and Home no longer offers Check now or Sync now for them. If their invite expired, or their MediaPeer was off and never got it, the row says so and offers **Make an invite for Alex**. When they join with a texted invite instead of the one on their Home, they stay the same friend, with nothing doubled.
+- Start a group: step 1's address to copy is the whole Gmail address, such as `alex.mediapeer.group@gmail.com`, and the box takes the address Google gave you. Step 2 says to skip Tailscale's **Add your first device**. Step 3 names **Generate API access token…**, gives the **Description** (`MediaPeer`, with Copy) and **Expiration** (`1` day), and says MediaPeer uses the token once to make the group's own key, which doesn't expire, so there is nothing to renew.
+
+### Fixed
+
+- Walk through setup again's Quality check showed its own **Continue** next to **Back** and **Next** after Fix it. Next is now the one way on.
+
 ## [0.5.0-beta.16] - 2026-12-20
 
 ### Added
@@ -258,7 +276,8 @@ The first tagged version. It ran on a test bed only, without a container. Earlie
 - The admin page: setup, Home, your friend's library, Kept safe, Sharing, and Settings. It has one admin login, Move for your friend's titles, and a check of hearts and watching every minute.
 - **Send feedback** opens a GitHub issue with the form filled in. Its details leave out names, addresses, and keys.
 
-[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.16...HEAD
+[Unreleased]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.17...HEAD
+[0.5.0-beta.17]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.16...v0.5.0-beta.17
 [0.5.0-beta.16]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.15...v0.5.0-beta.16
 [0.5.0-beta.15]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.14...v0.5.0-beta.15
 [0.5.0-beta.14]: https://github.com/scottie8392/mediapeer-app/compare/v0.5.0-beta.13...v0.5.0-beta.14

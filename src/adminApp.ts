@@ -362,6 +362,9 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       const [saveSettings, protectSettings, protectedTitles] = [store.get('saveSettings'), store.get('protectSettings'), store.get('protectedTitles')];
       const view = buildView({
         name: config.name,
+        // In a group, a friend connected by code who hasn't joined it is not reached, and that is no problem: their row
+        // says where their invite is.
+        waiting: store.get('group') ? friends.filter((f) => !f.member).map((f) => f.id) : [],
         ...{ setup, friends, invites, lastSync, writeMode, dryRun, saveSettings, protectSettings, protectedTitles },
         own: store.get('ownCatalog'),
         removed: store.removed.all(),
@@ -429,7 +432,12 @@ export function createAdminApp(store: Store, config: Config, loop: Loop): Server
       return { status: 200, json: await groups.check(groupDeps, token, email?.trim() || undefined) };
     },
 
-    'POST /api/group/invite': async () => ({ status: 200, json: await groups.invite(groupDeps) }),
+    // {"for": "<friend id>"}: an invite for a friend connected by code, whose row then says they are invited.
+    'POST /api/group/invite': async ({ body }) => {
+      const forFriend = isRecord(body) && body.for !== undefined ? parseFriendId(body.for) : undefined;
+      if (isRecord(body) && body.for !== undefined && !forFriend) throw new BadRequest('Send {"for": "<friend id>"}, or nothing for an invite for anyone.');
+      return { status: 200, json: await groups.invite(groupDeps, forFriend) };
+    },
 
     'POST /api/group/preview': async ({ body }) => ({ status: 200, json: groups.preview(store, inviteOf(body)) }),
 

@@ -158,3 +158,15 @@ dialog::backdrop{background:rgb(0 0 0 / .6);overflow:hidden;overscroll-behavior:
 .gstep.done>.grow>b{color:var(--mut)}
 .gstep>.grow{display:flex;flex-direction:column;gap:8px;min-width:0}.gstep .btns{margin-top:0}.gstep .row{min-height:44px}.gstep .row code{font-weight:600}
 .quiet{margin:6px 0 0}.quiet>.link{background:none;border:0;padding:4px 0;color:var(--mut);font-size:14px;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px;text-align:left}.quiet .list{margin:2px 0 8px}
+/* The tour (web/tour.js): the card a stop is about, lit up on its real tab, and its caption. The caption is a manual
+   popover, so a click on the page never closes it. With CSS anchor positioning it sits under the card, above it when
+   there is no room below, and in the window's corner when the card is too tall for either; without anchor
+   positioning, it sits in that corner (at the bottom, above the tabs, on a phone). */
+.tour-on{position:relative;z-index:6;outline:3px solid var(--acc);outline-offset:6px;box-shadow:0 0 0 100vmax rgb(0 0 0 / .45);anchor-name:--tour}
+.tour{background:var(--pane);color:var(--ink);border:2px solid var(--acc);border-radius:16px;padding:16px 18px;width:min(400px,calc(100% - 32px));box-shadow:0 12px 32px rgb(0 0 0 / .35)}
+.tour h2{font-size:18px;margin:0 0 6px}.tour p{margin:0 0 12px}
+.tour-foot{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.tour-foot .btns{margin-left:auto}
+@supports (position-area:block-end){.tour{position-anchor:--tour;inset:auto;margin:14px 0;position-area:block-end span-inline-end;position-try-fallbacks:flip-block,--tour-corner}}
+@position-try --tour-corner{position-area:none;inset:auto 24px 24px auto;margin:0}
+@supports not (position-area:block-end){.tour{position:fixed;inset:auto 24px 24px auto;margin:0}}
+@media (max-width:760px){@supports not (position-area:block-end){.tour{inset:auto 16px 92px 16px;width:auto}}}

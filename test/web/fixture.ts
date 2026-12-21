@@ -8,7 +8,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRecord } from '../../src/domain.ts';
-import type { Ask, CopyKind, FriendId, Reason, SaveSettings } from '../../src/domain.ts';
+import type { Ask, CopyKind, FriendId, GroupInvited, Reason, SaveSettings } from '../../src/domain.ts';
 import type { DuplicatesReport, DuplicateTitle, Holder } from '../../src/duplicates.ts';
 import { linkProblem } from '../../src/link.ts';
 import type { FriendLink } from '../../src/link.ts';
@@ -318,6 +318,14 @@ const groupOf = (admin: boolean): GroupView => ({
 });
 const OFFER: OfferView = { from: ALEX.id, name: 'Alex', group: "Alex's group", by: 'Alex', members: ['Alex'], at: at(5) };
 const asMembers = (friends: FriendView[]) => friends.map((f) => ({ ...f, member: true }));
+// Sam started a group and nobody has joined yet. Alex, connected by code before it, is not in it: the last sync didn't
+// reach Alex in the group's network, which is no problem (src/view.ts, waiting). invited: what Alex was sent.
+const founded = (invited?: GroupInvited): View => {
+  const v = VIEWS['ts-full']!();
+  const group = { ...groupOf(true), name: "Sam's group", members: [member(ME, 'Sam', { admin: true })], lines: [{ kind: 'started', at: at(30), member: 'Sam', by: 'Sam' }] as GroupView['lines'] };
+  return { ...v, friends: [{ ...alex(false), member: false, ...(invited && { invited }) }], lastSync: { at: at(3), ok: true, problems: [] }, group };
+};
+const inHours = (h: number) => new Date(NOW + h * 3_600_000).toISOString();
 
 // Joining or starting while the work runs behind it (groupRun.ts, arrivingView): the group as the invite names it,
 // and the group job under way, 12 s in. Sam joins Alex's group, with Riley in it; or Sam starts one.
@@ -575,6 +583,13 @@ const VIEWS: Record<string, () => View> = {
   'group-lost': () => ({ ...VIEWS.friends!(), friends: asMembers(both(false, false)), group: { ...groupOf(true), network: 'out' } }),
   'group-joining': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, ...arriving('join', { step: 'reaching', done: 2 }) }),
   'group-starting': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, ...arriving('start', { step: 'offering', done: 1, total: 2 }) }),
+  'group-founded': () => founded({ sent: 'offer', expiresAt: inHours(23) }),
+  // The old link still reaches Alex (the founder's own Tailscale routes to them): online, and still not in the group.
+  'group-founded-online': () => ({ ...founded({ sent: 'offer', expiresAt: inHours(23) }), friends: [{ ...alex(true), member: false, invited: { sent: 'offer', expiresAt: inHours(23) } }] }),
+  'group-founded-code': () => founded({ sent: 'code', expiresAt: inHours(5) }),
+  'group-founded-expired': () => founded({ sent: 'offer', expiresAt: at(60) }),
+  'group-founded-missed': () => founded({ sent: 'failed', at: at(30) }),
+  'group-founded-unknown': () => founded(),
   'group-alone': () => ({ ...base(), server: linked(), tailscale: TS_RUNNING, group: { ...groupOf(true), members: [member(ME, 'Sam', { admin: true })], lines: [{ kind: 'started', at: at(1), member: 'Sam', by: 'Sam' }] as GroupView['lines'] } }),
 };
 
